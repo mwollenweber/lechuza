@@ -380,6 +380,10 @@ class PoliceWorker(threading.Thread):
             "min_text_confidence": self.config.min_text_confidence,
             "min_marking_frames": float(self.config.min_marking_frames),
             "min_vehicle_px": float(self.config.min_vehicle_px),
+            "lights_min_value": float(lights.min_value),
+            "lights_min_saturation": float(lights.min_saturation),
+            "lights_min_blue_hue": float(lights.min_blue_hue),
+            "lights_max_blue_hue": float(lights.max_blue_hue),
             "lights_min_fraction": lights.min_fraction,
             "lights_flash_ratio": lights.flash_ratio,
             "lights_min_samples": float(lights.min_samples),
@@ -541,7 +545,12 @@ class PoliceWorker(threading.Thread):
         """Blue and red on the roof of ``body``, the vehicle box without padding."""
         lights = self.config.lights
         return light_sample(
-            body, band=lights.band, min_value=lights.min_value, min_saturation=lights.min_saturation
+            body,
+            band=lights.band,
+            min_value=lights.min_value,
+            min_saturation=lights.min_saturation,
+            min_blue_hue=lights.min_blue_hue,
+            max_blue_hue=lights.max_blue_hue,
         )
 
     def process(self, captured: CapturedFrame) -> list[PoliceEvent]:

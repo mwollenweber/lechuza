@@ -1221,3 +1221,43 @@ commands on the production host, so a moved tag on any action it uses
 would reach production. Every `uses:` in `ci.yml` and `deploy.yml` now
 names a full commit SHA, with the release it was in a comment beside it.
 To update one, replace the SHA and the comment together.
+
+## 2026-12-07 Police lights: the blue of a lamp, not of the sky in a windscreen
+
+The same morning's stricter flashing rule (largest patch, brighter pixels,
+changes within twelve frames) still called 47 vehicles police in under
+five hours on one camera, every one "lights only, flashing blue" and none
+of them police: cars parked under trees, flagged again each time the
+tracker started a new pass on them, and cars driving close by. Their
+saved crops were measured where they are stored, with the limits then in
+force (hue 95 to 135, saturation 110, value 200):
+
+- What counted as lit blue was the sky, mirrored in windscreens, side
+  glass and silver or grey paint, plus sun through leaves on a pale roof.
+  It comes and goes as a car moves or as the leaves over a parked one do,
+  which is on and off again within a few frames.
+- Its colour is narrow and is not a lamp's. Over the 47 crops the bright
+  bluish pixels had hue 99 at the median, 105 at the 99th percentile and
+  107 at the 99.9th (OpenCV scale: 198, 210 and 214 degrees), and
+  saturation 137 at the median and 182 at the 99th percentile. A blue
+  emergency LED is deep blue, about 225 to 240 degrees (hue 112 to 120),
+  and close to a pure colour.
+
+So the colour test is now a lamp's: `police.lights.min_blue_hue` 108 and
+`max_blue_hue` 135 (216 to 270 degrees; was 95 to 135, fixed in code) and
+`min_saturation` 150 (was 110). With those limits no pixel in any of the
+47 crops counts, against a largest patch of up to a fifth of the roof
+band before. The temporal rule is unchanged: with nothing lit there is
+nothing to flash. Each event records the four colour limits in
+`thresholds`, so a later false positive shows which limits made it.
+
+- Not measured against a real light bar on this camera: none has passed
+  it yet, as before. The limits come from what a blue LED looks like and
+  from what the sky's reflection measurably is. A lamp so overexposed that
+  it washes out to pale cyan across its whole patch, with no deep blue
+  rim, would be missed; a miss is the side the owner chose.
+- The crops hold one frame of each pass, the sharpest, not the frames in
+  which the blue was counted. The conclusion rests on the colour being
+  the sky's in all 47, not on replaying the passes.
+- A site whose `edge.yaml` sets `police.lights.min_saturation` keeps its
+  own value; take the line out, or set 150, to get the new limit.

@@ -5,10 +5,12 @@ Lettering: the scene text reader (``vision.text``) reads what is painted on
 a vehicle crop and the words are compared with a configured list
 (``edge.config.DEFAULT_MARKINGS``: NOPD, POLICE, SHERIFF, OPSO) after
 folding the digits OCR confuses with letters. Lights: the top band of the
-crop is searched for a solid patch of bright, saturated blue, and a run of
-samples in which that patch goes on and off again and again within a few
-frames is a strobe. (The API adds a third ground, where the plates are: a
-plate an admin tagged ``police``.)
+crop is searched for a solid patch of bright blue in the colour of a lamp
+(deep and saturated, :data:`LAMP_BLUE_HUE`; the paler blue of sky mirrored
+in glass and paint is not it), and a run of samples in which that patch
+goes on and off again and again within a few frames is a strobe. (The API
+adds a third ground, where the plates are: a plate an admin tagged
+``police``.)
 
 Appearance (optional, ``vision.appearance``) is evidence only: a small CLIP
 image encoder and a linear head give the probability that the crop looks
@@ -53,6 +55,21 @@ FLASH_WINDOW: Final = 12
 """Consecutive samples a strobe's on/off changes must fall within; two to four seconds."""
 MAX_READ_CHARS: Final = 64
 """Longest text line kept from a read; the API keeps the same (``api.schemas``)."""
+LAMP_BLUE_HUE: Final = (108, 135)
+"""OpenCV hues (0 to 179, half of degrees) a blue lamp shows: 216 to 270 degrees.
+
+A blue emergency LED is deep blue, around 225 to 240 degrees. The sky, and
+so the sky mirrored in a windscreen, a window or silver paint, is the paler
+blue around 200 degrees: over the 47 vehicles the flashing rule wrongly
+called police on 2026-12-07, the bright bluish pixels sat at hue 99 in the
+middle and 107 at the 99.9th percentile, and none at 108 or above was also
+as saturated as :data:`LAMP_SATURATION`."""
+LAMP_SATURATION: Final = 150
+"""HSV saturation (0 to 255) a pixel needs to be a lamp's blue or red.
+
+A lamp is close to a pure colour; a reflection of the sky is washed out
+(median saturation 137 over the same 47 vehicles, 182 at the 99th
+percentile, at hues below a lamp's)."""
 
 
 def fold(text: str) -> str:
@@ -131,18 +148,28 @@ def _largest_patch(mask: np.ndarray) -> int:
     return int(stats[1:, cv2.CC_STAT_AREA].max()) if count > 1 else 0
 
 
-def light_sample(
-    image: Frame, *, band: float = 0.4, min_value: int = 200, min_saturation: int = 110
+def light_sample(  # pylint: disable=too-many-arguments  # one limit per property of a lamp
+    image: Frame,
+    *,
+    band: float = 0.4,
+    min_value: int = 200,
+    min_saturation: int = LAMP_SATURATION,
+    min_blue_hue: int = LAMP_BLUE_HUE[0],
+    max_blue_hue: int = LAMP_BLUE_HUE[1],
 ) -> LightSample:
-    """Measure the largest bright saturated blue patch, and red one, in the top ``band`` of a crop.
+    """Measure the largest bright lamp-blue patch, and red one, in the top ``band`` of a crop.
 
-    OpenCV's hue runs 0 to 179: blue sits around 100 to 130, red wraps around
-    0. Only pixels that are both bright and saturated count, so sky
-    reflections in a windscreen (bright, pale) and a blue paint job (dark in
-    shade) contribute little. Only the largest connected patch counts, not
-    every such pixel in the band: a lamp is one solid patch, while the
-    scattered bluish pixels of compression noise, a windscreen or the
-    traffic behind a distant car add up to as much without being a light.
+    OpenCV's hue runs 0 to 179: a blue lamp sits around 112 to 120, the sky
+    around 100, red wraps around 0. A pixel counts only when it is bright,
+    saturated and, for blue, within ``min_blue_hue`` to ``max_blue_hue``:
+    the sky mirrored in a windscreen or in silver paint is bright and
+    bluish too, but paler and nearer cyan, and it flickers as a car moves
+    or as leaves move over a parked one, which a looser colour test read
+    as a strobe. A blue paint job is dark in shade. Only the largest
+    connected patch counts, not every such pixel in the band: a lamp is one
+    solid patch, while the scattered bluish pixels of compression noise, a
+    windscreen or the traffic behind a distant car add up to as much
+    without being a light.
     """
     if image.size == 0:
         return LightSample(0.0, 0.0)
@@ -150,7 +177,7 @@ def light_sample(
     hsv = cv2.cvtColor(np.ascontiguousarray(image[:rows]), cv2.COLOR_BGR2HSV)
     hue, sat, val = hsv[..., 0], hsv[..., 1], hsv[..., 2]
     lit = (val >= min_value) & (sat >= min_saturation)
-    blue = lit & (hue >= 95) & (hue <= 135)
+    blue = lit & (hue >= min_blue_hue) & (hue <= max_blue_hue)
     red = lit & ((hue <= 8) | (hue >= 172))
     total = float(lit.size)
     return LightSample(blue=_largest_patch(blue) / total, red=_largest_patch(red) / total)

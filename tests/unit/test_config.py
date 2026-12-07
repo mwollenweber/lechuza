@@ -14,6 +14,7 @@ from edge.config import (
     StreamPolicy,
     load_config,
 )
+from vision.police import LAMP_BLUE_HUE, LAMP_SATURATION
 
 GOOD = """
 agent:
@@ -200,6 +201,13 @@ def test_nest_connect_allowance_must_exceed_the_nest_open_timeout() -> None:
 def test_police_lights_are_strict_by_default_and_the_window_must_hold_the_swings() -> None:
     lights = LightsConfig()
     assert lights.min_value == 200
+    # The colour of a lamp, not of the sky in a windscreen; the same as vision.police.
+    assert lights.min_saturation == LAMP_SATURATION == 150
+    assert (lights.min_blue_hue, lights.max_blue_hue) == LAMP_BLUE_HUE == (108, 135)
+    with pytest.raises(ValueError, match="max_blue_hue must be at least min_blue_hue"):
+        LightsConfig(min_blue_hue=120, max_blue_hue=110)
+    with pytest.raises(ValueError, match="min_blue_hue"):
+        LightsConfig(min_blue_hue=180)
     assert lights.min_swings == 3
     assert lights.flash_window == 12
     assert LightsConfig(min_swings=5, flash_window=6).flash_window == 6

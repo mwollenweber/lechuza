@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import cv2
 import numpy as np
 from numpy.typing import NDArray
 
@@ -9,6 +10,8 @@ from vision.alpr import Box
 from vision.objects import ObjectDetection
 from vision.police import (
     FLASH_WINDOW,
+    LAMP_BLUE_HUE,
+    LAMP_SATURATION,
     LIGHTS_ONLY_SCORE,
     MAX_SAMPLES_KEPT,
     LightSample,
@@ -104,6 +107,64 @@ def test_light_sample_takes_the_largest_solid_patch_not_scattered_pixels() -> No
     paint[:8, 100:300] = (185, 30, 0)
     assert light_sample(paint).blue == 0.0
     assert light_sample(paint, min_value=170).blue > 0.0
+
+
+def _hsv(hue: int, saturation: int, value: int) -> tuple[int, int, int]:
+    """The BGR pixel for an OpenCV HSV colour (hue 0 to 179)."""
+    pixel = np.array([[[hue, saturation, value]]], dtype=np.uint8)
+    blue, green, red = cv2.cvtColor(pixel, cv2.COLOR_HSV2BGR)[0, 0]
+    return int(blue), int(green), int(red)
+
+
+# Bright bluish pixels on the vehicles wrongly called police on 2026-12-07: the sky
+# mirrored in a windscreen, in side glass and on a silver roof. Median, 99th
+# percentile, and the bluest and most saturated the crops held.
+MIRRORED_SKY = ((99, 137, 240), (105, 182, 250), (107, 149, 255), (104, 211, 230))
+
+
+def test_light_sample_does_not_take_the_mirrored_sky_for_a_lamp() -> None:
+    for colour in MIRRORED_SKY:
+        glass = _crop()
+        glass[10:60, 40:360] = _hsv(*colour)  # a windscreen full of sky: a fifth of the band
+        assert light_sample(glass).blue == 0.0, colour
+    # The looser test this replaced (any blue from hue 95, saturation 110) took the
+    # usual ones for a lamp, and their flicker for a strobe.
+    for colour in MIRRORED_SKY[:2]:
+        glass = _crop()
+        glass[10:60, 40:360] = _hsv(*colour)
+        assert light_sample(glass, min_blue_hue=95, min_saturation=110).blue > 0.4, colour
+    # A blue LED is deep and near pure, in daylight and blooming at night alike.
+    for colour in ((112, 230, 255), (116, 255, 255), (120, 200, 220), (125, 160, 255)):
+        lamp = _crop()
+        lamp[4:14, 150:250] = _hsv(*colour)
+        assert abs(light_sample(lamp).blue - (10 * 100) / (80 * 400)) < 1e-9, colour
+    # Violet, and blue too washed out, are not it either.
+    for colour in ((140, 255, 255), (116, LAMP_SATURATION - 1, 255)):
+        other = _crop()
+        other[4:14, 150:250] = _hsv(*colour)
+        assert light_sample(other).blue == 0.0, colour
+    assert LAMP_BLUE_HUE == (108, 135)
+    assert LAMP_SATURATION == 150
+
+
+def test_sky_flickering_on_a_roof_is_not_a_strobe_but_a_lamp_is() -> None:
+    def roof(colour: tuple[int, int, int] | None) -> NDArray[np.uint8]:
+        image = _crop()
+        if colour is not None:
+            image[6:16, 120:280] = _hsv(*colour)
+        return image
+
+    # Leaves moving over a parked car: the mirrored sky comes and goes every frame.
+    dappled = [light_sample(roof(MIRRORED_SKY[i % 2] if i % 2 else None)) for i in range(12)]
+    summary = summarize_lights(dappled)
+    assert not summary.lit
+    assert summary.swings == 0
+    assert not summary.flashing
+    assert not judge([], summary).police
+    # A light bar doing the same is flashing blue, and police.
+    strobe = [light_sample(roof((116, 240, 255) if i % 2 else None)) for i in range(12)]
+    assert summarize_lights(strobe).flashing
+    assert judge([], summarize_lights(strobe)).reason == "lights"
 
 
 def test_light_sample_counts_red_too() -> None:
