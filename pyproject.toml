@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Multi-camera video analytics: edge agent, API, and recognition workers."
 readme = "README.md"
 requires-python = ">=3.14"
-license = { text = "Proprietary" }
+license = { file = "LICENSE" }
 dependencies = [
     "numpy>=2.3",
     "pydantic>=2.11",
