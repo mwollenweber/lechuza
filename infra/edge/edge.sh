@@ -1,0 +1,264 @@
+#!/bin/sh
+# Set up an edge site and start, stop or restart it. See README.md.
+#
+# From a repo checkout, make or refresh a site directory:
+#   infra/edge/edge.sh setup <dir> [--build]
+#     Copies this bundle into <dir> (this script included), creates .env
+#     and edge.yaml from their examples if they are missing, and never
+#     overwrites them. --build builds lechuza-edge:local from the checkout
+#     and points EDGE_IMAGE at it (no ECR); the image it replaces is kept
+#     as lechuza-edge:previous. Run it again to update the bundle or, with
+#     --build, the image; then `<dir>/edge.sh restart`.
+#
+# In the site directory:
+#   ./edge.sh start      start the edge (pulls from ECR first if the image is missing)
+#   ./edge.sh stop       stop it; it stays stopped across reboots until start
+#   ./edge.sh restart    recreate it, picking up changes to .env and edge.yaml
+#   ./edge.sh status     container state, unsent events and heartbeats
+#   ./edge.sh logs [..]  follow the edge's log (extra args go to docker compose logs)
+#
+# Never run two edges with the same key and cameras: each sighting would be
+# posted twice. Stop the old box before starting a new one (MOVING.md).
+set -eu
+
+API_URL=https://lechuza.perdidoinstitute.com
+LOCAL_IMAGE=lechuza-edge:local
+BUNDLE="compose.yml compose.logs.yml logs.conf logs-parsers.conf update.sh edge.sh
+env.example pull.env.example logs.env.example README.md TROUBLESHOOTING.md MOVING.md"
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+
+die() { echo "error: $*" >&2; exit 1; }
+warn() { echo "warning: $*" >&2; }
+say() { echo "== $*"; }
+
+# The value of KEY in an env file, without echoing the file.
+val() { sed -n "s/^$1=//p" "$2" | tail -n 1; }
+
+# Set KEY=VALUE in an env file, keeping it private.
+set_env() {
+  tmp="$3.tmp.$$"
+  if grep -q "^$1=" "$3"; then
+    sed "s|^$1=.*|$1=$2|" "$3" >"$tmp"
+  else
+    cp "$3" "$tmp"
+    printf '%s=%s\n' "$1" "$2" >>"$tmp"
+  fi
+  chmod 600 "$tmp"
+  mv "$tmp" "$3"
+}
+
+stamp() { date +%Y%m%d-%H%M%S; }
+
+in_repo() { [ -f "$1/../../edge/Dockerfile" ]; }
+
+need_docker() {
+  command -v docker >/dev/null 2>&1 || die "docker is not installed"
+  docker compose version >/dev/null 2>&1 || die "the docker compose plugin is not installed"
+  if ! docker info >/dev/null 2>&1; then
+    if [ "$(uname -s)" = Darwin ] && command -v colima >/dev/null 2>&1; then
+      die "Docker is not running; start it with: colima start"
+    fi
+    die "Docker is not running (or this user may not use it)"
+  fi
+}
+
+# Warn when Docker will not come back after a reboot, since the edge's
+# restart policy only works while Docker runs.
+check_boot() {
+  case "$(uname -s)" in
+    Linux)
+      if command -v systemctl >/dev/null 2>&1 &&
+        ! systemctl is-enabled docker >/dev/null 2>&1; then
+        warn "Docker does not start at boot: sudo systemctl enable docker"
+      fi
+      ;;
+    Darwin)
+      if command -v brew >/dev/null 2>&1 && command -v colima >/dev/null 2>&1 &&
+        ! brew services list 2>/dev/null | grep -q '^colima .*started'; then
+        warn "Colima does not start at login: brew services start colima"
+      fi
+      ;;
+  esac
+}
+
+# Print what keeps the site in the current directory from starting; return
+# nonzero if anything does.
+problems() {
+  bad=0
+  if [ ! -f .env ]; then
+    echo "  no .env (copy env.example)"
+    return 1
+  fi
+  [ -n "$(val EDGE_IMAGE .env)" ] || { echo "  EDGE_IMAGE is empty in .env"; bad=1; }
+  [ -n "$(val LECHUZA_AGENT_KEY .env)" ] ||
+    { echo "  LECHUZA_AGENT_KEY is empty in .env (python -m api.agents add <site-id> on the API host)"; bad=1; }
+  [ -f edge.yaml ] || { echo "  no edge.yaml (start from the repo's edge.example.yaml)"; bad=1; }
+  case "$(val COMPOSE_FILE .env)" in
+    *compose.logs.yml*) [ -f logs.env ] || { echo "  COMPOSE_FILE ships logs but there is no logs.env"; bad=1; } ;;
+  esac
+  return $bad
+}
+
+check_site() {
+  in_repo "$HERE" && die "run this from the site directory, or: infra/edge/edge.sh setup <dir>"
+  cd "$HERE"
+  [ -f compose.yml ] || die "no compose.yml in $HERE; set it up with: infra/edge/edge.sh setup $HERE"
+  if ! out="$(problems)"; then
+    echo "$out" >&2
+    die "not ready to start; fix the above in $HERE"
+  fi
+  # .env holds the agent key and camera password.
+  if [ -n "$(find .env -perm -004 2>/dev/null)" ] || [ -n "$(find .env -perm -040 2>/dev/null)" ]; then
+    warn ".env is readable by others: chmod 600 .env"
+  fi
+}
+
+cmd_setup() {
+  dir="" build=0
+  for arg in "$@"; do
+    case "$arg" in
+      --build) build=1 ;;
+      -*) die "unknown option $arg" ;;
+      *) [ -z "$dir" ] || die "one directory only"; dir="$arg" ;;
+    esac
+  done
+  [ -n "$dir" ] || die "usage: infra/edge/edge.sh setup <dir> [--build]"
+  in_repo "$HERE" || die "setup runs from a repo checkout: infra/edge/edge.sh setup <dir>"
+  repo="$(cd "$HERE/../.." && pwd)"
+
+  need_docker
+  mkdir -p "$dir"
+  dir="$(cd "$dir" && pwd)"
+  [ "$dir" != "$HERE" ] || die "pick a directory outside the repo, such as ~/lechuza-site"
+  case "$dir" in
+    "$repo"/*) die "pick a directory outside the repo, such as ~/lechuza-site" ;;
+  esac
+  if [ "$(uname -s)" = Darwin ]; then
+    case "$dir" in
+      "$HOME"/*) ;;
+      *) warn "on Colima, bind-mounted files must live under $HOME" ;;
+    esac
+  fi
+
+  say "bundle -> $dir"
+  for f in $BUNDLE; do
+    if [ -f "$dir/$f" ] && ! cmp -s "$HERE/$f" "$dir/$f"; then
+      cp -p "$dir/$f" "$dir/$f.bak-$(stamp)"
+      echo "  $f changed (old copy kept as $f.bak-*)"
+    fi
+    cp "$HERE/$f" "$dir/$f"
+  done
+  chmod 755 "$dir/edge.sh" "$dir/update.sh"
+
+  if [ ! -f "$dir/.env" ]; then
+    cp "$HERE/env.example" "$dir/.env"
+    chmod 600 "$dir/.env"
+    echo "  created .env from env.example"
+  fi
+  if [ ! -f "$dir/edge.yaml" ]; then
+    sed "s|^  url: http://127.0.0.1:8001\$|  url: $API_URL|" "$repo/edge.example.yaml" >"$dir/edge.yaml"
+    echo "  created edge.yaml from edge.example.yaml (api.url: $API_URL)"
+  fi
+
+  if [ $build -eq 1 ]; then
+    say "build $LOCAL_IMAGE from $(git -C "$repo" rev-parse --short HEAD 2>/dev/null || echo "$repo")"
+    if docker image inspect "$LOCAL_IMAGE" >/dev/null 2>&1; then
+      docker tag "$LOCAL_IMAGE" lechuza-edge:previous
+      echo "  the current image is kept as lechuza-edge:previous"
+    fi
+    docker build -f "$repo/edge/Dockerfile" -t "$LOCAL_IMAGE" "$repo"
+    if [ "$(val EDGE_IMAGE "$dir/.env")" != "$LOCAL_IMAGE" ]; then
+      cp -p "$dir/.env" "$dir/.env.bak-$(stamp)"
+      set_env EDGE_IMAGE "$LOCAL_IMAGE" "$dir/.env"
+      echo "  EDGE_IMAGE=$LOCAL_IMAGE in .env (old .env kept as .env.bak-*)"
+    fi
+  elif [ ! -f "$dir/pull.env" ]; then
+    cp "$HERE/pull.env.example" "$dir/pull.env"
+    chmod 600 "$dir/pull.env"
+    echo "  created pull.env from pull.env.example (fill in the ECR pull key)"
+  fi
+
+  check_boot
+  echo
+  if out="$(cd "$dir" && problems)"; then
+    echo "Ready. Start it with: $dir/edge.sh start"
+  else
+    echo "Before starting, in $dir:"
+    echo "$out"
+    echo "  and check agent.name and the cameras in edge.yaml"
+    echo "Then: $dir/edge.sh start"
+  fi
+}
+
+# When the image is not on this box, fetch it from ECR with update.sh, which
+# also starts the edge, and do not return.
+fetch_if_missing() {
+  image="$(val EDGE_IMAGE .env)"
+  docker image inspect "$image" >/dev/null 2>&1 && return 0
+  [ -f pull.env ] && [ -n "$(val ECR_ACCESS_KEY_ID pull.env)" ] ||
+    die "image $image is not on this box and pull.env has no ECR pull key (or build it: infra/edge/edge.sh setup $HERE --build)"
+  say "pull $image"
+  exec ./update.sh
+}
+
+cmd_start() {
+  check_site
+  need_docker
+  fetch_if_missing
+  docker compose up -d --remove-orphans
+  docker compose ps
+}
+
+cmd_stop() {
+  check_site
+  need_docker
+  docker compose stop
+  echo "Stopped. It stays stopped across reboots until: $HERE/edge.sh start"
+}
+
+cmd_restart() {
+  check_site
+  need_docker
+  fetch_if_missing
+  docker compose up -d --force-recreate --remove-orphans
+  docker compose ps
+}
+
+cmd_status() {
+  check_site
+  need_docker
+  docker compose ps
+  docker compose exec -T edge python -c '
+import urllib.request
+names = ("lechuza_uplink_pending", "lechuza_uplink_heartbeats_total")
+text = urllib.request.urlopen("http://127.0.0.1:9100/metrics", timeout=5).read().decode()
+for line in text.splitlines():
+    if line.startswith(names):
+        print(line)
+' 2>/dev/null || echo "(no metrics: the edge is not running or still starting)"
+}
+
+cmd_logs() {
+  check_site
+  need_docker
+  if [ $# -eq 0 ]; then
+    set -- -f --tail 100
+  fi
+  exec docker compose logs "$@" edge
+}
+
+usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
+
+cmd="${1:-}"
+[ $# -eq 0 ] || shift
+case "$cmd" in
+  setup) cmd_setup "$@" ;;
+  start) cmd_start ;;
+  stop) cmd_stop ;;
+  restart) cmd_restart ;;
+  status) cmd_status ;;
+  logs) cmd_logs "$@" ;;
+  -h | --help | help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

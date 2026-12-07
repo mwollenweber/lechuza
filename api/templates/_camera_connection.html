@@ -1,0 +1,51 @@
+{# Connection fields shared by the onboarding and configuration pages.
+   Each group is marked with the adapters it applies to; the script below shows
+   only the chosen adapter's fields. Without JavaScript every group shows, each
+   labelled with its adapter. #}
+<fieldset class="connection">
+  <legend>Connection</legend>
+  <label>Adapter
+    <select name="adapter" data-adapter-select>
+      <option value="dahua" {{ 'selected' if form.adapter == 'dahua' else '' }}>Dahua (RTSP + CGI on the LAN)</option>
+      <option value="generic" {{ 'selected' if form.adapter == 'generic' else '' }}>Generic RTSP</option>
+      <option value="nest" {{ 'selected' if form.adapter == 'nest' else '' }}>Google Nest (WebRTC through Google)</option>
+    </select>
+  </label>
+
+  <div data-adapters="nest" class="nest-guide">
+    {% if nest_devices %}
+    <label>Nest camera
+      <select name="device_id">
+        {% for d in nest_devices if d.supports_webrtc %}<option value="{{ d.device_id }}" {{ 'selected' if form.device_id == d.device_id else '' }}>{{ d.display_name }} ({{ d.device_type.rsplit('.', 1)[-1] | lower }})</option>{% endfor %}
+      </select>
+      <small>Cameras the connected Google account shares. Missing one? Authorize again at <a href="/cameras/nest">Google Nest</a> and tick it.</small>
+    </label>
+    {% else %}
+    {% if nest_error %}<p style="color:var(--warn); margin:0">{{ nest_error }}</p>{% endif %}
+    <p style="margin:4px 0">Nest cameras are onboarded from the <a href="/cameras/nest"><strong>Google Nest</strong></a> page: connect the Google account there once, then pick a camera from its list.</p>
+    <label>Nest device ID <input type="text" name="device_id" value="{{ form.device_id }}" placeholder="AVPHwEu…" pattern="[A-Za-z0-9_-]{1,256}"><small>Filled in for you when you come from the Google Nest page.</small></label>
+    {% endif %}
+    <p class="stat" style="margin:4px 0">Video comes from Google, not the LAN, so the edge needs outbound internet access, including UDP. It gets short-lived access tokens from this API and needs no Nest credentials of its own. Nest has one stream, used for detection, plates and faces alike.</p>
+  </div>
+
+  <div class="row" data-adapters="dahua">
+    <label>Host <input type="text" name="host" value="{{ form.host }}" placeholder="192.168.86.52"><small>Dahua: the camera's LAN address</small></label>
+    <label>RTSP port <input type="text" name="rtsp_port" value="{{ form.rtsp_port }}"></label>
+    <label>HTTP port <input type="text" name="http_port" value="{{ form.http_port }}"></label>
+    <label>Channel <input type="text" name="channel" value="{{ form.channel }}"></label>
+  </div>
+
+  <label data-adapters="dahua">Credentials variable prefix <input type="text" name="credentials_env" value="{{ form.credentials_env }}" placeholder="DAHUA"><small>Dahua: the edge reads <code>&lt;PREFIX&gt;_USER</code> and <code>&lt;PREFIX&gt;_PASS</code> from its environment; never type a password here.</small></label>
+
+  <div class="row" data-adapters="generic">
+    <label>Sub stream URL variable <input type="text" name="sub_url_env" value="{{ form.sub_url_env }}" placeholder="SIDE_RTSP_SUB"><small>Generic: name of the variable holding the RTSP URL</small></label>
+    <label>Main stream URL variable <input type="text" name="main_url_env" value="{{ form.main_url_env }}" placeholder="optional"></label>
+  </div>
+
+  <label data-adapters="dahua generic">Main stream
+    <select name="main_stream">
+      <option value="always" {{ 'selected' if form.main_stream == 'always' else '' }}>always open (needed for plate reads)</option>
+      <option value="on_demand" {{ 'selected' if form.main_stream == 'on_demand' else '' }}>on demand</option>
+    </select>
+  </label>
+</fieldset>

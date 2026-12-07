@@ -1,0 +1,126 @@
+# Every check that runs without the camera or AWS: lint and types, the test
+# suite (API tests use a throwaway Postgres in Docker), the infrastructure
+# files, and the three images. Runs on pull requests and on main; make it a
+# required status check so nothing reaches main without it.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The Makefile keeps the venv in .venv.nosync (for iCloud Drive); same here.
+  UV_PROJECT_ENVIRONMENT: .venv.nosync
+  UV_FROZEN: "1"
+
+jobs:
+  lint:
+    name: Lint and types
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          python-version: "3.14"
+          enable-cache: true
+      - name: Install
+        run: uv sync --extra edge --extra api
+      - name: ruff, ruff format, pylint
+        run: make lint
+      - name: mypy
+        run: make typecheck
+
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: System libraries for OpenCV
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          python-version: "3.14"
+          enable-cache: true
+      - name: Install
+        run: uv sync --extra edge --extra api
+      - name: pytest (live camera tests are skipped)
+        run: make test
+
+  infra:
+    name: Infrastructure files
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: "1.17.1"
+          terraform_wrapper: false
+      - name: terraform fmt and validate
+        working-directory: infra/aws/terraform
+        run: |
+          terraform fmt -check -diff
+          terraform init -backend=false -input=false
+          terraform validate
+      - name: shellcheck
+        run: >-
+          shellcheck -S warning -x
+          infra/aws/*.sh infra/aws/host/*.sh infra/edge/*.sh infra/localstack/init.sh
+          infra/aws/terraform/user_data.sh run-lechuza.sh purge-lechuza.sh
+      - name: Caddyfile, internal CA on the bare IP and Let's Encrypt on the domain
+        run: |
+          docker build -q -t lechuza-caddy infra/aws/host/caddy
+          for mode in 203.0.113.7:internal lechuza.example.com:acme; do
+            docker run --rm -e LECHUZA_SITE="${mode%%:*}" -e LECHUZA_TLS_ISSUER="${mode#*:}" \
+              -e LECHUZA_ALLOWED_CIDRS="203.0.113.7/32" -e LECHUZA_AGENT_CIDRS="203.0.113.7/32 198.51.100.20/32" \
+              -v "$PWD/infra/aws/host/Caddyfile:/etc/caddy/Caddyfile:ro" \
+              lechuza-caddy caddy validate --config /etc/caddy/Caddyfile
+          done
+      - name: Caddy rules, who may view, write, sign in and reach the agent API
+        run: infra/aws/host/test-caddy.sh
+      - name: Compose files
+        run: |
+          LECHUZA_AGENT_KEY=ci docker compose -f docker-compose.yml config -q
+          AWS_REGION=us-east-1 LOG_GROUP=/lechuza/app LECHUZA_SITE=203.0.113.7 \
+            LECHUZA_TLS_ISSUER=internal LECHUZA_ALLOWED_CIDRS=203.0.113.7/32 \
+            LECHUZA_AGENT_CIDRS=203.0.113.7/32 \
+            API_IMAGE=api WORKER_IMAGE=worker CADDY_IMAGE=caddy S3_BUCKET=b FACE_QUEUE=q \
+            API_SECRET_ID=a WORKER_SECRET_ID=w \
+            docker compose -f infra/aws/host/compose.yml config -q
+          cd infra/edge && touch .env edge.yaml && EDGE_IMAGE=edge docker compose config -q
+          touch logs.env && EDGE_IMAGE=edge docker compose -f compose.yml -f compose.logs.yml config -q
+
+  images:
+    name: Image ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [api, worker, edge, caddy]
+        include:
+          - image: caddy
+            context: infra/aws/host/caddy
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: Build (not pushed)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: ${{ matrix.context || '.' }}
+          file: ${{ matrix.context || matrix.image }}/Dockerfile
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}

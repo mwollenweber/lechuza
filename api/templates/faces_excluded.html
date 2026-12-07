@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% from "_camera.html" import seen_by %}
+{% block main %}
+<h2>Excluded faces <span class="stat">· {{ counts.values() | sum }}</span></h2>
+<p class="stat">Face pictures that are too small, too blurred or too obstructed to identify are kept off the timeline and the identities page, and are never matched to anyone. They are listed here so the limits can be checked against what they catch. A picture stays until its camera's retention runs out.</p>
+{% if error %}<div class="card" style="border-color:var(--bad)">{{ error }}</div>{% endif %}
+<form class="card onboard" method="post" action="/faces/excluded/limits" style="max-width:none">
+  <h3 style="margin:0">Limits</h3>
+  <label style="display:flex; gap:8px; align-items:center"><input type="checkbox" name="enabled" value="true" {{ 'checked' if limits.enabled else '' }}> Filter face pictures by quality</label>
+  <div class="row">
+    <label>Smallest picture (px) <input type="text" name="min_side" value="{{ limits.min_side }}" inputmode="numeric"><small>shorter side of the face picture; the face is about 0.6 of it</small></label>
+    <label>Least sharpness <input type="text" name="min_sharpness" value="{{ '%g' | format(limits.min_sharpness) }}" inputmode="decimal"><small>higher is stricter; smeared faces score under about 125, clear ones over 200</small></label>
+    <label>Least sharpness, Nest <input type="text" name="nest_min_sharpness" value="{{ '%g' | format(limits.nest_min_sharpness) }}" inputmode="decimal"><small>for Nest cameras, whose pictures are softer: a fairly clear daylight face scores about 65, softer ones about 35, night smears under 15</small></label>
+    <label>Least embedding length <input type="text" name="min_embedding" value="{{ '%g' | format(limits.min_embedding) }}" inputmode="decimal"><small>how much the model makes of the face; covered or turned-away faces score under about 16, typical ones 21</small></label>
+    <button class="ok" type="submit">Save</button>
+  </div>
+  <label style="display:flex; gap:8px; align-items:center"><input type="checkbox" name="exclude_no_face" value="true" {{ 'checked' if limits.exclude_no_face else '' }}> Also exclude pictures in which no face can be found</label>
+  <small>0 turns a limit off. Saving applies the limits at once to faces not attached to anyone: those that now fail leave the timeline, and those that now pass go back to be matched. Faces already attached to an identity are left as they are. Faces seen before the filter existed are measured by the worker over its next passes.</small>
+</form>
+<div class="subnav">
+  <a href="/faces/excluded" class="{{ 'on' if not reason else '' }}">all · {{ counts.values() | sum }}</a>
+  {% for key, words in reasons.items() %}<a href="/faces/excluded?reason={{ key }}" class="{{ 'on' if reason == key else '' }}">{{ words }} · {{ counts.get(key, 0) }}</a>{% endfor %}
+</div>
+{% if not events %}<div class="empty">Nothing excluded{{ ' for this reason' if reason else '' }}.</div>{% else %}
+<section class="card">
+<table>
+  <tr><th></th><th>when</th><th>camera</th><th>why</th><th>measured</th><th></th></tr>
+  {% for ev in events %}{% set q = ev.face.quality or {} %}{% set why = ev.face.quality_reason %}
+  <tr>
+    <td class="thumb" style="width:130px"><a href="/event/{{ ev.id }}" title="open this sighting"><img src="/img/{{ ev.id }}/plate.jpg" alt="face" loading="lazy" style="width:120px; max-height:150px"></a></td>
+    <td>{{ ev.started_at | local }}</td>
+    <td>{{ seen_by(ev.camera) }}</td>
+    <td><span class="badge wrong">{{ reasons.get(why, why) }}</span>{% if ev.face.status == 'pending' %} <span class="stat">being checked again</span>{% endif %}</td>
+    <td class="stat">
+      {% if 'side' in q %}<span {% if why == 'small' %}style="color:var(--bad)"{% endif %}>picture <b>{{ q.side | int }}</b> px (limit {{ limits.min_side }})</span><br>{% endif %}
+      {% if 'sharpness' in q %}<span {% if why == 'blurry' %}style="color:var(--bad)"{% endif %}>sharpness <b>{{ '%.0f' | format(q.sharpness) }}</b> (limit {{ '%g' | format(limits.nest_min_sharpness if ev.camera and ev.camera.adapter == 'nest' else limits.min_sharpness) }})</span><br>{% endif %}
+      {% if 'embedding' in q %}<span {% if why == 'unclear' %}style="color:var(--bad)"{% endif %}>embedding <b>{{ '%.1f' | format(q.embedding) }}</b> (limit {{ '%g' | format(limits.min_embedding) }})</span>{% endif %}
+      {% if not q %}not measured (from before the filter){% endif %}
+    </td>
+    <td>
+      <form method="post" action="/face/{{ ev.id }}/include" style="display:flex; gap:6px; flex-wrap:wrap">
+        <input type="hidden" name="back" value="{{ path }}">
+        <button type="submit" title="show this picture on the timeline as an unknown face; it is not matched, attach it by hand">Show on timeline</button>
+        <button type="submit" class="bad" formaction="/event/{{ ev.id }}/delete" formnovalidate data-confirm="Delete this face sighting and its images?">Delete</button>
+      </form>
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+</section>
+{% endif %}
+{% endblock %}

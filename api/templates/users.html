@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block main %}
+<h2>Users <span class="stat">· {{ accounts | length }}</span></h2>
+<p class="stat">Admins can change anything. Users are signed in but, for now, view only, like visitors who are not signed in.</p>
+{% if error %}<div class="card" style="border-color:var(--bad)">{{ error }}</div>{% endif %}
+<section class="card">
+<table>
+  <tr><th>username</th><th>role</th><th>created</th><th>last sign-in</th><th>set password</th><th></th></tr>
+  {% for a in accounts %}
+  <tr>
+    <td class="mono">{{ a.username }}{% if a.id == user.id %} <span class="stat">(you)</span>{% endif %}</td>
+    <td>
+      <form method="post" action="/users/{{ a.id }}/role" style="display:flex; gap:6px">
+        <select name="role">{% for r in roles %}<option value="{{ r }}" {{ 'selected' if r == a.role else '' }}>{{ r }}</option>{% endfor %}</select>
+        <button type="submit">Set</button>
+      </form>
+    </td>
+    <td>{{ a.created_at | local('%Y-%m-%d') }}</td>
+    <td>{{ a.last_login_at | local('%Y-%m-%d %H:%M %Z') if a.last_login_at else 'never' }}</td>
+    <td>
+      <form method="post" action="/users/{{ a.id }}/password" style="display:flex; gap:6px">
+        <input type="password" name="password" minlength="12" autocomplete="new-password" placeholder="new password" required>
+        <button type="submit">Set</button>
+      </form>
+    </td>
+    <td><form method="post" action="/users/{{ a.id }}/delete" data-confirm="Delete {{ a.username }}?"><button class="bad" type="submit">Delete</button></form></td>
+  </tr>
+  {% endfor %}
+</table>
+</section>
+<form class="card onboard" method="post" action="/users/new">
+  <h3 style="margin:0">Add a user</h3>
+  <div class="row">
+    <label>Username <input type="text" name="username" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+    <label>Password <input type="password" name="password" minlength="12" autocomplete="new-password" required></label>
+    <label>Role <select name="role">{% for r in roles %}<option value="{{ r }}" {{ 'selected' if r == 'user' else '' }}>{{ r }}</option>{% endfor %}</select></label>
+    <button class="ok" type="submit">Add</button>
+  </div>
+</form>
+{% endblock %}

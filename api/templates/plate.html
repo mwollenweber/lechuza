@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% from "_camera.html" import seen_by %}
+{% from "_tags.html" import chips, editor %}
+{% block main %}
+<h2>Plate <span class="mono">{{ text }}</span> <span class="stat">{% if normalized != text | tidy %}· <span title="O and 0, I and 1, and B and 8 look alike to the reader, so they are filed as the same character and a misread still lands on the same plate">filed as {{ normalized }}</span> {% endif %}· {{ sightings | length }} sighting{{ '' if sightings | length == 1 else 's' }}</span></h2>
+
+<section class="card actions">
+  {% if signed_in %}
+  <div class="rules">
+    {% for r in rules %}
+      <form method="post" action="/plates/rules/{{ r.id }}/remove" class="rule">
+        <input type="hidden" name="back" value="/plate/{{ normalized }}">
+        {% if r.kind == 'ignore' %}<span class="badge wrong">hidden</span>{% elif r.kind == 'error' %}<span class="badge not_a_plate">marked as error</span>{% else %}<span class="badge hit">hot list: {{ r.hotlist }}</span>{% endif %}
+        {% if r.note %}<span class="stat">{{ r.note }}</span>{% endif %}
+        {% if is_admin %}<button type="submit" title="undo">undo</button>{% endif %}
+      </form>
+    {% else %}
+      <span class="stat">No rules for this plate.</span>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <div style="margin:10px 0"><span class="stat">Tags</span> {{ editor(tags, 'plate', normalized, '/plate/' ~ normalized, is_admin) }}</div>
+  {% if is_admin %}
+  <div class="row three">
+    <form method="post" action="/plate/{{ normalized }}/rule">
+      <input type="hidden" name="kind" value="ignore">
+      <h3>Hide this plate</h3>
+      <p class="stat">Drops it from the timeline, search and camera pages, and tells the edge to ignore future reads of it. Use for your own cars.</p>
+      <input type="text" name="note" placeholder="note (optional)" class="plain">
+      <button class="bad" type="submit">Hide plate</button>
+    </form>
+    <form method="post" action="/plate/{{ normalized }}/rule">
+      <input type="hidden" name="kind" value="hotlist">
+      <h3>Add to a hot list</h3>
+      <p class="stat">The edge alerts on every future sighting through the configured channels.</p>
+      <input type="text" name="hotlist" value="watch" placeholder="hot list name" class="plain" required>
+      <input type="text" name="note" placeholder="why (optional)" class="plain">
+      <button class="np" type="submit">Add to hot list</button>
+    </form>
+    <form method="post" action="/plate/{{ normalized }}/rule">
+      <input type="hidden" name="kind" value="error">
+      <h3>Mark as an error</h3>
+      <p class="stat">The OCR got this wrong. Every sighting is labeled wrong and the plate leaves the lists; the edge ignores the bad read too.</p>
+      <input type="text" name="true_text" placeholder="true plate (optional)" autocomplete="off" spellcheck="false">
+      <button type="submit">Mark as error</button>
+    </form>
+  </div>
+  {% endif %}
+</section>
+
+{% if not sightings %}<div class="empty">Never seen.</div>{% else %}
+{% if normalized != text | tidy %}<p class="stat" style="margin:0">Read as <span class="mono">{{ text }}</span>, filed as <span class="mono">{{ normalized }}</span>: O and 0, I and 1, and B and 8 look alike to the reader, so they are filed as the same character and a misread still lands on the same plate.</p>{% endif %}
+<section class="card">
+<table>
+  <tr><th>plate</th><th>when</th><th>camera</th><th>location</th><th>read as</th><th>motion</th><th>OCR</th><th>verdict</th><th></th></tr>
+  {% for ev in sightings %}
+  <tr>
+    <td class="thumb"><a href="/event/{{ ev.id }}" title="open this sighting"><img src="/img/{{ ev.id }}/plate.jpg" alt="plate crop" loading="lazy"></a></td>
+    <td>{{ ev.started_at | local }}</td>
+    <td>{{ seen_by(ev.camera) }}</td>
+    <td>{{ place(ev.camera) }}</td>
+    <td class="mono">{{ ev.plate.text }}</td>
+    <td><span class="badge {{ ev.model_versions.get('motion', 'passing') }}">{{ ev.model_versions.get('motion', 'passing') }}</span></td>
+    <td>{{ "%.2f" | format(ev.plate.confidence) }}</td>
+    <td>{% if ev.label %}<span class="badge {{ ev.label.verdict }}">{{ ev.label.verdict | replace('_', ' ') }}{% if ev.label.true_text %}: {{ ev.label.true_text }}{% endif %}</span>{% endif %}</td>
+    <td><a href="/img/{{ ev.id }}/annotated.jpg" target="_blank">annotated frame</a></td>
+  </tr>
+  {% endfor %}
+</table>
+</section>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,17 @@
+# Copy to hotlist.yaml (git-ignored). The agent reloads it whenever it changes.
+# Plates are matched on their normalized form, so spacing, case and the
+# O/0, I/1, B/8 confusions do not matter.
+lists:
+  - name: watch
+    note: example entry; replace with your own
+    plates:
+      - 995 GXB
+  - name: stolen
+    note: reported 2026-11-01, see case 1234
+    plates:
+      - ABC-1234
+
+# Plates to drop entirely: no event, no thumbnail, no database row, no alert.
+# Use it for signs the OCR keeps reading and for your own household's cars.
+ignore:
+  - ONE WAY

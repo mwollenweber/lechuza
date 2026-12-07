@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% block main %}
+<style>
+  .about { display:grid; gap:16px; max-width:980px; }
+  .about h2.headline { font-size:30px; line-height:1.2; margin:8px 0 0; }
+  .about .lead { font-size:18px; line-height:1.5; margin:0; }
+  .about h3 { margin:0 0 8px; font-size:19px; }
+  .about p { margin:0 0 10px; } .about p:last-child { margin-bottom:0; }
+  .about ul { margin:0; padding-left:20px; display:grid; gap:6px; }
+  .about .hero { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:14px; }
+  .about .hero .n { font:700 34px/1.1 ui-monospace, Menlo, monospace; } .about .hero .k { color:var(--muted); font-size:13px; margin-top:4px; }
+  .about .note { color:var(--muted); font-size:13px; margin:0; }
+  .about .src { color:var(--muted); font-size:13px; }
+  .about a { color:var(--accent); text-decoration:none; } .about a.tile { color:var(--fg); }
+</style>
+{% set s = stats %}
+{% set label = 'gets a label such as “Unknown 7F3A”, and later sightings of that face are filed under the same label.' %}
+<article class="about">
+  {% set logged = {'both': 'every face and license plate', 'faces': 'every face', 'plates': 'every license plate'}[reads] if reads != 'nothing' else '' %}
+  <h2 class="headline">{% if live == 1 and logged %}A camera in New Orleans logs {{ logged }} it can read.{% elif live and logged %}Cameras in New Orleans log {{ logged }} they can read.{% else %}A camera on a street can log every face and license plate it can read.{% endif %}</h2>
+  <p class="lead">
+    lechuza is a working surveillance system that anyone can look through. The Perdido Institute runs it
+    to show what a camera and freely downloadable recognition software collect about people who walk or drive past.
+  </p>
+
+  {% if s and s.sightings %}
+  <section class="hero">
+    <div class="card"><div class="n">{{ s.sightings }}</div><div class="k">sightings logged</div></div>
+    <div class="card"><div class="n">{{ s.faces }}</div><div class="k">different faces</div></div>
+    <div class="card"><div class="n">{{ s.plates }}</div><div class="k">different license plates</div></div>
+    <div class="card"><div class="n">{{ s.repeat_faces }}</div><div class="k">faces back on another day</div></div>
+    <div class="card"><div class="n">{{ s.repeat_plates }}</div><div class="k">plates back on another day</div></div>
+  </section>
+  <p class="note">Counted over the last {{ window }} days, from {{ s.start.isoformat() }} to {{ s.end.isoformat() }}. <a href="/stats">See every number and chart</a>.</p>
+  {% endif %}
+
+  <section class="card">
+    <h3>The software recognizes a car or a face it has seen before.</h3>
+    <p>
+      An automated license plate reader, or ALPR, is software that turns a picture of a plate into text.
+      {% if reads in ('both', 'plates') %}Here it records the plate of each vehicle.{% elif live %}None of the cameras here reads plates at the moment.{% endif %}
+      Facial recognition is software that measures a face and compares it with the faces already on file.
+      {% if reads in ('both', 'faces') %}Here it checks whether each person has passed before.{% elif live %}None of the cameras here checks faces at the moment.{% endif %}
+    </p>
+    <p>
+      Neither step needs a name.
+      {% if grouping == 'all' %}A face the system has not seen {{ label }}
+      {% elif grouping == 'some' %}On some of the cameras, a face the system has not seen {{ label }} On the others, a face that matches no one on file is listed as unknown.
+      {% elif grouping == 'earlier' %}A face that matches no one on file is listed as unknown. Faces that were given a label earlier, such as “Unknown 7F3A”, are still recognized, and later sightings of them are filed under that label.
+      {% elif grouping == 'none' %}A face that matches no one on file is listed as unknown.{% endif %}
+      Each sighting is stored with its time, a close-up picture and the frame it came from.
+    </p>
+  </section>
+
+  <section class="card">
+    <h3>Repeat sightings show a routine.</h3>
+    <p>
+      One sighting says where a person was once. The same plate or face on several days says when that person usually passes.
+      {% if s and s.sightings %}In the last {{ window }} days, {{ s.repeat_plates }} plate{{ '' if s.repeat_plates == 1 else 's' }} and {{ s.repeat_faces }} face{{ '' if s.repeat_faces == 1 else 's' }} came back on more than one day.{% endif %}
+    </p>
+    {% set plate = s.top_plates | first if s else none %}{% set face = s.top_faces | first if s else none %}
+    {% if (plate and plate.days > 1) or (face and face.days > 1) %}
+    <ul>
+      {% if plate and plate.days > 1 %}<li>The plate seen on the most days is <a class="mono" href="{{ plate.href }}">{{ plate.label }}</a>: {{ plate.sightings }} sightings on {{ plate.days }} day{{ '' if plate.days == 1 else 's' }}.</li>{% endif %}
+      {% if face and face.days > 1 %}<li>The face seen on the most days is <a href="{{ face.href }}">{{ face.label }}</a>: {{ face.sightings }} sightings on {{ face.days }} day{{ '' if face.days == 1 else 's' }}.</li>{% endif %}
+    </ul>
+    {% endif %}
+    <p style="margin-top:10px">Type a plate, or part of one, in the search box at the top of any page to list each time it passed.</p>
+  </section>
+
+  <section class="card">
+    <h3>Police use the same tools on networks of cameras.</h3>
+    <p>
+      Flock Safety sells fixed cameras that read license plates and log the date, time and location of each vehicle. Officers can search the records by a full or partial plate.
+      <span class="src">Source: <a href="https://www.flocksafety.com/blog/automated-license-plate-readers-and-the-fourth-amendment-a-public-safety-by-design-perspective-from-flock" rel="noopener">Flock Safety's own description of its system</a>.</span>
+    </p>
+    <p>
+      In New Orleans, Project NOLA, a privately run nonprofit with a network of more than 200 cameras, sent real-time facial recognition alerts to police officers' phones. The Washington Post reported it in May 2025.
+      <span class="src">Source: <a href="https://www.axios.com/local/new-orleans/2025/05/19/new-orleans-police-ai-facial-recognition-cameras" rel="noopener">Axios's summary of the Post investigation</a>.</span>
+    </p>
+    <p>
+      {% if live %}This site has {{ live }} camera{{ '' if live == 1 else 's' }} running now.{% endif %}
+      lechuza works with security cameras that stream video over RTSP, the standard most network cameras and video recorders use, and with Google Nest cameras. Cameras that stream only to their maker's app, such as Ring or Blink, cannot be added.
+    </p>
+  </section>
+
+  <section class="card">
+    <h3>Sightings expire, and some things are hidden or never collected.</h3>
+    <ul>
+      {% if kept_days %}<li>A sighting recorded now is deleted, with its pictures, after {% if kept_days[0] == kept_days[1] %}{{ kept_days[0] }} day{{ '' if kept_days[0] == 1 else 's' }}{% else %}{{ kept_days[0] }} to {{ kept_days[1] }} days, depending on the camera{% endif %}.</li>{% endif %}
+      {% set forgotten %}is forgotten {{ unknown_days }} day{{ '' if unknown_days == 1 else 's' }} after it was last seen, so later sightings no longer link to earlier ones.{% endset %}
+      {% if grouping == 'all' %}<li>An unnamed face {{ forgotten }} A face an administrator has named, or merged by hand, is kept.</li>
+      {% elif grouping == 'some' %}<li>An unnamed face that was given a label {{ forgotten }} The measurements of any other face that matches no one on file are not kept. A face an administrator has named, or merged by hand, is kept.</li>
+      {% elif grouping == 'earlier' %}<li>An unnamed face that was given a label earlier {{ forgotten }} The measurements of a new face that matches no one on file are not kept. A face an administrator has named, or merged by hand, is kept.</li>
+      {% elif grouping == 'kept' %}<li>An unnamed face that was given a label earlier {{ forgotten }} A face an administrator has named, or merged by hand, is kept.</li>
+      {% elif grouping != 'unknown' %}<li>The measurements of a face that matches no one on file are not kept. A face an administrator has named is kept.</li>{% endif %}
+      <li>This site never receives video. Only the pictures of each sighting are uploaded to it.</li>
+      <li>The software does not estimate anyone's age or gender.</li>
+      <li>Visitors are not shown a camera's address.</li>
+      <li>An administrator can hide a plate or a person from every public page.</li>
+      {% if analytics_on %}<li>Visits to this site are counted with Google Analytics, which sets cookies in your browser. It is not told what you search for, or which plate, person, tag, camera or sighting a page is about.</li>{% endif %}
+    </ul>
+  </section>
+
+  <section class="tiles">
+    <a class="tile" href="/timeline"><h3>Timeline</h3><p>Every sighting, newest first.</p></a>
+    <a class="tile" href="/timeline?kind=vehicle"><h3>Plates</h3><p>Each vehicle and the plate the software read.</p></a>
+    <a class="tile" href="/timeline?kind=person&show=all"><h3>Faces</h3><p>Each face and whether it matched one seen before.</p></a>
+    <a class="tile" href="/stats"><h3>Stats</h3><p>Counts per day and the plates and faces seen most often.</p></a>
+  </section>
+</article>
+{% endblock %}

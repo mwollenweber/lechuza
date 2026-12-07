@@ -1,0 +1,426 @@
+"""Pydantic request and response bodies for the agent API."""
+
+from __future__ import annotations
+
+import re
+import uuid
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+_NOT_PLATE = re.compile(r"[^A-Za-z0-9 ._-]")
+"""Characters a plate read may not carry: it is shown in pages and confirm prompts."""
+_NOT_LETTERING = re.compile(r"[^A-Za-z0-9 .,'&#/_-]")
+"""Characters a line of lettering read on a vehicle may not carry; it is shown in pages."""
+MAX_POLICE_READS = 40
+"""Text lines kept per police event; the edge keeps the same number."""
+MAX_LETTERING_CHARS = 64
+"""Longest line of lettering kept; longer lines are cut, not refused, so the event is stored."""
+MAX_POLICE_MARKINGS = 16
+"""Distinct marking words kept per police event; the edge config allows no more."""
+
+
+class LocationIn(BaseModel):
+    """Camera location as the edge config holds it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    description: str = ""
+    lat: float | None = None
+    lon: float | None = None
+
+
+class CameraIn(BaseModel):
+    """A camera as reported by its agent's heartbeat."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
+    name: str = ""
+    location: LocationIn = LocationIn()
+    adapter: str = ""
+    retention_days: int = Field(default=30, ge=1)
+    analytics_alpr: bool = False
+    analytics_face: bool = True
+    analytics_police: bool = False
+    face_cluster_unknowns: bool = False
+
+
+class AgentIn(BaseModel):
+    """Agent identity sent with every heartbeat."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = ""
+    version: str = ""
+
+
+class Heartbeat(BaseModel):
+    """Body of ``POST /v1/agent/heartbeat``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agent: AgentIn = AgentIn()
+    cameras: list[CameraIn]
+
+
+class HeartbeatOut(BaseModel):
+    """Response to a heartbeat."""
+
+    agent_id: str
+    cameras: int
+
+
+class UploadRequest(BaseModel):
+    """Body of ``POST /v1/agent/uploads``: which files an event will upload."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    camera_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
+    event_id: uuid.UUID
+    started_at: datetime
+    files: list[Literal["plate.jpg", "face.jpg", "vehicle.jpg", "frame.jpg", "annotated.jpg"]]
+
+
+class UploadOut(BaseModel):
+    """Presigned PUT URLs and the keys they write."""
+
+    urls: dict[str, str]
+    keys: dict[str, str]
+    expires_in: int
+
+
+class PlateIn(BaseModel):
+    """The chosen plate read."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    text: str = Field(max_length=16)
+    normalized: str = Field(max_length=16)
+    ocr_confidence: float
+    char_confidences: list[float] = Field(default_factory=list)
+
+    @field_validator("text")
+    @classmethod
+    def _plate_characters(cls, value: str) -> str:
+        # OCR emits letters, digits and padding; anything else is dropped rather
+        # than refusing the event, so a quote or bracket never reaches a page.
+        return _NOT_PLATE.sub("", value)
+
+
+class HotlistHitIn(BaseModel):
+    """A hot list match made on the edge."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    hotlist: str = Field(max_length=64)
+    plate: str = Field(max_length=32)
+    normalized: str = Field(max_length=16)
+    note: str = Field(default="", max_length=256)
+    channels: list[str] = Field(default_factory=list)
+
+
+class FaceIn(BaseModel):
+    """The face the edge chose for a person event."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    box: dict[str, int]
+    score: float
+    size: int
+
+
+class LetteringIn(BaseModel):
+    """One line of text the edge read on a vehicle."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    text: str
+    confidence: float = Field(default=0.0, ge=0, le=1)
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def _lettering_characters(cls, value: object) -> object:
+        # Cut rather than refuse: the edge sends whatever the reader produced, and
+        # one long line (a slogan, a web address) must not refuse the event, which
+        # would be sent again forever.
+        if not isinstance(value, str):
+            return value
+        return _NOT_LETTERING.sub("", value).strip()[:MAX_LETTERING_CHARS].strip()
+
+
+class LightsIn(BaseModel):
+    """What the edge measured on the vehicle's roof; see ``vision.police``."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    blue_peak: float = Field(default=0.0, ge=0, le=1)
+    red_peak: float = Field(default=0.0, ge=0, le=1)
+    samples: int = Field(default=0, ge=0)
+    lit: bool = False
+    flashing: bool = False
+    swings: int = Field(default=0, ge=0)
+    burst: int = Field(default=0, ge=0)
+
+
+class AppearanceIn(BaseModel):
+    """What the edge's appearance encoder said about the vehicle; see ``vision.police``."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    score: float = Field(default=0.0, ge=0, le=1)
+    peak: float = Field(default=0.0, ge=0, le=1)
+    samples: int = Field(default=0, ge=0)
+    matched: bool = False
+
+
+class PoliceVehicleIn(BaseModel):
+    """The detector's view of the vehicle the verdict is about."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    label: str = Field(default="", max_length=16, pattern=r"^[a-z ]*$")
+    confidence: float = Field(default=0.0, ge=0, le=1)
+    box: dict[str, int] = Field(default_factory=dict)
+
+
+class PoliceIn(BaseModel):
+    """The edge's police vehicle verdict on a vehicle event."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    score: float = Field(ge=0, le=1)
+    reason: Literal["markings", "lights", "appearance"]
+    markings: list[str] = Field(default_factory=list)
+    reads: list[LetteringIn] = Field(default_factory=list)
+    lights: LightsIn = LightsIn()
+    appearance: AppearanceIn | None = None
+    """Present when the edge ran the appearance signal on the vehicle, whatever the reason."""
+    vehicle: PoliceVehicleIn = PoliceVehicleIn()
+
+    @field_validator("markings")
+    @classmethod
+    def _marking_words(cls, value: list[str]) -> list[str]:
+        words = [_NOT_LETTERING.sub("", w).strip()[:16] for w in value]
+        return list(dict.fromkeys(w for w in words if w))[:MAX_POLICE_MARKINGS]
+
+    @field_validator("reads")
+    @classmethod
+    def _first_reads(cls, value: list[LetteringIn]) -> list[LetteringIn]:
+        # Extra lines are dropped rather than refusing the whole event.
+        return value[:MAX_POLICE_READS]
+
+
+class EventIn(BaseModel):
+    """Body of ``POST /v1/agent/events``: the edge's event.json plus S3 keys."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    event_id: uuid.UUID
+    camera_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
+    kind: Literal["vehicle", "person"] = "vehicle"
+    motion: str = "passing"
+    track_id: int = 0
+    started_at: datetime
+    ended_at: datetime
+    stream: str = ""
+    frame_seq: int = 0
+    hits: int = 0
+    plate: PlateIn | None = None
+    face: FaceIn | None = None
+    police: PoliceIn | None = None
+    reads: list[dict[str, object]] = Field(default_factory=list)
+    model_versions: dict[str, str] = Field(default_factory=dict)
+    thresholds: dict[str, float] = Field(default_factory=dict)
+    expires_at: datetime | None = None
+    keys: dict[str, str] = Field(default_factory=dict)
+    hotlist_hits: list[HotlistHitIn] = Field(default_factory=list)
+
+
+class EventOut(BaseModel):
+    """Response to an event post."""
+
+    event_id: uuid.UUID
+    created: bool
+
+
+class CameraOut(BaseModel):
+    """A camera as the edge should run it; the agent polls this list."""
+
+    id: str
+    enabled: bool
+    source: str
+    config: dict[str, object]
+
+
+class CamerasOut(BaseModel):
+    """Response to ``GET /v1/agent/cameras``."""
+
+    cameras: list[CameraOut]
+
+
+MAX_SDP = 64 * 1024
+"""Bound on an SDP offer; real Nest offers are a few kilobytes."""
+
+
+class NestDeviceOut(BaseModel):
+    """Response to ``GET /v1/agent/nest/{camera_id}/device``: what Google reports."""
+
+    device_type: str
+    display_name: str
+    protocols: list[str]
+    max_resolution: tuple[int, int] | None = None
+    video_codecs: list[str] = []
+
+
+class NestOfferIn(BaseModel):
+    """Body of ``POST /v1/agent/nest/{camera_id}/webrtc/generate``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    offer_sdp: str = Field(min_length=1, max_length=MAX_SDP)
+
+
+class NestSessionIn(BaseModel):
+    """Body of the extend and stop calls: the session Google issued."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    media_session_id: str = Field(min_length=1, max_length=1024)
+
+
+class NestSessionOut(BaseModel):
+    """A live WebRTC session; ``answer_sdp`` is empty after an extension."""
+
+    answer_sdp: str = ""
+    media_session_id: str
+    expires_at: datetime
+
+
+class CameraForm(BaseModel):
+    """The onboarding form, validated before it becomes a camera row.
+
+    Credentials are named by environment variable on the edge host; the
+    form never accepts a password or a URL with one in it.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
+    name: str = Field(default="", max_length=128)
+    adapter: Literal["dahua", "generic", "nest"] = "dahua"
+    location: str = Field(default="", max_length=256)
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lon: float | None = Field(default=None, ge=-180, le=180)
+    host: str = Field(default="", max_length=128)
+    rtsp_port: int = Field(default=554, ge=1, le=65535)
+    http_port: int = Field(default=80, ge=1, le=65535)
+    channel: int = Field(default=1, ge=1, le=64)
+    credentials_env: str = Field(default="DAHUA", pattern=r"^[A-Z][A-Z0-9_]{0,62}$")
+    sub_url_env: str = Field(default="", pattern=r"^([A-Z][A-Z0-9_]{0,62})?$")
+    main_url_env: str = Field(default="", pattern=r"^([A-Z][A-Z0-9_]{0,62})?$")
+    device_id: str = Field(default="", pattern=r"^([A-Za-z0-9_-]{1,256})?$")
+    main_stream: Literal["always", "on_demand"] = "always"
+    retention_days: int = Field(default=30, ge=1, le=3650)
+    analytics_alpr: bool = False
+    analytics_face: bool = True
+    face_cluster_unknowns: bool = False
+    agent_id: str | None = None
+
+    @classmethod
+    def blank(cls, **raw: str) -> dict[str, str]:
+        """Form values to render, with defaults for anything missing."""
+        defaults = {
+            "id": "",
+            "name": "",
+            "adapter": "dahua",
+            "location": "",
+            "lat": "",
+            "lon": "",
+            "host": "",
+            "rtsp_port": "554",
+            "http_port": "80",
+            "channel": "1",
+            "credentials_env": "DAHUA",
+            "sub_url_env": "",
+            "device_id": "",
+            "main_url_env": "",
+            "main_stream": "always",
+            "retention_days": "30",
+            "analytics_alpr": "",
+            "analytics_face": "1",
+            "face_cluster_unknowns": "",
+            "agent_id": "",
+        }
+        return {**defaults, **raw}
+
+    @classmethod
+    def from_form(cls, raw: dict[str, str]) -> CameraForm:
+        """Parse urlencoded form fields; empty strings mean "unset".
+
+        Raises:
+            ValueError: If a URL or password-like value was typed into the form.
+        """
+        for key, value in raw.items():
+            if "://" in value or ("@" in value and key.endswith("_env")):
+                msg = (
+                    f"{key}: put the value in an environment variable on the edge and name it here"
+                )
+                raise ValueError(msg)
+        cleaned: dict[str, object] = {k: v for k, v in raw.items() if v != ""}
+        for flag in ("analytics_alpr", "analytics_face", "face_cluster_unknowns"):
+            cleaned[flag] = raw.get(flag, "") in ("1", "on", "true")
+        adapter = cleaned.get("adapter") or "dahua"
+        if adapter == "dahua" and not cleaned.get("host"):
+            msg = "host: required for a Dahua camera"
+            raise ValueError(msg)
+        if adapter == "nest" and not cleaned.get("device_id"):
+            msg = "device_id: pick the Nest camera (connect the account at /cameras/nest first)"
+            raise ValueError(msg)
+        cleaned.setdefault("credentials_env", "DAHUA")
+        if cleaned.get("adapter") == "generic" and not cleaned.get("sub_url_env"):
+            msg = "sub_url_env: required for a generic camera"
+            raise ValueError(msg)
+        return cls.model_validate(cleaned)
+
+    def to_columns(self) -> dict[str, object]:
+        """Column values for the camera row."""
+        return self.model_dump()
+
+
+class CameraDetailsForm(BaseModel):
+    """Name and location of a camera from an edge config file, edited in the UI.
+
+    The connection, analytics and retention stay in the edge config file;
+    these fields are registry-only and the edge does not read them back.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: str = Field(default="", max_length=128)
+    location: str = Field(default="", max_length=256)
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lon: float | None = Field(default=None, ge=-180, le=180)
+
+    @classmethod
+    def from_form(cls, raw: dict[str, str]) -> CameraDetailsForm:
+        """Parse urlencoded form fields; an empty latitude or longitude means "unset"."""
+        return cls.model_validate(
+            {k: v for k, v in raw.items() if v != "" or k in ("name", "location")}
+        )
+
+
+class HotlistOut(BaseModel):
+    """A hot list assembled from plate rules."""
+
+    name: str
+    plates: list[str]
+    note: str = ""
+
+
+class PlateListsOut(BaseModel):
+    """Response to ``GET /v1/agent/plates``: lists the edge merges with its hotlist.yaml."""
+
+    hotlists: list[HotlistOut]
+    ignore: list[str]

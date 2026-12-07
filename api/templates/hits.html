@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% from "_camera.html" import seen_by %}
+{% block main %}
+<h2>Hot list hits · {{ hits | length }}</h2>
+{% if not hits %}<div class="empty">No hot list matches yet. Plates are listed in the edge's <code>hotlist.yaml</code>.</div>{% else %}
+<section class="card">
+<table>
+  <tr><th>when</th><th>list</th><th>entry</th><th>read as</th><th>camera</th><th>location</th><th>alerted via</th><th></th></tr>
+  {% for h in hits %}
+  <tr>
+    <td>{{ h.event.started_at | local }}</td>
+    <td><span class="badge hit">{{ h.hotlist }}</span>{% if h.note %} <span class="stat">{{ h.note }}</span>{% endif %}</td>
+    <td class="mono">{{ h.plate }}</td>
+    <td class="mono">{% if h.event.plate %}<a href="/plate/{{ h.event.plate.normalized }}">{{ h.event.plate.text }}</a>{% endif %}</td>
+    <td>{{ seen_by(h.event.camera) }}</td>
+    <td>{{ place(h.event.camera) }}</td>
+    <td>{{ h.channels | join(', ') or 'none configured' }}</td>
+    <td><a href="/img/{{ h.event.id }}/plate.jpg" target="_blank">crop</a> · <a href="/img/{{ h.event.id }}/annotated.jpg" target="_blank">frame</a></td>
+  </tr>
+  {% endfor %}
+</table>
+</section>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% from "_tags.html" import chips, editor %}
+{% from "_pick.html" import same_person %}
+{% block main %}
+<h2>Identities <span class="stat">· {{ rows | length }}</span></h2>
+{% if is_admin %}
+<section class="card">
+  <form method="post" action="/identities/new" enctype="multipart/form-data" class="onboard" style="max-width:none">
+    <div class="row">
+      <label>First name <input type="text" name="first_name" placeholder="first"></label>
+      <label>Last name <input type="text" name="last_name" placeholder="last"></label>
+      <label>Phone <input type="text" name="phone" placeholder="optional"></label>
+      <label>Email <input type="text" name="email" placeholder="optional"></label>
+    </div>
+    <div class="row">
+      <label>Nicknames <input type="text" name="nicknames" placeholder="comma separated (optional)"></label>
+      <label>Job <input type="text" name="job" placeholder="optional"></label>
+    </div>
+    <div class="row">
+      <label>Photos <input type="file" name="photos" accept="image/jpeg" multiple><small>three to five clear JPEGs, front and slight angles</small></label>
+      <label>Consent note <input type="text" name="consent_note" placeholder="how consent was given (optional)"></label>
+      <button class="ok" type="submit">Enroll</button>
+    </div>
+  </form>
+</section>
+{% endif %}
+{% if not rows %}<div class="empty">Nobody yet. {% if is_admin %}Enroll someone above, or{% else %}An admin can enroll someone, or{% endif %} turn on face analytics for a camera and let sightings arrive.</div>{% else %}
+<section class="card">
+{% if is_admin %}
+<form id="merge" method="post" action="/identities/merge" data-min-picks="2" data-min-message="Tick at least two to merge." data-confirm="Merge the {n} ticked into one identity? The named or enrolled one keeps its profile; the rest fold into it." style="display:flex; gap:8px; align-items:center; margin-bottom:8px">
+  <span class="stat">Same person? Tick two or more and</span>
+  <button type="submit">Merge selected</button>
+</form>
+{% endif %}
+<table>
+  <tr>{% if is_admin %}<th></th>{% endif %}<th></th><th>name</th><th>kind</th><th>sightings</th><th>last seen</th><th>exemplars</th><th></th></tr>
+  {% for row in rows %}
+  {% if row.summary %}{% set s = row.summary %}
+  <tr>
+    {% if is_admin %}<td><input type="checkbox" name="pick" value="identity:{{ s.identity.id }}" form="merge" title="select to merge"></td>{% endif %}
+    <td class="thumb">{% if s.sample_event_id %}<a href="/identity/{{ s.identity.id }}"><img src="/img/{{ s.sample_event_id }}/plate.jpg" alt="face" loading="lazy" style="width:70px;max-height:70px"></a>{% endif %}</td>
+    <td><a href="/identity/{{ s.identity.id }}">{{ s.identity.label }}</a>{% if not s.identity.name %} <span class="stat">(unnamed)</span>{% endif %}{% if s.identity.nicknames %} <span class="stat">“{{ s.identity.nicknames }}”</span>{% endif %}{% if signed_in and s.identity.job %} <span class="stat">· {{ s.identity.job }}</span>{% endif %} {{ chips(s.identity.tags) }}</td>
+    <td><span class="badge {{ 'correct' if s.identity.kind == 'enrolled' else 'parked' }}">{{ s.identity.kind }}</span>{% if s.identity.hidden %} <span class="badge wrong" title="kept off the timelines">hidden</span>{% endif %}</td>
+    <td>{{ s.sightings }}</td>
+    <td>{{ s.last_seen | local }}</td>
+    <td>{{ s.identity.embeddings | length }}</td>
+    <td style="white-space:nowrap">{% if s.identity.expires_at %}<span class="stat">expires {{ s.identity.expires_at | local('%Y-%m-%d') }}</span> {% endif %}{% if is_admin %}<form method="post" action="/identity/{{ s.identity.id }}/delete" style="display:inline" data-confirm="Delete {{ s.identity.label }} and its embeddings? Past sightings stay but lose the link."><button class="bad" type="submit">Delete</button></form>{% endif %}</td>
+  </tr>
+  {% else %}{% set ev = row.face %}
+  <tr>
+    {% if is_admin %}<td><input type="checkbox" name="pick" value="face:{{ ev.id }}" form="merge" title="select to merge"></td>{% endif %}
+    <td class="thumb"><a href="/event/{{ ev.id }}" title="open this sighting"><img src="/img/{{ ev.id }}/plate.jpg" alt="face" loading="lazy" style="width:70px;max-height:70px"></a></td>
+    <td><a href="/event/{{ ev.id }}">Unknown {{ (ev.id | string)[-4:] | upper }}</a> <span class="stat">(unnamed)</span> {{ chips(ev.tags) }}</td>
+    <td><span class="badge none" title="{{ 'no usable face in the crop' if ev.face.status == 'no_face' else ('the face is too unclear to match reliably' if ev.face.status == 'low_quality' else 'matched nobody; grouping is off for this camera or the group expired') }}">{{ (ev.face.status if ev.face else 'pending') | replace('_', ' ') }}</span></td>
+    <td>1</td>
+    <td>{{ row.last_seen | local }}</td>
+    <td>0</td>
+    <td>
+      {% if is_admin %}
+      <form method="post" action="/face/{{ ev.id }}/assign" style="display:flex; gap:6px; flex-wrap:wrap">
+        <input type="hidden" name="back" value="/identities">
+        <select name="identity_id"><option value="">same person as…</option>{{ same_person(identities, faces, ev.id | string) }}</select>
+        <input type="text" name="new_name" placeholder="or name them" class="plain" style="width:140px; font-size:14px; letter-spacing:0; text-transform:none">
+        <button type="submit">Attach</button>
+        <button type="submit" class="bad" formaction="/event/{{ ev.id }}/delete" formnovalidate data-confirm="Delete this face sighting and its images?">Delete</button>
+      </form>
+      {% endif %}
+    </td>
+  </tr>
+  {% endif %}
+  {% endfor %}
+</table>
+</section>
+{% endif %}
+{% endblock %}

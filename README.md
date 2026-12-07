@@ -1,0 +1,246 @@
+# lechuza
+
+Multi-camera video analytics: an edge agent pulls RTSP from cameras on the
+LAN, runs detection and tracking locally, and ships only event crops and
+metadata to a FastAPI service with recognition workers. Raw video never
+leaves the edge host. The design is in `docs/DESIGN.md`; choices made along
+the way are in `docs/DECISIONS.md`.
+
+## Status
+
+Phases 1 and 2 are on the edge and verified against the camera: RTSP
+ingest with reconnect, RF-DETR vehicle and person detection, fast-alpr
+plate detection and OCR on the main stream, police vehicle detection from
+lettering and lights, Norfair tracking, per-camera
+zones, hot lists with an ignore list, Slack/webhook/email alerts, plate
+format rules, parked-car suppression, and thumbnails only while something
+is moving in frame. Models and hashes are in `docs/MODELS.md`.
+
+Phase 3 is the cloud skeleton: a FastAPI service backed by Postgres
+(pgvector/pg16 locally, RDS on AWS) and S3 (versitygw locally). The
+edge posts events with an API key, uploads crops to S3 with presigned
+URLs, spools to disk when the API is unreachable, and the pages (landing,
+timeline, search, per-plate, per-camera, hot list hits) are served by the
+API at http://127.0.0.1:8001/.
+
+## Setup
+
+```
+brew install uv ffmpeg git-lfs docker   # macOS
+git lfs install
+export UV_PROJECT_ENVIRONMENT=.venv.nosync   # keeps the venv out of iCloud sync; see docs/DECISIONS.md
+uv sync --extra edge --extra api
+cp edge.example.yaml edge.local.yaml
+cp hotlist.example.yaml hotlist.yaml
+cp .env.example .env && chmod 600 .env     # DAHUA_USER / DAHUA_PASS, LECHUZA_AGENT_KEY
+```
+
+## Run
+
+```
+docker compose up -d --build               # Postgres, S3, LocalStack, API on 127.0.0.1:8001
+set -a; source .env; set +a
+uv run edge run --config edge.local.yaml --text-logs
+```
+
+Anyone can view the pages without signing in, except hot lists (`/hits`,
+`/plates`, hot list badges) and anything hidden (the timelines' hidden view,
+hidden people on `/identities`), which need an account; a hidden sighting,
+picture or person is a 404 for visitors by direct link too. Failed sign-ins
+are limited to 10 per username and 30 per address in 15 minutes. Every change
+(labels, plate rules, cameras, identities, deletes) needs an admin. Set
+`LECHUZA_ADMIN_PASSWORD` in `.env` before the first start and sign in as
+`admin` (or `LECHUZA_ADMIN_USER`); admins add accounts at `/users` with
+the `admin` or `user` role (users are view-only for now). From a shell:
+`docker compose exec api python -m api.users add <name> --role admin`
+(also `passwd`, `role`, `delete`, `list`).
+
+Open http://127.0.0.1:8001/. A visitor gets the explanation page (also at
+`/about`): what the site is, what it has collected and what it keeps. A
+signed-in account gets the navigation page, with the timeline, search,
+per-plate and per-camera pages, hot list hits and the camera registry
+one click away. Cameras can be onboarded at `/cameras/new` (secrets are
+named by environment variable on the edge host, never typed in) and
+enabled or disabled at `/cameras`; the edge polls the registry with each
+heartbeat and starts or stops streams accordingly. On a plate's page you
+can hide it, add it to a hot list, or mark it as an OCR error; the edge
+picks those rules up with the next heartbeat too, and `/plates` lists
+them with undo. Cameras listed in
+edge.local.yaml still work and can be disabled from the page too.
+The edge keeps every event under `var/edge/<alpr|faces|police>/<camera>/<event>/` as
+well; `uv run edge backfill` sends anything the API has not received
+(for example events recorded before the API existed), and `uv run edge
+purge` deletes local files past each camera's `retention_days`. The API's
+retention job is `python -m api.retention` (the nightly task on AWS).
+
+### Onboarding a Google Nest camera
+
+Nest cameras set up in the Google Home app have no RTSP and nothing to
+reach on the LAN. Google sends their video from its own servers over
+WebRTC, set up through its Smart Device Management (SDM) API. The edge
+handles this with code ported from
+[nest-rtc](https://github.com/mwollenweber/nest-rtc). Everything is done in
+the UI, as an admin, at **Cameras → + Google Nest camera** (`/cameras/nest`).
+Nothing is added to `.env` on either host.
+
+1. **Device Access project and OAuth client** (once per Google account).
+   Register at https://console.nest.google.com/device-access (one-time
+   US$5, a personal Google account). In Google Cloud, enable the *Smart
+   Device Management API* and create a *Web application* OAuth client
+   with `https://www.google.com` as an authorized redirect URI. Then
+   create a Device Access project with that client ID. Enter the project
+   ID, client ID and client secret on the page and save. The API writes
+   them to Secrets Manager (`lechuza/nest`) and never shows the secret
+   again.
+2. **Authorize** (once, and again to share more cameras). Follow the
+   page's link to Google, sign in as the account that owns the cameras,
+   tick the cameras, and paste back the address Google redirects to. The
+   API exchanges the code for a refresh token and adds it to the same
+   secret.
+3. **Onboard.** The page lists the cameras Google shares. *Onboard* opens
+   the usual form with the camera picked and an id suggested, and the
+   camera starts on the edge within one heartbeat.
+
+The edge holds no Nest credentials and never sees a Google token: an SDM
+access token can command every device on the account, thermostats and
+locks included. The edge asks the API, with its agent key, to start,
+extend and stop a WebRTC session for one camera
+(`/v1/agent/nest/{camera_id}/...`); the API makes the call to Google and
+returns only the SDP answer and session ID. The API serves only cameras
+onboarded in the UI and assigned to that agent (or to no agent), and it
+takes the device ID from the registry, never from the edge. A Nest camera
+listed only in edge.local.yaml is refused (`NOT_ONBOARDED`); onboard it in
+the UI instead.
+
+Things to know:
+
+- The edge needs outbound internet access, including UDP, for the video.
+- Nest has one stream, so detection, plates and faces all read it.
+- Sessions last five minutes and the edge renews them. Battery cameras
+  cannot be renewed, so they reconnect every five minutes.
+- Google allows 10 stream commands a minute per project and 5 per camera.
+  The edge waits rather than exceed them.
+- If the OAuth consent screen stays in *Testing*, Google expires the
+  refresh token after 7 days. Publish the screen to avoid that, or repeat
+  step 2 when the camera's health check starts failing.
+- Locally the secret lives in LocalStack, whose free edition keeps
+  nothing across a container recreate (`docker compose down`, or a
+  changed localstack service). The page then shows *not connected*;
+  repeat steps 1 and 2. Onboarded cameras keep their rows and resume once
+  the account is connected again.
+
+Metrics are at http://127.0.0.1:9100/metrics. Logs are JSON lines on
+stderr; `--text-logs` gives a readable format and `--run-for 60` exits
+after a test run.
+
+Hot lists live in `hotlist.yaml`; the agent reloads it on change. The
+same file's `ignore:` list names plates to drop before tracking. A hot
+list hit is sent to the channels under `alerts:` in the config: Slack
+incoming webhook, a generic JSON webhook, or email. URLs and SMTP
+passwords come from the environment variables named in the config. The
+same channels carry police vehicle alerts from cameras that opt in; see
+below.
+
+Host ports default to 8001 (API), 5433 (Postgres), 9000 (S3) and 4566
+(LocalStack) so they do not collide with other projects; set
+`LECHUZA_API_PORT`, `LECHUZA_DB_PORT`, `LECHUZA_S3_PORT` or
+`LECHUZA_LOCALSTACK_PORT` in `.env` to change them, and keep `api.url` in
+edge.local.yaml in step. Crops are stored in the `s3data` volume, so they
+survive restarts; `docker compose down -v` deletes them with the database.
+
+## Faces
+
+Turn on `analytics: {face: true}` for a camera (detection must stay on;
+faces are found inside person boxes). The edge writes one person event per
+face track; the worker (`docker compose` service `worker`, or
+`python -m worker.face`) embeds the crop and matches it against the
+identities on `/identities`. Enroll people there from JPEG photos, attach
+names and notes, merge duplicates, or reassign a sighting. Unknown faces
+are not kept unless a camera's configuration page has "group unknown
+faces" on; see docs/DESIGN.md for what that means.
+
+Face pictures too small, too blurred or too obstructed to identify are
+kept off the timeline and are never matched. An admin sees what was
+excluded, with the measurements, and sets the limits at `/faces/excluded`.
+
+## Police vehicles
+
+Police vehicle detection is on by default; `analytics: {police: false}`
+turns it off for a camera. It needs detection on and the main stream open:
+a camera without them leaves it off unless the config asks for it, which
+is then refused. For every vehicle the detector finds, the
+edge cuts the vehicle out of the main stream, reads the lettering on it
+with RapidOCR's PP-OCRv6 models and compares the words with
+`police.markings` (NOPD, POLICE, SHERIFF and OPSO by default), and
+measures the largest solid patch of bright saturated blue along the roof
+of the crop. When the vehicle leaves frame the pass is judged: lettering
+on the vehicle read in at least two frames decides, and without it only a
+blue patch that went on and off at least three times within twelve
+analysed frames (a strobe, not paint or a reflection) does. Nothing else
+makes a police vehicle. A police vehicle becomes a vehicle
+event with the crop, tagged `police` and with each word read, shown with
+its evidence on the timeline's "police" view and found by searching for
+`police` or `nopd`. Other vehicles leave no record. Make and model are not
+recognised: the card shows the detector's label (car, truck) as context.
+Admins mark a card Police or Not police, so the view's accuracy figure
+measures the detector. A card marked Not police stays on the admin's
+timelines only; visitors and view-only accounts no longer see it there.
+
+A plate can be labeled too: tag a plate `police` on its page and every
+sighting of it, stored or still to come, is a police vehicle sighting
+("plate tagged police"), with no lettering or lights needed. Take the tag
+off and they are plain plate reads again.
+
+Nothing is sent about a police vehicle unless the camera has
+`police: {alert: true}`. Then each police vehicle event goes to the
+channels under `alerts:`, the ones hot list hits use, with the camera, the
+words read (or "flashing blue lights"), the score and a link to its event
+page at `<api.public_url or api.url>/event/<id>`; the webhook's
+`X-Lechuza-Event` header is `police.vehicle`. The link works once the edge
+has uploaded the event, usually within seconds. A unit parked in view with
+its lights on would otherwise page on every pass of the tracker, so after
+an alert the camera stays quiet for `police.alert_cooldown_s` (10 minutes
+by default): the events in between are stored and shown as usual, and
+when the cooldown ends the newest of them is sent, saying how many more
+were held back (also when the edge stops). Set the cooldown to 0 to alert
+on every event. The edge still logs every police vehicle at WARNING, and
+`lechuza_police_alerts_total` counts what was sent and
+`lechuza_police_alerts_suppressed_total` the held events dropped for a
+newer one, so the two add up to the police events (bar one still held).
+
+A third signal, off by default, is evidence only: `police.appearance` runs
+a small CLIP image encoder (TinyCLIP-ViT-39M-16, MIT, 155 MB, about 20 ms
+per crop) over each vehicle crop and a linear head says how much it looks
+like a police unit. Run `edge fetch-models --config edge.yaml` once first;
+the agent itself never downloads anything and refuses an encoder whose
+hash is not the pinned one. The score is recorded on a vehicle the
+lettering or the lights made police, with a "look-alike" badge when its
+median reaches `threshold` (0.9). Looks alone never make a police vehicle
+(since 2026-12-07): the shipped head is zero-shot, made from text prompts,
+and on public photos it flagged about 83% of police vehicles while also
+flagging about one in six civilian Explorers, Tahoes and Chargers. It
+cannot read a badge, tell an agency, or know a plain Camry is an
+unmarked unit. A head trained on the crops you label Police / Not police
+(`scripts/police_head.py train`) measured markedly better with as few as
+20 labels of each kind; see `docs/DECISIONS.md`.
+
+## Deploying
+
+See `docs/DEPLOY.md`: the database, API and workers go to AWS (one small
+EC2 host and RDS, Terraform and scripts in `infra/aws/`) while the edge
+stays on the camera's LAN, and every secret lives in Secrets Manager
+(LocalStack locally).
+
+## Checks
+
+```
+make check                       # ruff, ruff format, pylint, mypy, pytest
+uv run pytest                    # unit tests; API tests need Docker for a throwaway Postgres
+uv run pytest --live tests/live  # read-only tests against the camera
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the same `make lint`,
+`make typecheck` and `make test` on every pull request and push to `main`,
+and also checks the infrastructure files (Terraform fmt and validate,
+shellcheck, the Caddyfile in both TLS modes, the Compose files) and builds
+the api, worker and edge images. Only the live camera tests are left out.

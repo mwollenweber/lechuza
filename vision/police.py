@@ -1,0 +1,566 @@
+"""Police vehicle evidence: lettering on the body, emergency lights on the roof, and looks.
+
+Two signals make a vehicle a police vehicle, and nothing else does.
+Lettering: the scene text reader (``vision.text``) reads what is painted on
+a vehicle crop and the words are compared with a configured list
+(``edge.config.DEFAULT_MARKINGS``: NOPD, POLICE, SHERIFF, OPSO) after
+folding the digits OCR confuses with letters. Lights: the top band of the
+crop is searched for a solid patch of bright, saturated blue, and a run of
+samples in which that patch goes on and off again and again within a few
+frames is a strobe. (The API adds a third ground, where the plates are: a
+plate an admin tagged ``police``.)
+
+Appearance (optional, ``vision.appearance``) is evidence only: a small CLIP
+image encoder and a linear head give the probability that the crop looks
+like a police unit, and it is recorded beside a verdict the other two
+reached. Looks alone never make a verdict: a civilian Explorer looks like
+an unmarked one. One :class:`VehicleTracker` groups the per-frame
+observations of a vehicle so a verdict rests on its whole pass, not one
+frame.
+
+Make and model are not recognised: the pipeline records the detector's
+label (car, truck) and the box shape as context, nothing more.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter, deque
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from typing import Final
+
+import cv2
+import norfair
+import numpy as np
+from norfair.filter import OptimizedKalmanFilterFactory
+
+from vision.alpr import Box
+from vision.crops import crop_quality
+from vision.image import Frame
+from vision.objects import ObjectDetection
+from vision.text import TextRead
+
+_FOLD = str.maketrans({"0": "O", "1": "I", "5": "S", "8": "B", "2": "Z", "6": "G"})
+_NOT_WORD = re.compile(r"[^A-Z0-9]+")
+PREFIX_MATCH_FROM: Final = 5
+"""A marking this long or longer also matches the start of a longer word (SHERIFFS, POLICEMAN)."""
+LIGHTS_ONLY_SCORE: Final = 0.7
+"""Confidence given to a verdict that rests on flashing lights alone."""
+STEADY_LIGHTS_SCORE: Final = 0.3
+"""Confidence of steady blue on the roof, which is not enough by itself."""
+FLASH_WINDOW: Final = 12
+"""Consecutive samples a strobe's on/off changes must fall within; two to four seconds."""
+MAX_READ_CHARS: Final = 64
+"""Longest text line kept from a read; the API keeps the same (``api.schemas``)."""
+
+
+def fold(text: str) -> str:
+    """Upper-case ``text`` with look-alike digits turned into letters and punctuation to spaces.
+
+    ``N0PD`` becomes ``NOPD`` and ``SHERIFF'S`` becomes ``SHERIFF S``, so a
+    read is compared word by word with the configured markings.
+    """
+    return _NOT_WORD.sub(" ", text.upper()).translate(_FOLD).strip()
+
+
+@dataclass(frozen=True)
+class Marking:
+    """A configured word found in a text read."""
+
+    marking: str
+    """The configured word, as configured."""
+    text: str
+    """The line the reader produced."""
+    confidence: float
+
+    def to_dict(self) -> dict[str, object]:
+        """Plain mapping for JSON records."""
+        return {"marking": self.marking, "text": self.text, "confidence": round(self.confidence, 4)}
+
+
+def find_markings(reads: Sequence[TextRead], markings: Sequence[str]) -> list[Marking]:
+    """The configured markings present in ``reads``, one entry per read and marking.
+
+    A marking matches a whole word of the folded read, or the start of a
+    longer word when the marking has at least :data:`PREFIX_MATCH_FROM`
+    characters. No edit distance: ``POLICY`` must not read as ``POLICE``.
+    """
+    wanted = [(fold(m), m) for m in markings if fold(m)]
+    found: list[Marking] = []
+    for read in reads:
+        words = fold(read.text).split()
+        for key, marking in wanted:
+            if any(
+                w == key or (len(key) >= PREFIX_MATCH_FROM and w.startswith(key)) for w in words
+            ):
+                found.append(Marking(marking=marking, text=read.text, confidence=read.confidence))
+    return found
+
+
+def reads_inside(reads: Sequence[TextRead], box: Box, scale: float = 1.0) -> list[TextRead]:
+    """The reads whose centre lies inside ``box``, so lettering beside the vehicle is dropped.
+
+    Args:
+        reads: Text lines, in the coordinates of the image that was read.
+        box: The vehicle, in the coordinates of the crop before it was resized.
+        scale: Width of the image that was read divided by the crop's width.
+    """
+    kept: list[TextRead] = []
+    for read in reads:
+        cx = (read.box.x1 + read.box.x2) / 2 / scale
+        cy = (read.box.y1 + read.box.y2) / 2 / scale
+        if box.x1 <= cx <= box.x2 and box.y1 <= cy <= box.y2:
+            kept.append(read)
+    return kept
+
+
+@dataclass(frozen=True)
+class LightSample:
+    """The largest solid patch of lit blue, and of lit red, as fractions of the roof band."""
+
+    blue: float
+    red: float
+
+
+def _largest_patch(mask: np.ndarray) -> int:
+    """Pixels in the largest connected patch of ``mask``; 0 when it is empty."""
+    if not mask.any():
+        return 0
+    count, _, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+    return int(stats[1:, cv2.CC_STAT_AREA].max()) if count > 1 else 0
+
+
+def light_sample(
+    image: Frame, *, band: float = 0.4, min_value: int = 200, min_saturation: int = 110
+) -> LightSample:
+    """Measure the largest bright saturated blue patch, and red one, in the top ``band`` of a crop.
+
+    OpenCV's hue runs 0 to 179: blue sits around 100 to 130, red wraps around
+    0. Only pixels that are both bright and saturated count, so sky
+    reflections in a windscreen (bright, pale) and a blue paint job (dark in
+    shade) contribute little. Only the largest connected patch counts, not
+    every such pixel in the band: a lamp is one solid patch, while the
+    scattered bluish pixels of compression noise, a windscreen or the
+    traffic behind a distant car add up to as much without being a light.
+    """
+    if image.size == 0:
+        return LightSample(0.0, 0.0)
+    rows = max(1, int(image.shape[0] * band))
+    hsv = cv2.cvtColor(np.ascontiguousarray(image[:rows]), cv2.COLOR_BGR2HSV)
+    hue, sat, val = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    lit = (val >= min_value) & (sat >= min_saturation)
+    blue = lit & (hue >= 95) & (hue <= 135)
+    red = lit & ((hue <= 8) | (hue >= 172))
+    total = float(lit.size)
+    return LightSample(blue=_largest_patch(blue) / total, red=_largest_patch(red) / total)
+
+
+@dataclass(frozen=True)
+class Lights:
+    """What a track's light samples add up to."""
+
+    blue_peak: float
+    red_peak: float
+    samples: int
+    lit: bool
+    """Blue reached ``min_fraction`` of the roof band in at least one sample."""
+    flashing: bool
+    """Blue went on and off again and again within a few samples: a strobe, not paint."""
+    swings: int = 0
+    """Times the blue changed between on and off across the samples."""
+    burst: int = 0
+    """Most of those changes that fell within one window of consecutive samples."""
+
+    def to_dict(self) -> dict[str, object]:
+        """Plain mapping for JSON records."""
+        return {
+            "blue_peak": round(self.blue_peak, 4),
+            "red_peak": round(self.red_peak, 4),
+            "samples": self.samples,
+            "lit": self.lit,
+            "flashing": self.flashing,
+            "swings": self.swings,
+            "burst": self.burst,
+        }
+
+
+def _changes(blues: Sequence[float], off_level: float, min_fraction: float) -> list[int]:
+    """The samples at which blue went from on to off or back; see :func:`summarize_lights`."""
+    changed: list[int] = []
+    state = None
+    for index, blue in enumerate(blues):
+        if blue <= off_level:
+            now = False
+        elif blue >= min_fraction:
+            now = True
+        else:
+            continue  # neither clearly on nor clearly off
+        if state is not None and now != state:
+            changed.append(index)
+        state = now
+    return changed
+
+
+def _burst(changed: Sequence[int], window: int) -> int:
+    """The most changes that fall within ``window`` consecutive samples."""
+    return max(
+        (
+            sum(1 for later in changed[i:] if later - first < window)
+            for i, first in enumerate(changed)
+        ),
+        default=0,
+    )
+
+
+def summarize_lights(
+    samples: Sequence[LightSample],
+    *,
+    min_fraction: float = 0.004,
+    flash_ratio: float = 0.6,
+    min_samples: int = 4,
+    min_swings: int = 3,
+    window: int = FLASH_WINDOW,
+) -> Lights:
+    """Judge a run of samples: lit when blue peaks high enough, flashing when it goes on and off.
+
+    Each sample is "off" when its blue is at most ``(1 - flash_ratio)`` of
+    the peak and "on" when it is above that and at least ``min_fraction``.
+    A strobe changes between the two again and again within a few samples;
+    a blue car driving out of shade into sun changes once, so it is lit but
+    not flashing. The changes must fall within ``window`` consecutive
+    samples: three spread over a minute-long pass are a car moving through
+    shade and past other traffic, not a strobe.
+
+    Args:
+        samples: One per analysed frame of the vehicle.
+        min_fraction: Blue fraction of the band that counts as a light.
+        flash_ratio: How far below the peak, as a fraction of it, blue must
+            drop to count as off.
+        min_samples: Fewer samples than this never count as flashing.
+        min_swings: Changes between on and off needed to count as flashing.
+        window: Consecutive samples those changes must fall within.
+    """
+    if not samples:
+        return Lights(0.0, 0.0, 0, lit=False, flashing=False)
+    blues = [s.blue for s in samples]
+    peak = max(blues)
+    lit = peak >= min_fraction
+    changed = _changes(blues, (1.0 - flash_ratio) * peak, min_fraction)
+    burst = _burst(changed, window)
+    flashing = lit and len(samples) >= min_samples and burst >= min_swings
+    return Lights(
+        blue_peak=peak,
+        red_peak=max(s.red for s in samples),
+        samples=len(samples),
+        lit=lit,
+        flashing=flashing,
+        swings=len(changed),
+        burst=burst,
+    )
+
+
+@dataclass(frozen=True)
+class Appearance:
+    """What a track's appearance scores add up to."""
+
+    score: float
+    """Median probability over the scored crops; one odd frame does not decide."""
+    peak: float
+    samples: int
+    matched: bool
+    """``score`` reached the threshold over at least ``min_samples`` crops."""
+
+    def to_dict(self) -> dict[str, object]:
+        """Plain mapping for JSON records."""
+        return {
+            "score": round(self.score, 4),
+            "peak": round(self.peak, 4),
+            "samples": self.samples,
+            "matched": self.matched,
+        }
+
+
+def summarize_appearance(
+    samples: Sequence[float], *, threshold: float = 0.9, min_samples: int = 2
+) -> Appearance:
+    """Judge a run of per-crop probabilities by their median.
+
+    Args:
+        samples: One probability per scored crop of the vehicle.
+        threshold: Median at or above which the vehicle looks like a police unit.
+        min_samples: Fewer scored crops than this never match.
+    """
+    if not samples:
+        return Appearance(0.0, 0.0, 0, matched=False)
+    score = float(np.median(samples))
+    return Appearance(
+        score=score,
+        peak=max(samples),
+        samples=len(samples),
+        matched=len(samples) >= min_samples and score >= threshold,
+    )
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """Whether a tracked vehicle is a police vehicle, and on what grounds."""
+
+    police: bool
+    score: float
+    markings: tuple[str, ...]
+    """Distinct configured words read on it, in reading order."""
+    lights: Lights
+    reason: str
+    """``markings``, ``lights`` or ``none``."""
+    appearance: Appearance | None = None
+    """What the appearance signal said, when it ran; evidence only, never the reason."""
+
+    def to_dict(self) -> dict[str, object]:
+        """Plain mapping for JSON records."""
+        return {
+            "police": self.police,
+            "score": round(self.score, 4),
+            "markings": list(self.markings),
+            "lights": self.lights.to_dict(),
+            "reason": self.reason,
+            "appearance": self.appearance.to_dict() if self.appearance is not None else None,
+        }
+
+
+def judge(
+    markings: Sequence[Marking],
+    lights: Lights,
+    appearance: Appearance | None = None,
+    *,
+    marked_frames: int = 1,
+    min_marked_frames: int = 1,
+) -> Verdict:
+    """Combine the signals: a configured word read on the vehicle decides, then flashing blue.
+
+    Nothing else makes a police vehicle. Lettering decides only when it was
+    read in at least ``min_marked_frames`` of the vehicle's frames
+    (``marked_frames``), so one misread, or one frame where a sign or a
+    parked unit showed through, is not enough. A non-match keeps the
+    steady-lights score. Appearance is recorded on the verdict as evidence
+    and never changes it, however much the vehicle looks like a police unit.
+    """
+    distinct = tuple(dict.fromkeys(m.marking for m in markings))
+    if markings and marked_frames >= min_marked_frames:
+        return Verdict(
+            police=True,
+            score=max(m.confidence for m in markings),
+            markings=distinct,
+            lights=lights,
+            reason="markings",
+            appearance=appearance,
+        )
+    if lights.flashing:
+        return Verdict(
+            police=True,
+            score=LIGHTS_ONLY_SCORE,
+            markings=(),
+            lights=lights,
+            reason="lights",
+            appearance=appearance,
+        )
+    return Verdict(
+        police=False,
+        score=STEADY_LIGHTS_SCORE if lights.lit else 0.0,
+        markings=(),
+        lights=lights,
+        reason="none",
+        appearance=appearance,
+    )
+
+
+@dataclass(frozen=True)
+class Observation:
+    """One analysed frame's view of one vehicle."""
+
+    detection: ObjectDetection
+    """The vehicle, in the coordinates of the analysed frame."""
+    crop: Frame
+    reads: list[TextRead]
+    markings: list[Marking]
+    light: LightSample | None
+    """``None`` when the vehicle was too small to measure; a tiny roof band is noise."""
+    appearance: float | None = None
+    """Probability the crop looks like a police unit, when the appearance signal ran on it."""
+
+
+@dataclass(frozen=True)
+class BestCrop:
+    """The crop chosen to represent a track, with its frame."""
+
+    detection: ObjectDetection
+    seq: int
+    captured_at: float
+    crop: Frame
+    frame: Frame
+    quality: float
+
+
+MAX_READS_KEPT: Final = 40
+"""Distinct text lines kept on a track; a long parked pass does not grow the record forever."""
+MAX_SAMPLES_KEPT: Final = 120
+"""Light and appearance samples kept on a track, the latest; minutes of a stopped vehicle."""
+
+
+def _samples[T]() -> deque[T]:
+    return deque(maxlen=MAX_SAMPLES_KEPT)
+
+
+@dataclass
+class TrackedVehicle:
+    """One vehicle across the frames it was visible in, with everything read on it."""
+
+    track_id: int
+    started_at: float
+    ended_at: float
+    hits: int = 0
+    marked_frames: int = 0
+    """Observations in which a configured marking was read."""
+    first_box: Box | None = field(default=None, repr=False)
+    last_box: Box | None = field(default=None, repr=False)
+    labels: Counter[str] = field(default_factory=Counter, repr=False)
+    markings: list[Marking] = field(default_factory=list, repr=False)
+    """One per configured word read, in reading order, with its most confident read."""
+    reads: list[TextRead] = field(default_factory=list, repr=False)
+    lights: deque[LightSample] = field(default_factory=_samples, repr=False)
+    appearance: deque[float] = field(default_factory=_samples, repr=False)
+    _best: BestCrop | None = field(default=None, repr=False)
+
+    @property
+    def best(self) -> BestCrop:
+        """The crop that showed the most: lettering first, then size and sharpness."""
+        if self._best is None:  # pragma: no cover - a track always has one hit
+            msg = "track has no observations"
+            raise ValueError(msg)
+        return self._best
+
+    @property
+    def label(self) -> str:
+        """The detector label seen most often (car, truck, bus, motorcycle)."""
+        return self.labels.most_common(1)[0][0] if self.labels else ""
+
+    def record(self, seen: Observation, frame: Frame, captured_at: float, seq: int) -> None:
+        """Add one observation, keeping pixels only if they beat the current best."""
+        self.hits += 1
+        self.ended_at = captured_at
+        box = seen.detection.box
+        if self.first_box is None:
+            self.first_box = box
+        self.last_box = box
+        self.labels[seen.detection.label] += 1
+        for found in seen.markings:
+            self._keep_marking(found)
+        if seen.markings:
+            self.marked_frames += 1
+        known = {r.text for r in self.reads}
+        for read in seen.reads:
+            if read.text not in known and len(self.reads) < MAX_READS_KEPT:
+                self.reads.append(read)
+                known.add(read.text)
+        if seen.light is not None:
+            self.lights.append(seen.light)
+        if seen.appearance is not None:
+            self.appearance.append(seen.appearance)
+        quality = crop_quality(seen.crop) * seen.detection.confidence
+        if seen.markings:
+            quality *= 2.0  # the frame the lettering was read in is the one to show
+        if self._best is None or quality > self._best.quality:
+            self._best = BestCrop(seen.detection, seq, captured_at, seen.crop, frame, quality)
+
+    def _keep_marking(self, found: Marking) -> None:
+        """Keep one entry per configured word, so a long pass does not grow the list."""
+        for i, kept in enumerate(self.markings):
+            if kept.marking == found.marking:
+                if found.confidence > kept.confidence:
+                    self.markings[i] = found
+                return
+        self.markings.append(found)
+
+
+class VehicleTracker:
+    """Group per-frame vehicle observations into tracks and report each once it ends.
+
+    Args:
+        max_missed_frames: Analysed frames without a match before a track ends.
+        min_hits: Matches needed before a track counts.
+        max_jump_fraction: Largest centre move between analysed frames, as a
+            fraction of frame width.
+        on_track_confirmed: Called once when a track reaches ``min_hits``.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_missed_frames: int = 8,
+        min_hits: int = 2,
+        max_jump_fraction: float = 0.25,
+        on_track_confirmed: Callable[[TrackedVehicle], None] | None = None,
+    ) -> None:
+        self._on_confirmed = on_track_confirmed
+        self._max_jump_fraction = max_jump_fraction
+        self._max_jump_px = 1.0
+        self._min_hits = min_hits
+        self._tracker = norfair.Tracker(
+            distance_function=self._distance,
+            distance_threshold=1.0,
+            hit_counter_max=max_missed_frames,
+            initialization_delay=min(max(0, min_hits - 1), max_missed_frames - 1),
+            filter_factory=OptimizedKalmanFilterFactory(R=1.0, Q=10.0),
+        )
+        # Keyed by the number Norfair gives every object it creates, which it
+        # never reuses. id(obj) would be: Norfair frees an ended object and
+        # creates new ones in the same update, so a new vehicle could take the
+        # freed address and be added to the old vehicle's track.
+        self._open: dict[int, TrackedVehicle] = {}
+
+    def _distance(self, detection: norfair.Detection, obj: norfair.tracker.TrackedObject) -> float:
+        jump = float(np.linalg.norm(detection.points.mean(axis=0) - obj.estimate.mean(axis=0)))
+        return jump / self._max_jump_px
+
+    @property
+    def active(self) -> int:
+        """Tracks currently alive."""
+        return len(self._open)
+
+    def update(
+        self, seen: list[Observation], frame: Frame, *, captured_at: float, seq: int
+    ) -> list[TrackedVehicle]:
+        """Feed one analysed frame's vehicles and return tracks that just ended."""
+        self._max_jump_px = max(1.0, frame.shape[1] * self._max_jump_fraction)
+        detections = [
+            norfair.Detection(points=obs.detection.box.as_points(), data=(seq, i))
+            for i, obs in enumerate(seen)
+        ]
+        self._tracker.update(detections)
+        alive: set[int] = set()
+        for obj in self._tracker.tracked_objects:
+            key = int(obj.initializing_id)
+            alive.add(key)
+            matched_seq, index = obj.last_detection.data
+            if matched_seq != seq:
+                continue
+            track = self._open.get(key)
+            if track is None:
+                track = TrackedVehicle(track_id=0, started_at=captured_at, ended_at=captured_at)
+                self._open[key] = track
+            if obj.id is not None:
+                track.track_id = int(obj.id)
+            track.record(seen[index], frame, captured_at, seq)
+            if track.hits == self._min_hits and self._on_confirmed is not None:
+                self._on_confirmed(track)
+        ended = [self._open.pop(key) for key in list(self._open) if key not in alive]
+        return self._confirmed(ended)
+
+    def flush(self) -> list[TrackedVehicle]:
+        """End every open track."""
+        ended = list(self._open.values())
+        self._open.clear()
+        return self._confirmed(ended)
+
+    def _confirmed(self, tracks: list[TrackedVehicle]) -> list[TrackedVehicle]:
+        return sorted((t for t in tracks if t.hits >= self._min_hits), key=lambda t: t.started_at)

@@ -1,0 +1,997 @@
+"""Read queries for the UI: timeline, per-plate, per-camera, hits.
+
+Search is in ``api.search`` and tags are in ``api.tags``.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from sqlalchemy import ColumnElement, Select, exists, func, not_, select, tuple_
+from sqlalchemy import delete as sa_delete
+from sqlalchemy import update as sa_update
+from sqlalchemy.orm import Session
+from sqlalchemy.sql.selectable import TableValuedAlias
+
+from api.facefilter import face_excluded
+from api.models import (
+    Agent,
+    Camera,
+    DeletedCamera,
+    Embedding,
+    Event,
+    FaceMatch,
+    HotlistHit,
+    Identity,
+    Label,
+    PlateRead,
+    PlateRule,
+    PoliceMatch,
+)
+from api.police import labeled_not_police
+
+VERDICTS = ("correct", "wrong", "not_a_plate")
+"""Verdicts on a plate read; the timeline header and its accuracy count only these."""
+
+POLICE_VERDICTS = ("police", "not_police")
+"""Verdicts on the edge's police vehicle verdict; never counted as plate reads."""
+
+PAGE_SIZE = 25
+"""Event cards on one timeline or search page; each card loads two images."""
+
+PAGE_SIZES = (25, 50, 100)
+"""The page sizes a signed-in account may choose between."""
+
+TIMELINE_KINDS = ("vehicle", "person", "police")
+"""What a timeline can narrow to; any other ``kind`` lists everything.
+
+``police`` is the vehicle sightings the edge judged to be police vehicles."""
+
+TIMELINE_SHOWS = ("all", "unlabeled", "hidden")
+"""The timeline views; see ``timeline``."""
+
+
+@dataclass(frozen=True)
+class Summary:
+    """Counts for the timeline header."""
+
+    events: int
+    labeled: int
+    correct: int
+    wrong: int
+    not_a_plate: int
+
+    @property
+    def accuracy(self) -> float | None:
+        """Correct over labeled plates, ignoring non-plates; ``None`` before any label."""
+        judged = self.correct + self.wrong
+        return None if judged == 0 else self.correct / judged
+
+
+@dataclass(frozen=True)
+class PlateSummary:
+    """A plate's history on one camera."""
+
+    normalized: str
+    texts: list[str]
+    sightings: int
+    first_seen: datetime
+    last_seen: datetime
+    last_event_id: uuid.UUID
+
+
+def cameras(session: Session) -> list[Camera]:
+    """All cameras by id, without the deleted ones."""
+    return list(
+        session.scalars(select(Camera).where(Camera.deleted_at.is_(None)).order_by(Camera.id))
+    )
+
+
+def _camera(session: Session, camera_id: str) -> Camera:
+    """One camera that is not deleted.
+
+    Raises:
+        ValueError: If the camera does not exist.
+    """
+    camera = session.get(Camera, camera_id)
+    if camera is None or camera.deleted_at is not None:
+        msg = "unknown camera"
+        raise ValueError(msg)
+    return camera
+
+
+RULE_KINDS = ("ignore", "hotlist", "error")
+HIDDEN_KINDS = ("ignore", "error")
+
+
+def _hidden_plates() -> Select[str]:
+    """Subquery of normalized plates that are hidden or marked as errors."""
+    return select(PlateRule.normalized).where(PlateRule.kind.in_(HIDDEN_KINDS))
+
+
+def _frame_reads() -> tuple[TableValuedAlias, ColumnElement[str]]:
+    """The plate's per-frame reads as a table, and each read's text normalized in SQL."""
+    reads = func.json_array_elements(PlateRead.reads).table_valued("value").alias("r")
+    text = reads.c.value.op("->>")("text")
+    normalized = func.translate(
+        func.regexp_replace(func.upper(text), "[^A-Z0-9]", "", "g"), "OIB", "018"
+    )
+    return reads, normalized
+
+
+def _read_is_hidden() -> ColumnElement[bool]:
+    """True when any per-frame read on the plate's track matches a hidden plate.
+
+    The best read can differ from a hidden plate by one character while another
+    frame on the same track read it exactly; those sightings are hidden too.
+    Read text is normalized in SQL the same way ``normalize_plate`` does it.
+    """
+    reads, normalized = _frame_reads()
+    return exists(select(1).select_from(reads).where(normalized.in_(_hidden_plates())))
+
+
+def _plate_hidden() -> ColumnElement[bool]:
+    """True when the plate's best read or any frame read on its track is hidden."""
+    return PlateRead.normalized.in_(_hidden_plates()) | _read_is_hidden()
+
+
+def _face_hidden() -> ColumnElement[bool]:
+    """True when the event's face sighting is hidden, or the person it is attached to is."""
+    return exists(
+        select(1)
+        .select_from(FaceMatch)
+        .outerjoin(Identity, Identity.id == FaceMatch.identity_id)
+        .where(FaceMatch.event_id == Event.id)
+        .where(FaceMatch.hidden | Identity.hidden.is_(True))
+    )
+
+
+def _hidden() -> ColumnElement[bool]:
+    """True for an event kept off the timelines: a hidden plate or a hidden face."""
+    return (PlateRead.normalized.is_not(None) & _plate_hidden()) | _face_hidden()
+
+
+def events(session: Session, limit: int, *, not_police: bool = True) -> list[Event]:
+    """The newest events, leaving out hidden plates and faces and faces excluded for quality.
+
+    Without ``not_police``, police sightings labeled "not police" are left out too.
+    """
+    stmt = select(Event).outerjoin(PlateRead).where(not_(_hidden()), not_(face_excluded()))
+    if not not_police:
+        stmt = stmt.where(not_(labeled_not_police()))
+    return list(session.scalars(stmt.order_by(Event.started_at.desc()).limit(limit)).unique())
+
+
+def _not_a_plate() -> ColumnElement[bool]:
+    """True when the event's latest label says the detection is not a plate."""
+    latest = (
+        select(Label.verdict)
+        .where(Label.event_id == Event.id)
+        .order_by(Label.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    return func.coalesce(latest, "") == "not_a_plate"
+
+
+def _unlabeled() -> ColumnElement[bool]:
+    """True when the event still needs a verdict: no label, and for a face, nobody attached."""
+    labeled = exists(select(1).select_from(Label).where(Label.event_id == Event.id))
+    attached = exists(
+        select(1)
+        .select_from(FaceMatch)
+        .where(FaceMatch.event_id == Event.id, FaceMatch.identity_id.is_not(None))
+    )
+    return not_(labeled) & ((Event.kind != "person") | not_(attached))
+
+
+def newest_first(
+    session: Session, stmt: Select[Event], before: Event | None, limit: int
+) -> list[Event]:
+    """Run an event query as one page, newest first, starting just after ``before``.
+
+    Pages are cut by position in the (started_at, id) order rather than by
+    offset, so a deep page costs the same as the first and new sightings
+    arriving do not shift the page being read.
+    """
+    if before is not None:
+        stmt = stmt.where(tuple_(Event.started_at, Event.id) < tuple_(before.started_at, before.id))
+    stmt = stmt.order_by(Event.started_at.desc(), Event.id.desc()).limit(limit)
+    return list(session.scalars(stmt).unique())
+
+
+def timeline(  # pylint: disable=too-many-arguments
+    session: Session,
+    *,
+    camera_id: str | None = None,
+    kind: str | None = None,
+    show: str = "all",
+    before: Event | None = None,
+    limit: int = PAGE_SIZE,
+    not_police: bool = True,
+) -> list[Event]:
+    """One page of a timeline view, newest first: ``all``, ``unlabeled`` or ``hidden``.
+
+    ``all`` is every sighting, verified or not, except hidden plates and faces,
+    plates marked as errors, and detections labeled "not a plate"; ``hidden``
+    lists exactly those. ``unlabeled`` narrows ``all`` to what still needs a
+    verdict. Faces excluded for quality are in none of them; ``api.facefilter``
+    lists those. ``before`` is the last event of the previous page. Without
+    ``not_police``, police sightings labeled "not police" are in none of them.
+    """
+    stmt = select(Event).outerjoin(PlateRead)
+    if camera_id:
+        stmt = stmt.where(Event.camera_id == camera_id)
+    if kind == "police":
+        stmt = stmt.where(
+            exists(select(1).select_from(PoliceMatch).where(PoliceMatch.event_id == Event.id))
+        )
+    elif kind in TIMELINE_KINDS:
+        stmt = stmt.where(Event.kind == kind)
+    if not not_police:
+        stmt = stmt.where(not_(labeled_not_police()))
+    if show == "hidden":
+        stmt = stmt.where(_hidden() | _not_a_plate())
+    else:
+        stmt = stmt.where(not_(_hidden()), not_(_not_a_plate()), not_(face_excluded()))
+        if show == "unlabeled":
+            stmt = stmt.where(_unlabeled())
+    return newest_first(session, stmt, before, limit)
+
+
+def event_hidden(session: Session, event_id: uuid.UUID) -> bool:
+    """True when an event is kept off the timelines: a hidden plate or a hidden face."""
+    stmt = select(Event.id).outerjoin(PlateRead).where(Event.id == event_id, _hidden())
+    return session.execute(stmt).first() is not None
+
+
+def sightings(session: Session, normalized: str, *, include_hidden: bool = True) -> list[Event]:
+    """Every event where a plate (normalized) was read, newest first."""
+    stmt = (
+        select(Event)
+        .join(PlateRead)
+        .where(PlateRead.normalized == normalized)
+        .order_by(Event.started_at.desc())
+    )
+    if not include_hidden:
+        stmt = stmt.where(not_(_hidden()))
+    return list(session.scalars(stmt).unique())
+
+
+def plates_for_camera(session: Session, camera_id: str) -> list[PlateSummary]:
+    """Every plate a camera has seen, most recent first."""
+    rows = session.execute(
+        select(
+            PlateRead.normalized,
+            func.count().label("n"),
+            func.min(Event.started_at),
+            func.max(Event.started_at),
+            func.array_agg(func.distinct(PlateRead.text)),
+        )
+        .join(Event, Event.id == PlateRead.event_id)
+        .where(Event.camera_id == camera_id)
+        .where(not_(_plate_hidden()))
+        .group_by(PlateRead.normalized)
+        .order_by(func.max(Event.started_at).desc())
+    ).all()
+    out: list[PlateSummary] = []
+    for normalized, count, first, last, texts in rows:
+        latest = session.execute(
+            select(Event.id)
+            .join(PlateRead)
+            .where(Event.camera_id == camera_id, PlateRead.normalized == normalized)
+            .order_by(Event.started_at.desc())
+            .limit(1)
+        ).scalar_one()
+        out.append(
+            PlateSummary(
+                normalized=normalized,
+                texts=sorted(texts),
+                sightings=int(count),
+                first_seen=first,
+                last_seen=last,
+                last_event_id=latest,
+            )
+        )
+    return out
+
+
+def hits(session: Session, limit: int = 200) -> list[HotlistHit]:
+    """Hot list matches, newest first."""
+    stmt = select(HotlistHit).order_by(HotlistHit.id.desc()).limit(limit)
+    return list(session.scalars(stmt))
+
+
+def summarize(rows: list[Event], right: str = "correct", wrong: str = "wrong") -> Summary:
+    """Counts over a set of events using each event's latest label; ``right`` counts as correct."""
+    labels = [e.label.verdict for e in rows if e.label is not None]
+    return Summary(
+        events=len(rows),
+        labeled=len(labels),
+        correct=labels.count(right),
+        wrong=labels.count(wrong),
+        not_a_plate=labels.count("not_a_plate"),
+    )
+
+
+def add_label(session: Session, event_id: uuid.UUID, verdict: str, true_text: str) -> Label:
+    """Record a verdict; the newest label per event wins.
+
+    A sighting the edge judged to be a police vehicle and that has no plate
+    takes only the police verdicts; any other takes only the plate verdicts,
+    so a police label never counts as a plate read.
+
+    Raises:
+        ValueError: On an unknown verdict or event, or a verdict of the other kind.
+    """
+    if verdict not in VERDICTS + POLICE_VERDICTS:
+        msg = "unknown verdict"
+        raise ValueError(msg)
+    event = session.get(Event, event_id)
+    if event is None:
+        msg = "unknown event"
+        raise ValueError(msg)
+    police_only = event.police is not None and event.plate is None
+    if (verdict in POLICE_VERDICTS) != police_only:
+        msg = "police verdicts are for police vehicle sightings only"
+        if police_only:
+            msg = "a police vehicle sighting takes only police verdicts"
+        raise ValueError(msg)
+    # Only a wrong read has a true plate; Correct and Not a plate submit the editor's text too.
+    true_text = true_text.strip().upper()[:16] if verdict == "wrong" else ""
+    label = Label(event_id=event_id, verdict=verdict, true_text=true_text)
+    session.add(label)
+    return label
+
+
+def agents(session: Session) -> list[Agent]:
+    """All agents by id."""
+    return list(session.scalars(select(Agent).order_by(Agent.id)))
+
+
+def set_camera_enabled(session: Session, camera_id: str, enabled: bool) -> Camera:
+    """Flip a camera's enabled flag.
+
+    Raises:
+        ValueError: If the camera does not exist.
+    """
+    camera = _camera(session, camera_id)
+    camera.enabled = enabled
+    return camera
+
+
+def delete_camera(session: Session, camera_id: str) -> None:
+    """Delete a camera: its configuration goes and it is no longer listed.
+
+    Its sightings and their images stay until they expire, so the row stays
+    too, marked deleted, with the name and location they were seen at. The id
+    is remembered as deleted, so neither a heartbeat nor a late sighting from
+    the edge registers the camera again.
+
+    Raises:
+        ValueError: If the camera does not exist.
+    """
+    # Locked first: a sighting being stored either commits before this and is
+    # kept, or waits and is dropped once the camera is deleted.
+    camera = session.scalar(
+        select(Camera).where(Camera.id == camera_id, Camera.deleted_at.is_(None)).with_for_update()
+    )
+    if camera is None:
+        msg = "unknown camera"
+        raise ValueError(msg)
+    session.merge(DeletedCamera(id=camera_id, agent_id=camera.agent_id))
+    camera.deleted_at = datetime.now(tz=UTC)
+    camera.enabled = False
+    camera.agent_id = None
+    camera.host = ""
+    camera.credentials_env = ""
+    camera.sub_url_env = ""
+    camera.main_url_env = ""
+    camera.device_id = ""
+    camera.settings = {}
+    camera.face_cluster_unknowns = False
+    camera.details_from_ui = False
+    camera.last_seen_at = None
+
+
+def restore_camera(camera: Camera) -> Camera:
+    """Make a deleted camera's row a camera from an edge config file again."""
+    camera.deleted_at = None
+    camera.source = "edge"
+    camera.enabled = True
+    return camera
+
+
+def deleted_cameras(
+    session: Session, agent_id: str, camera_ids: list[str] | None = None
+) -> list[str]:
+    """Ids of deleted cameras one agent may not run or register again, in order.
+
+    Args:
+        session: Database session.
+        agent_id: The calling agent; entries of other agents do not bind it.
+        camera_ids: Only look among these ids; all of them if omitted.
+    """
+    query = (
+        select(DeletedCamera.id)
+        .where((DeletedCamera.agent_id == agent_id) | (DeletedCamera.agent_id.is_(None)))
+        .order_by(DeletedCamera.id)
+    )
+    if camera_ids is not None:
+        query = query.where(DeletedCamera.id.in_(camera_ids))
+    return list(session.scalars(query))
+
+
+def create_camera(session: Session, fields: dict[str, object]) -> Camera:
+    """Onboard a camera from the form.
+
+    Args:
+        session: Database session.
+        fields: Validated form fields; secrets are variable names only.
+
+    Returns:
+        The new row.
+
+    Raises:
+        ValueError: If the id is taken.
+    """
+    camera_id = str(fields["id"])
+    camera = session.get(Camera, camera_id)
+    if camera is not None and camera.deleted_at is None:
+        msg = f"camera id {camera_id} already exists"
+        raise ValueError(msg)
+    # Onboarding the id again is how a deleted camera comes back.
+    session.execute(sa_delete(DeletedCamera).where(DeletedCamera.id == camera_id))
+    if camera is None:
+        camera = Camera(id=camera_id)
+        session.add(camera)
+    camera.deleted_at = None
+    camera.source = "ui"
+    camera.enabled = True
+    for key, value in fields.items():
+        if key != "id":
+            setattr(camera, key, value)
+    return camera
+
+
+def rules_for(session: Session, normalized: str) -> list[PlateRule]:
+    """Rules that apply to one plate."""
+    return list(
+        session.scalars(
+            select(PlateRule).where(PlateRule.normalized == normalized).order_by(PlateRule.id)
+        )
+    )
+
+
+def all_rules(session: Session) -> list[PlateRule]:
+    """Every rule, newest first."""
+    return list(session.scalars(select(PlateRule).order_by(PlateRule.id.desc())))
+
+
+def add_rule(
+    session: Session,
+    normalized: str,
+    kind: str,
+    *,
+    plate: str = "",
+    hotlist: str = "",
+    note: str = "",
+    true_text: str = "",
+) -> PlateRule:
+    """Record a rule for a plate and apply its side effects.
+
+    ``error`` also labels every current sighting of the plate as ``wrong``
+    (with ``true_text`` if given) so the accuracy figure reflects it.
+
+    Raises:
+        ValueError: On a bad kind, a hot list rule without a name, or a duplicate.
+    """
+    if kind not in RULE_KINDS:
+        msg = "unknown rule kind"
+        raise ValueError(msg)
+    hotlist = hotlist.strip()[:64] if kind == "hotlist" else ""
+    if kind == "hotlist" and not hotlist:
+        msg = "a hot list name is required"
+        raise ValueError(msg)
+    existing = session.scalar(
+        select(PlateRule).where(
+            PlateRule.kind == kind, PlateRule.normalized == normalized, PlateRule.hotlist == hotlist
+        )
+    )
+    if existing is not None:
+        msg = "that rule already exists"
+        raise ValueError(msg)
+    rule = PlateRule(
+        kind=kind,
+        normalized=normalized,
+        plate=plate[:32] or normalized,
+        hotlist=hotlist,
+        note=note.strip()[:256],
+    )
+    session.add(rule)
+    if kind == "error":
+        for event in sightings(session, normalized):
+            session.add(
+                Label(event_id=event.id, verdict="wrong", true_text=true_text.strip().upper()[:16])
+            )
+    return rule
+
+
+def remove_rule(session: Session, rule_id: int) -> None:
+    """Delete a rule.
+
+    Raises:
+        ValueError: If it does not exist.
+    """
+    rule = session.get(PlateRule, rule_id)
+    if rule is None:
+        msg = "unknown rule"
+        raise ValueError(msg)
+    session.delete(rule)
+
+
+def plate_lists(session: Session) -> tuple[list[tuple[str, list[str], str]], list[str]]:
+    """Hot lists and ignore entries for the edge, assembled from the rules."""
+    hotlists: dict[str, tuple[list[str], list[str]]] = {}
+    ignore: list[str] = []
+    for rule in session.scalars(select(PlateRule).order_by(PlateRule.id)):
+        if rule.kind == "hotlist":
+            plates, notes = hotlists.setdefault(rule.hotlist, ([], []))
+            plates.append(rule.plate or rule.normalized)
+            if rule.note:
+                notes.append(rule.note)
+        elif rule.kind in HIDDEN_KINDS:
+            ignore.append(rule.plate or rule.normalized)
+    return [(name, plates, "; ".join(notes)) for name, (plates, notes) in hotlists.items()], ignore
+
+
+def update_camera(session: Session, camera_id: str, fields: dict[str, object]) -> Camera:
+    """Edit a camera onboarded in the UI.
+
+    Raises:
+        ValueError: If the camera does not exist or came from an edge config file.
+    """
+    camera = _camera(session, camera_id)
+    if camera.source != "ui":
+        msg = "this camera is defined in its edge config file; edit it there"
+        raise ValueError(msg)
+    for key, value in fields.items():
+        if key != "id":
+            setattr(camera, key, value)
+    return camera
+
+
+def update_camera_details(session: Session, camera_id: str, fields: dict[str, object]) -> Camera:
+    """Edit the name and location of a camera from an edge config file.
+
+    Heartbeats stop overwriting them from then on.
+
+    Raises:
+        ValueError: If the camera does not exist.
+    """
+    camera = _camera(session, camera_id)
+    for key in ("name", "location", "lat", "lon"):
+        setattr(camera, key, fields.get(key))
+    camera.details_from_ui = True
+    return camera
+
+
+@dataclass(frozen=True)
+class IdentitySummary:
+    """An identity with its sighting counts for the list page."""
+
+    identity: Identity
+    sightings: int
+    last_seen: datetime | None
+    sample_event_id: uuid.UUID | None
+
+
+def identities(session: Session) -> list[IdentitySummary]:
+    """Every identity, most recently seen first; enrolled ones without sightings last."""
+    rows = session.execute(
+        select(
+            Identity,
+            func.count(FaceMatch.event_id),
+            func.max(Event.started_at),
+        )
+        .outerjoin(FaceMatch, FaceMatch.identity_id == Identity.id)
+        .outerjoin(Event, Event.id == FaceMatch.event_id)
+        .group_by(Identity.id)
+        .order_by(func.max(Event.started_at).desc().nulls_last(), Identity.created_at.desc())
+    ).all()
+    out: list[IdentitySummary] = []
+    for identity, count, last in rows:
+        sample = session.execute(
+            select(Event.id)
+            .join(FaceMatch, FaceMatch.event_id == Event.id)
+            .where(FaceMatch.identity_id == identity.id)
+            .order_by(Event.started_at.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        out.append(
+            IdentitySummary(
+                identity=identity,
+                sightings=int(count),
+                last_seen=last,
+                sample_event_id=sample,
+            )
+        )
+    return out
+
+
+def identity_sightings(
+    session: Session, identity_id: uuid.UUID, *, include_hidden: bool = True
+) -> list[Event]:
+    """Every event matched to an identity, newest first."""
+    stmt = (
+        select(Event)
+        .join(FaceMatch, FaceMatch.event_id == Event.id)
+        .where(FaceMatch.identity_id == identity_id)
+        .order_by(Event.started_at.desc())
+    )
+    if not include_hidden:
+        stmt = stmt.where(not_(FaceMatch.hidden))
+    return list(session.scalars(stmt).unique())
+
+
+def unknown_faces(session: Session, limit: int = 200) -> list[Event]:
+    """Person events whose face matched nobody (or is still pending), and is not excluded."""
+    stmt = (
+        select(Event)
+        .join(FaceMatch, FaceMatch.event_id == Event.id)
+        .where(
+            FaceMatch.identity_id.is_(None),
+            not_(FaceMatch.hidden),
+            FaceMatch.quality_reason.is_(None),
+        )
+        .order_by(Event.started_at.desc())
+        .limit(limit)
+    )
+    return list(session.scalars(stmt).unique())
+
+
+@dataclass(frozen=True)
+class GalleryRow:
+    """One line of the identities page: a known identity, or a face nobody claims yet.
+
+    A face that matched nobody is shown as an unknown identity of its own
+    (one sighting) until it is attached to someone or deleted.
+    """
+
+    summary: IdentitySummary | None = None
+    face: Event | None = None
+
+    @property
+    def last_seen(self) -> datetime | None:
+        """Time of the latest sighting, or None if never seen."""
+        if self.face is not None:
+            return self.face.started_at
+        return self.summary.last_seen if self.summary is not None else None
+
+
+def gallery(session: Session, unknown_limit: int = 200) -> list[GalleryRow]:
+    """Identities and unclaimed faces in one list, most recently seen first."""
+    rows = [GalleryRow(summary=s) for s in identities(session)]
+    rows += [GalleryRow(face=e) for e in unknown_faces(session, limit=unknown_limit)]
+    seen = sorted(
+        (r for r in rows if r.last_seen), key=lambda r: r.last_seen or datetime.min, reverse=True
+    )
+    return seen + [r for r in rows if not r.last_seen]
+
+
+IDENTITY_FIELDS = (
+    "first_name",
+    "last_name",
+    "nicknames",
+    "job",
+    "phone",
+    "email",
+    "notes",
+    "consent_note",
+)
+_LIMITS = {
+    "first_name": 64,
+    "last_name": 64,
+    "nicknames": 256,
+    "job": 128,
+    "phone": 32,
+    "email": 128,
+    "consent_note": 256,
+}
+
+
+def _clean(fields: dict[str, str]) -> dict[str, str]:
+    return {k: fields.get(k, "").strip()[: _LIMITS.get(k, 10_000)] for k in IDENTITY_FIELDS}
+
+
+def split_name(full: str) -> tuple[str, str]:
+    """``"Pat Q Smith"`` becomes ``("Pat", "Q Smith")``."""
+    first, _, last = full.strip().partition(" ")
+    return first, last.strip()
+
+
+def create_identity(session: Session, **fields: str) -> Identity:
+    """Create an enrolled identity (embeddings arrive from uploaded photos)."""
+    identity = Identity(id=uuid.uuid7(), kind="enrolled", **_clean(fields))
+    session.add(identity)
+    return identity
+
+
+def update_identity(session: Session, identity_id: uuid.UUID, **fields: str) -> Identity:
+    """Edit the profile. Naming an auto identity keeps it from expiring.
+
+    Raises:
+        ValueError: If the identity does not exist.
+    """
+    identity = session.get(Identity, identity_id)
+    if identity is None:
+        msg = "unknown identity"
+        raise ValueError(msg)
+    for key, value in _clean(fields).items():
+        if key in fields:
+            setattr(identity, key, value)
+    if identity.name and identity.kind == "auto":
+        identity.expires_at = None
+        for emb in identity.embeddings:
+            emb.expires_at = None
+    return identity
+
+
+def delete_identity(session: Session, identity_id: uuid.UUID) -> int:
+    """Delete an identity and its embeddings; past matches lose their link (F7).
+
+    Raises:
+        ValueError: If the identity does not exist.
+    """
+    identity = session.get(Identity, identity_id)
+    if identity is None:
+        msg = "unknown identity"
+        raise ValueError(msg)
+    unlinked = session.execute(
+        select(func.count()).select_from(FaceMatch).where(FaceMatch.identity_id == identity_id)
+    ).scalar_one()
+    session.execute(
+        sa_update(FaceMatch)
+        .where(FaceMatch.identity_id == identity_id)
+        .values(identity_id=None, status="unlinked")
+    )
+    session.delete(identity)
+    return int(unlinked)
+
+
+def assign_face(session: Session, event_id: uuid.UUID, identity_id: uuid.UUID | None) -> FaceMatch:
+    """Move a sighting to another identity (or to unknown) by hand.
+
+    Raises:
+        ValueError: If the event has no face record or the identity is unknown.
+    """
+    match = session.get(FaceMatch, event_id)
+    if match is None:
+        msg = "no face on this event"
+        raise ValueError(msg)
+    if identity_id is not None and session.get(Identity, identity_id) is None:
+        msg = "unknown identity"
+        raise ValueError(msg)
+    match.identity_id = identity_id
+    match.status = "assigned" if identity_id else "unknown"
+    if identity_id is not None:
+        # Someone recognised the person in it: the picture was good enough after all.
+        match.quality_reason = None
+        match.quality_override = True
+    return match
+
+
+def hide_face(session: Session, event_id: uuid.UUID, hidden: bool) -> FaceMatch:
+    """Hide or show a face: the whole person when the face is attached, else this sighting.
+
+    Showing clears both, so an unhidden card always comes back.
+
+    Raises:
+        ValueError: If the event has no face record.
+    """
+    match = session.get(FaceMatch, event_id)
+    if match is None:
+        msg = "no face on this event"
+        raise ValueError(msg)
+    if hidden and match.identity is not None:
+        match.identity.hidden = True
+    elif hidden:
+        match.hidden = True
+    else:
+        match.hidden = False
+        if match.identity is not None:
+            match.identity.hidden = False
+    return match
+
+
+def hide_identity(session: Session, identity_id: uuid.UUID, hidden: bool) -> Identity:
+    """Keep every sighting of a person off the timelines, or show them again.
+
+    Raises:
+        ValueError: If the identity does not exist.
+    """
+    identity = session.get(Identity, identity_id)
+    if identity is None:
+        msg = "unknown identity"
+        raise ValueError(msg)
+    identity.hidden = hidden
+    return identity
+
+
+def merge_identities(session: Session, source: uuid.UUID, target: uuid.UUID) -> int:
+    """Fold one identity into another: matches and embeddings move, the source is deleted.
+
+    Raises:
+        ValueError: If either identity is missing or they are the same.
+    """
+    if source == target:
+        msg = "cannot merge an identity into itself"
+        raise ValueError(msg)
+    src, dst = session.get(Identity, source), session.get(Identity, target)
+    if src is None or dst is None:
+        msg = "unknown identity"
+        raise ValueError(msg)
+    moved = session.execute(
+        select(func.count()).select_from(FaceMatch).where(FaceMatch.identity_id == source)
+    ).scalar_one()
+    session.execute(
+        sa_update(FaceMatch).where(FaceMatch.identity_id == source).values(identity_id=target)
+    )
+    # Moved through the relationship, not by an UPDATE: deleting the source
+    # cascades to whatever is still in its loaded collection.
+    for embedding in list(src.embeddings):
+        dst.embeddings.append(embedding)
+    kept = {t.name for t in dst.tags}
+    for tag in list(src.tags):
+        if tag.name not in kept:
+            src.tags.remove(tag)
+            dst.tags.append(tag)
+    for field in IDENTITY_FIELDS:
+        if not getattr(dst, field) and getattr(src, field):
+            setattr(dst, field, getattr(src, field))
+    if src.kind == "enrolled" or src.expires_at is None or dst.expires_at is None:
+        # Keeping either side for good keeps the merged person for good; an expiring
+        # target would otherwise take enrolled embeddings down with it.
+        dst.expires_at = None
+        session.execute(
+            sa_update(Embedding).where(Embedding.identity_id == target).values(expires_at=None)
+        )
+    else:
+        dst.expires_at = max(dst.expires_at, src.expires_at)
+    if src.kind == "enrolled":
+        dst.kind = "enrolled"
+    dst.hidden = dst.hidden or src.hidden
+    session.delete(src)
+    return int(moved)
+
+
+def merge_survivor(chosen: list[Identity], seen: Mapping[uuid.UUID | None, int]) -> Identity:
+    """Which identity keeps its profile when ``chosen`` are merged.
+
+    One with a name, then an enrolled one, then the most sightings, then the oldest.
+    """
+    return min(
+        chosen,
+        key=lambda i: (
+            not i.name,
+            i.kind != "enrolled",
+            -seen.get(i.id, 0),
+            i.created_at,
+        ),
+    )
+
+
+def _parse_picks(picks: list[str]) -> tuple[list[uuid.UUID], list[uuid.UUID]]:
+    """Split ``identity:<id>`` and ``face:<event id>`` picks, dropping repeats.
+
+    Raises:
+        ValueError: On a malformed pick.
+    """
+    identity_ids: list[uuid.UUID] = []
+    event_ids: list[uuid.UUID] = []
+    for pick in dict.fromkeys(picks):
+        kind, _, raw = pick.partition(":")
+        try:
+            value = uuid.UUID(raw)
+        except ValueError as exc:
+            msg = "bad selection"
+            raise ValueError(msg) from exc
+        if kind == "identity":
+            identity_ids.append(value)
+        elif kind == "face":
+            event_ids.append(value)
+        else:
+            msg = "bad selection"
+            raise ValueError(msg)
+    return identity_ids, event_ids
+
+
+def merge_gallery(session: Session, picks: list[str]) -> uuid.UUID:
+    """Merge any mix of identities and unclaimed faces into one identity.
+
+    ``picks`` are ``identity:<id>`` or ``face:<event id>`` values from the
+    identities page. The survivor is the identity with a name, then an
+    enrolled one, then the most sightings, then the oldest; with only faces
+    picked, a new unnamed identity is created for them.
+
+    Raises:
+        ValueError: On fewer than two picks, a malformed pick, or a missing record.
+    """
+    identity_ids, event_ids = _parse_picks(picks)
+    if len(identity_ids) + len(event_ids) < 2:
+        msg = "pick at least two to merge"
+        raise ValueError(msg)
+    found = [session.get(Identity, i) for i in identity_ids]
+    if any(i is None for i in found):
+        msg = "unknown identity"
+        raise ValueError(msg)
+    chosen = [i for i in found if i is not None]
+    if chosen:
+        counts = dict(
+            session.execute(
+                select(FaceMatch.identity_id, func.count())
+                .where(FaceMatch.identity_id.in_(identity_ids))
+                .group_by(FaceMatch.identity_id)
+            ).all()
+        )
+        target = merge_survivor(chosen, counts)
+    else:
+        target = Identity(id=uuid.uuid7(), kind="auto", expires_at=None)
+        session.add(target)
+        session.flush()
+    for identity in chosen:
+        if identity.id != target.id:
+            merge_identities(session, identity.id, target.id)
+    for event_id in event_ids:
+        assign_face(session, event_id, target.id)
+    return target.id
+
+
+def set_face_clustering(session: Session, camera_id: str, enabled: bool) -> Camera:
+    """Flip the per-camera switch that keeps embeddings of unknown faces.
+
+    Raises:
+        ValueError: If the camera does not exist.
+    """
+    camera = _camera(session, camera_id)
+    camera.face_cluster_unknowns = enabled
+    return camera
+
+
+def delete_event(session: Session, event_id: uuid.UUID) -> list[str]:
+    """Delete one sighting and any exemplar built from its crop; return its S3 keys.
+
+    Raises:
+        ValueError: If the event does not exist.
+    """
+    event = session.get(Event, event_id)
+    if event is None:
+        msg = "unknown event"
+        raise ValueError(msg)
+    keys = [k for k in (event.crop_s3_key, event.frame_s3_key, event.annotated_s3_key) if k]
+    if event.crop_s3_key:
+        for emb in session.scalars(
+            select(Embedding).where(Embedding.source_key == event.crop_s3_key)
+        ):
+            session.delete(emb)
+    session.delete(event)
+    return keys
+
+
+def delete_embedding(session: Session, embedding_id: int) -> tuple[uuid.UUID, str | None]:
+    """Remove one exemplar; return its identity and the enrollment photo key to delete, if any.
+
+    Raises:
+        ValueError: If the exemplar does not exist.
+    """
+    emb = session.get(Embedding, embedding_id)
+    if emb is None:
+        msg = "unknown exemplar"
+        raise ValueError(msg)
+    identity_id = emb.identity_id
+    key = emb.source_key if emb.source == "enroll" and emb.source_key else None
+    session.delete(emb)
+    return identity_id, key

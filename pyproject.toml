@@ -1,0 +1,163 @@
+[project]
+name = "lechuza"
+version = "0.1.0"
+description = "Multi-camera video analytics: edge agent, API, and recognition workers."
+readme = "README.md"
+requires-python = ">=3.14"
+license = { text = "Proprietary" }
+dependencies = [
+    "numpy>=2.3",
+    "pydantic>=2.11",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+edge = [
+    "opencv-python>=4.11",
+    "onnxruntime>=1.22",
+    "norfair>=2.1.1,<2.3",  # 2.3 pins numpy<2; see docs/DECISIONS.md
+    "httpx>=0.28",
+    "onvif-zeep>=0.2.12",  # PyPI name of python-onvif-zeep
+    "fast-alpr[onnx]>=0.4.0",
+    "jinja2>=3.1",
+    "insightface>=0.7",
+    "boto3>=1.35",
+    "aiortc>=1.15",  # Google Nest cameras stream only over WebRTC
+    "rapidocr>=3.10",
+]
+api = [
+    "alembic>=1.13",
+    "argon2-cffi>=23.1",
+    "boto3>=1.35",
+    "fastapi>=0.115",
+    "jinja2>=3.1",
+    "pgvector>=0.3",
+    "pillow>=11",  # timeline thumbnails (api.images.shrink)
+    "psycopg[binary]>=3.2",
+    "python-multipart>=0.0.9",
+    "sqlalchemy>=2.0",
+    "uvicorn[standard]>=0.30",
+]
+worker = [
+    "boto3>=1.35",
+    "insightface>=0.7",
+    "numpy>=2.3",
+    "onnxruntime>=1.22",
+    "opencv-python-headless>=4.11",
+    "pgvector>=0.3",
+    "psycopg[binary]>=3.2",
+    "sqlalchemy>=2.0",
+]
+
+[project.scripts]
+edge = "edge.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.4",
+    "pytest-asyncio>=1.2",
+    "ruff>=0.14",
+    "pylint>=4.0",
+    "mypy>=1.19",
+    "pre-commit>=4.3",
+    "types-PyYAML",
+    "testcontainers[postgres]>=4.8",
+    "moto[s3]>=5.0",
+    "httpx>=0.28",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["vision", "edge", "api", "worker", "common"]
+
+[tool.uv]
+default-groups = ["dev"]
+
+# ---------------------------------------------------------------------------
+# ruff
+# ---------------------------------------------------------------------------
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+src = ["."]
+extend-exclude = [".probe", "var"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F", "I", "N", "UP", "B", "A", "C4", "D", "ANN", "S", "SIM",
+    "RET", "RUF", "LOG", "G", "T20", "PT", "ARG", "PL", "PERF", "ERA",
+]
+ignore = [
+    "D105",    # magic methods need no docstring
+    "D107",    # __init__ documented on the class
+    "PLR0913", # argument counts are a design choice here
+    "PLR2004", # magic-value comparisons are fine in small helpers
+    "D203", "D213",  # conflict with D211/D212 (google style)
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D", "S101", "ANN", "PLR", "ARG", "S105", "S106"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+# ---------------------------------------------------------------------------
+# pylint
+# ---------------------------------------------------------------------------
+[tool.pylint.main]
+py-version = "3.14"
+jobs = 0
+ignore-paths = ["^\\.venv/.*", "^\\.probe/.*", "^var/.*"]
+extension-pkg-allow-list = ["cv2"]
+
+[tool.pylint.typecheck]
+generated-members = ["cv2\\..*"]
+
+[tool.pylint.format]
+max-line-length = 100
+
+[tool.pylint."messages control"]
+disable = [
+    "too-few-public-methods",
+    "too-many-arguments",
+    "too-many-positional-arguments",
+    "too-many-instance-attributes",
+    "missing-function-docstring",  # ruff D enforces docstrings on public API
+    "missing-class-docstring",
+    "missing-module-docstring",
+    "duplicate-code",
+    "fixme",
+]
+
+# ---------------------------------------------------------------------------
+# mypy
+# ---------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.14"
+strict = true
+warn_unreachable = true
+show_error_codes = true
+exclude = ["^\\.probe/", "^var/"]
+
+[[tool.mypy.overrides]]
+module = ["norfair.*", "onnxruntime.*", "rapidocr.*", "onvif.*", "zeep.*", "fast_alpr.*", "fast_plate_ocr.*", "open_image_models.*", "boto3.*", "botocore.*", "aiortc.*", "av.*", "moto.*", "testcontainers.*", "insightface.*"]
+ignore_missing_imports = true
+
+# ---------------------------------------------------------------------------
+# pytest
+# ---------------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra --strict-markers"
+markers = [
+    "live: talks to the real camera on the LAN; skipped unless --live is passed",
+]
+filterwarnings = ["error::DeprecationWarning:lechuza.*"]

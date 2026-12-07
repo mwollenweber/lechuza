@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block main %}
+<h2>Plate rules <span class="stat">· {{ rules | length }}</span></h2>
+<p class="stat">Decisions made on plate pages. Hidden and error plates stay out of the timeline, search and camera pages, and the edge ignores future reads of them; hot list entries make the edge alert.</p>
+{% if not rules %}<div class="empty">No rules yet. Open a plate page to hide it, watch it, or mark it as an error.</div>{% else %}
+<section class="card">
+<table>
+  <tr><th>plate</th><th>rule</th><th>note</th><th>since</th><th></th></tr>
+  {% for r in rules %}
+  <tr>
+    <td class="mono"><a href="/plate/{{ r.normalized }}">{{ r.plate or r.normalized }}</a></td>
+    <td>{% if r.kind == 'ignore' %}<span class="badge wrong">hidden</span>{% elif r.kind == 'error' %}<span class="badge not_a_plate">error</span>{% else %}<span class="badge hit">hot list: {{ r.hotlist }}</span>{% endif %}</td>
+    <td>{{ r.note }}</td>
+    <td>{{ r.created_at | local('%Y-%m-%d %H:%M %Z') }}</td>
+    <td>{% if is_admin %}<form method="post" action="/plates/rules/{{ r.id }}/remove" style="display:inline"><input type="hidden" name="back" value="/plates"><button type="submit">undo</button></form>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+</section>
+{% endif %}
+{% endblock %}

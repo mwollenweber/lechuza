@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block main %}
+<h2>Google Nest <a class="tile-link" href="/cameras">all cameras</a></h2>
+{% if error %}<div class="card" style="border-color:var(--bad)">{{ error }}</div>{% endif %}
+
+<section class="card">
+  <p style="margin-top:0">Nest cameras have no RTSP feed and nothing to reach on the LAN. Google sends their video from its servers over WebRTC, set up through its Smart Device Management API. Connect the Google account that owns the cameras once, in three steps; after that each camera is one click to onboard.</p>
+  <p class="stat">Status:
+    {% if account and account.authorized %}<span class="badge correct">connected</span> project <span class="mono">{{ account.project_id }}</span>
+    {% elif account %}<span class="badge not_a_plate">credentials saved, not yet authorized</span>
+    {% else %}<span class="badge none">not connected</span>{% endif %}
+    · stored in Secrets Manager as <span class="mono">{{ secret_id }}</span>, never in the database or on the edge
+  </p>
+</section>
+
+<form class="card onboard" method="post" action="/cameras/nest/credentials">
+  <fieldset>
+    <legend>1 · Device Access project and OAuth client</legend>
+    <details class="reads" {{ '' if account else 'open' }}>
+      <summary>Where these come from</summary>
+      <ol class="steps">
+        <li>Register for Device Access at <a href="https://console.nest.google.com/device-access" target="_blank" rel="noopener">console.nest.google.com/device-access</a>: a one-time US$5 fee, a personal Google account (not Workspace). The account tied to the project cannot be changed later.</li>
+        <li>In <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud</a>, create a project, enable the <em>Smart Device Management API</em>, and create an OAuth client of type <em>Web application</em>. Add the redirect URI below as an authorized redirect URI.</li>
+        <li>Back in the Device Access console, create a project with that OAuth client ID. Copy its project ID here.</li>
+        <li>Publish the OAuth consent screen. Left in <em>Testing</em>, Google expires the authorization after 7 days and step 2 has to be repeated.</li>
+      </ol>
+    </details>
+    <label>Device Access project ID <input type="text" name="project_id" value="{{ account.project_id if account else '' }}" placeholder="a UUID from the Device Access console" required></label>
+    <label>OAuth client ID <input type="text" name="client_id" value="{{ account.client_id if account else '' }}" placeholder="…apps.googleusercontent.com" required></label>
+    <label>OAuth client secret <input type="password" name="client_secret" autocomplete="off" placeholder="{{ 'saved; leave blank to keep it' if account else '' }}" {{ '' if account else 'required' }}><small>Written to Secrets Manager and never shown again.</small></label>
+    <label>Redirect URI <input type="text" name="redirect_uri" value="{{ account.redirect_uri if account else 'https://www.google.com' }}"><small>Must match an authorized redirect URI on the OAuth client exactly. <code>https://www.google.com</code> works anywhere: you copy the address back in step 2.</small></label>
+  </fieldset>
+  <div class="row"><button class="ok" type="submit">Save to Secrets Manager</button></div>
+  {% if account %}<p class="stat">Changing the project, client ID or secret drops the current authorization; repeat step 2 afterwards.</p>{% endif %}
+</form>
+
+{% if account %}
+<form class="card onboard" method="post" action="/cameras/nest/authorize">
+  <fieldset>
+    <legend>2 · Authorize with Google {% if account.authorized %}<span class="badge correct">done</span>{% endif %}</legend>
+    <ol class="steps">
+      <li><a href="{{ auth_url }}" target="_blank" rel="noopener"><strong>Open Google's consent page</strong></a> and sign in as the account that owns the cameras.</li>
+      <li>Tick every camera lechuza should see, and allow access.</li>
+      <li>Google sends you to <span class="mono">{{ account.redirect_uri }}</span>, adding <span class="mono">?code=…</span> to the address. Copy that whole address from the browser's address bar and paste it here. The code works once and only for a few minutes.</li>
+    </ol>
+    <label>Address Google sent you to <input type="text" name="redirect" autocomplete="off" placeholder="{{ account.redirect_uri }}/?code=4/0A…&amp;scope=…" required></label>
+  </fieldset>
+  <div class="row"><button class="ok" type="submit">{{ 'Authorize again' if account.authorized else 'Authorize' }}</button></div>
+  <p class="stat">To share more cameras later, repeat this step and tick them on Google's page.</p>
+</form>
+{% endif %}
+
+{% if account and account.authorized %}
+<section class="card">
+  <h3 style="margin:0 0 8px">3 · Onboard a camera</h3>
+  {% if device_error %}<p style="color:var(--bad)">{{ device_error }}</p>{% endif %}
+  {% if devices %}
+  <table>
+    <tr><th>name</th><th>type</th><th>streams</th><th>device ID</th><th></th></tr>
+    {% for d in devices %}
+    <tr>
+      <td>{{ d.display_name }}</td>
+      <td>{{ d.device_type.rsplit('.', 1)[-1] | lower }}</td>
+      <td>{% if d.supports_webrtc %}WebRTC{% if d.max_resolution %} · {{ d.max_resolution[0] }}×{{ d.max_resolution[1] }}{% endif %}{% else %}<span class="stat">{{ d.protocols | join(', ') or 'no video' }}</span>{% endif %}</td>
+      <td class="mono" style="font-size:12px">{{ d.device_id }}</td>
+      <td>
+        {% if d.device_id in onboarded %}<a class="tile-link" href="/camera/{{ onboarded[d.device_id] }}/config">onboarded as {{ onboarded[d.device_id] }}</a>
+        {% elif d.supports_webrtc %}<a class="tile-link" href="/cameras/new?adapter=nest&amp;device_id={{ d.device_id | urlencode }}&amp;name={{ d.display_name | urlencode }}">onboard</a>
+        {% else %}<span class="stat">needs WebRTC</span>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% elif not device_error %}
+  <p>Google shares no devices with this project. Repeat step 2 and tick the cameras on Google's page.</p>
+  {% endif %}
+  <p class="stat">The edge gets an access token from this API that expires within the hour, so edge hosts need no Nest credentials. Video comes from Google, so the edge needs outbound internet access, including UDP. Nest has one stream, which detection, plates and faces all read. Battery cameras reconnect every five minutes.</p>
+</section>
+{% endif %}
+{% endblock %}

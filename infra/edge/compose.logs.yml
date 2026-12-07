@@ -1,0 +1,52 @@
+# Optional: ship this site's edge log to CloudWatch (infra/edge/README.md,
+# "Logs in AWS"). Turn it on with one line in .env:
+#   COMPOSE_FILE=compose.yml:compose.logs.yml
+# Docker hands the edge's output to the shipper on this box, which drops
+# what is not worth paying for and sends the rest to the site's own stream
+# in the /lechuza/edge log group. `docker compose logs edge` still works:
+# Docker keeps a local copy (cache-max-*).
+services:
+  edge:
+    depends_on:
+      - logs
+    logging:
+      driver: fluentd
+      options:
+        # The Docker daemon makes this connection, so the address is the
+        # box's own loopback (the VM's on Colima), where `logs` publishes.
+        fluentd-address: 127.0.0.1:24224
+        # The edge starts and keeps running while the shipper is down;
+        # lines beyond the buffer are dropped from the shipment, not the
+        # local copy.
+        fluentd-async: "true"
+        fluentd-buffer-limit: 4m
+        tag: edge
+        cache-max-size: 20m
+        cache-max-file: "5"
+
+  logs:
+    image: fluent/fluent-bit:4.0.3
+    restart: unless-stopped
+    env_file: logs.env
+    environment:
+      # Levels left on the box, as a regex alternation. DEBUG|INFO ships
+      # warnings and errors only.
+      LOG_DROP_LEVELS: ${LOG_DROP_LEVELS:-DEBUG}
+      # Ceiling on what one site can send, averaged over five minutes. A
+      # log loop then costs cents, not dollars.
+      LOG_MAX_LINES_PER_MINUTE: ${LOG_MAX_LINES_PER_MINUTE:-300}
+    ports:
+      - "127.0.0.1:24224:24224"
+    volumes:
+      - ./logs.conf:/fluent-bit/etc/fluent-bit.conf:ro
+      - ./logs-parsers.conf:/fluent-bit/etc/logs-parsers.conf:ro
+      # Lines wait here through an uplink outage and a restart.
+      - logs-buffer:/buffer
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "2"
+
+volumes:
+  logs-buffer:

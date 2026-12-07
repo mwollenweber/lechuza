@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.venv.nosync/
+.probe/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local runtime state (thumbnails, ring buffer, crops, logs)
+var/
+*.log
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+edge.local.yaml
+hotlist.yaml
+*.secret
+# Backups of the above, made before an edit (edge.local.yaml.bak-before-...)
+*.bak
+*.bak-*
+
+# Spool markers live beside events under var/ (already ignored)
+
+# Models are downloaded at runtime; see docs/MODELS.md
+models/
+
+# OS
+.DS_Store
+
+# Terraform (the provider lock file is committed)
+.terraform/
+*.tfstate
+*.tfstate.*
+terraform.tfvars
+tfplan
+plan.txt
+apply.log
+infra/edge/.env
+infra/edge/pull.env
+infra/edge/logs.env
+infra/edge/edge.yaml

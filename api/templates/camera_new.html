@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block main %}
+<h2>Onboard a camera</h2>
+{% if error %}<div class="card" style="border-color:var(--bad)">{{ error }}</div>{% endif %}
+<form class="card onboard" method="post" action="/cameras/new">
+  <fieldset>
+    <legend>Identity</legend>
+    <label>Camera id <input type="text" name="id" value="{{ form.id }}" placeholder="front-gate" pattern="[a-z0-9][a-z0-9-]{0,62}" required><small>lowercase letters, digits, dashes; used in paths and events</small></label>
+    <label>Name <input type="text" name="name" value="{{ form.name }}" placeholder="Front gate"></label>
+    <label>Location <input type="text" name="location" value="{{ form.location }}" placeholder="Eleonore St at Camp St, facing the intersection"></label>
+    <div class="row">
+      <label>Latitude <input type="text" name="lat" value="{{ form.lat }}" placeholder="optional"></label>
+      <label>Longitude <input type="text" name="lon" value="{{ form.lon }}" placeholder="optional"></label>
+    </div>
+  </fieldset>
+  {% include "_camera_connection.html" %}
+  <fieldset>
+    <legend>Processing</legend>
+    <label>Agent
+      <select name="agent_id">
+        <option value="" {{ 'selected' if not form.agent_id else '' }}>any agent</option>
+        {% for a in agents %}<option value="{{ a.id }}" {{ 'selected' if form.agent_id == a.id else '' }}>{{ a.name or a.id }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="check"><input type="checkbox" name="analytics_alpr" value="1" {{ 'checked' if form.analytics_alpr in ('1', 'on', 'true') else '' }}> Plate recognition (off by default)</label>
+    <label class="check"><input type="checkbox" name="face_cluster_unknowns" value="1" {{ 'checked' if form.face_cluster_unknowns in ('1', 'on', 'true') else '' }}> Group unknown faces into auto identities (keeps embeddings of unenrolled people for a limited time; off by design)</label>
+    <label class="check"><input type="checkbox" name="analytics_face" value="1" {{ 'checked' if form.analytics_face in ('1', 'on', 'true') else '' }}> Face recognition (on by default)</label>
+    <label>Retention, days <input type="text" name="retention_days" value="{{ form.retention_days }}"></label>
+  </fieldset>
+  <div class="row">
+    <button class="ok" type="submit">Onboard camera</button>
+    <a href="/cameras" class="tile-link">cancel</a>
+  </div>
+  <p class="stat">The camera starts on its edge agent within one heartbeat. Zones and per-camera thresholds can be set in the edge config until the edit page exists.</p>
+</form>
+{% endblock %}

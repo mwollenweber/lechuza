@@ -1,0 +1,452 @@
+"""SQLAlchemy models: the design's tables, minus face tables until phase 4."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, func
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+class Base(DeclarativeBase):
+    """Declarative base for every table."""
+
+
+class Agent(Base):
+    """An edge agent; authenticates with a per-agent API key stored hashed."""
+
+    __tablename__ = "agent"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), default="")
+    api_key_hash: Mapped[str] = mapped_column(String(64))
+    version: Mapped[str] = mapped_column(String(64), default="")
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Camera(Base):
+    """A camera as registered by its agent's heartbeat."""
+
+    __tablename__ = "camera"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), default="")
+    location: Mapped[str] = mapped_column(String(256), default="")
+    lat: Mapped[float | None] = mapped_column(Float)
+    lon: Mapped[float | None] = mapped_column(Float)
+    adapter: Mapped[str] = mapped_column(String(16), default="")
+    agent_id: Mapped[str | None] = mapped_column(ForeignKey("agent.id", ondelete="SET NULL"))
+    analytics_alpr: Mapped[bool] = mapped_column(Boolean, default=False)
+    analytics_face: Mapped[bool] = mapped_column(Boolean, default=True)
+    analytics_police: Mapped[bool] = mapped_column(Boolean, default=False)
+    """The edge reads lettering and lights on vehicles; set in the edge config file only."""
+    retention_days: Mapped[int] = mapped_column(Integer, default=30)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    """A disabled camera's streams are closed on the edge at the next heartbeat."""
+    source: Mapped[str] = mapped_column(String(8), default="edge")
+    """``edge`` for cameras from an agent's config file, ``ui`` for onboarded ones."""
+    host: Mapped[str] = mapped_column(String(128), default="")
+    rtsp_port: Mapped[int] = mapped_column(Integer, default=554)
+    http_port: Mapped[int] = mapped_column(Integer, default=80)
+    channel: Mapped[int] = mapped_column(Integer, default=1)
+    credentials_env: Mapped[str] = mapped_column(String(64), default="DAHUA")
+    """Environment-variable prefix on the edge host; never a credential."""
+    sub_url_env: Mapped[str] = mapped_column(String(64), default="")
+    main_url_env: Mapped[str] = mapped_column(String(64), default="")
+    main_stream: Mapped[str] = mapped_column(String(16), default="always")
+    device_id: Mapped[str] = mapped_column(String(256), default="")
+    """SDM device ID of a Nest camera; not a secret."""
+    settings: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
+    """Extra per-camera edge settings (zones, alpr, detection) as the edge config holds them."""
+    face_cluster_unknowns: Mapped[bool] = mapped_column(Boolean, default=False)
+    """Keep embeddings of unenrolled faces so repeat visitors group under an auto identity.
+
+    Off by default: the design keeps unknown-face embeddings transient. The
+    owner turns it on per camera; auto identities carry a retention.
+    """
+    details_from_ui: Mapped[bool] = mapped_column(Boolean, default=False)
+    """Name and location of an edge camera were edited in the UI; heartbeats keep them."""
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    """Set once an admin deleted the camera: not listed or run, kept for its sightings."""
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    def edge_config(self) -> dict[str, object]:
+        """The camera as an entry of the edge config file, secrets by variable name only."""
+        base: dict[str, object] = {
+            "id": self.id,
+            "name": self.name,
+            "adapter": self.adapter or "dahua",
+            "location": {"description": self.location, "lat": self.lat, "lon": self.lon},
+            "retention_days": self.retention_days,
+            "main_stream": self.main_stream,
+            "analytics": {"alpr": self.analytics_alpr, "face": self.analytics_face},
+            **dict(self.settings or {}),
+        }
+        adapter = self.adapter or "dahua"
+        if adapter == "dahua":
+            base.update(
+                host=self.host,
+                rtsp_port=self.rtsp_port,
+                http_port=self.http_port,
+                channel=self.channel,
+                credentials_env=self.credentials_env,
+            )
+        elif adapter == "nest":
+            base.update(device_id=self.device_id)
+        else:
+            base.update(sub_url_env=self.sub_url_env, main_url_env=self.main_url_env or None)
+        return base
+
+
+class DeletedCamera(Base):
+    """The id of a camera an admin deleted, kept so the edge cannot bring it back.
+
+    A heartbeat or a late sighting would otherwise register the camera again,
+    enabled. Onboarding a camera with the same id clears the entry. The
+    camera's own row stays, marked ``deleted_at``, for the sightings it made.
+    """
+
+    __tablename__ = "deleted_camera"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    agent_id: Mapped[str | None] = mapped_column(ForeignKey("agent.id", ondelete="SET NULL"))
+    """The agent the camera ran on; the entry binds that agent only, or every agent if unset."""
+    deleted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Event(Base):
+    """One tracked object passing a camera."""
+
+    __tablename__ = "event"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    camera_id: Mapped[str] = mapped_column(ForeignKey("camera.id", ondelete="CASCADE"))
+    track_id: Mapped[int] = mapped_column(Integer, default=0)
+    kind: Mapped[str] = mapped_column(String(16))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    stream: Mapped[str] = mapped_column(String(8), default="")
+    frame_seq: Mapped[int] = mapped_column(Integer, default=0)
+    hits: Mapped[int] = mapped_column(Integer, default=0)
+    crop_s3_key: Mapped[str | None] = mapped_column(String(256))
+    frame_s3_key: Mapped[str | None] = mapped_column(String(256))
+    annotated_s3_key: Mapped[str | None] = mapped_column(String(256))
+    model_versions: Mapped[dict[str, str]] = mapped_column(JSON)
+    thresholds: Mapped[dict[str, float]] = mapped_column(JSON)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    camera: Mapped[Camera] = relationship(lazy="joined")
+    plate: Mapped[PlateRead | None] = relationship(
+        back_populates="event", lazy="joined", cascade="all, delete-orphan", uselist=False
+    )
+    hotlist_hits: Mapped[list[HotlistHit]] = relationship(
+        back_populates="event", lazy="selectin", cascade="all, delete-orphan"
+    )
+    face: Mapped[FaceMatch | None] = relationship(
+        back_populates="event", lazy="joined", cascade="all, delete-orphan", uselist=False
+    )
+    police: Mapped[PoliceMatch | None] = relationship(
+        back_populates="event", lazy="joined", cascade="all, delete-orphan", uselist=False
+    )
+    labels: Mapped[list[Label]] = relationship(
+        back_populates="event",
+        lazy="selectin",
+        cascade="all, delete-orphan",
+        order_by="Label.id.desc()",
+    )
+    tags: Mapped[list[Tag]] = relationship(
+        lazy="selectin", cascade="all, delete-orphan", order_by="Tag.name"
+    )
+
+    @property
+    def label(self) -> Label | None:
+        """The latest verdict, if any."""
+        return self.labels[0] if self.labels else None
+
+
+class PlateRead(Base):
+    """The plate read attached to a vehicle event."""
+
+    __tablename__ = "plate_read"
+
+    event_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("event.id", ondelete="CASCADE"), primary_key=True
+    )
+    text: Mapped[str] = mapped_column(String(16))
+    normalized: Mapped[str] = mapped_column(String(16))
+    confidence: Mapped[float] = mapped_column(Float)
+    per_char_conf: Mapped[list[float]] = mapped_column(JSON)
+    reads: Mapped[list[dict[str, object]]] = mapped_column(JSON)
+    region_hint: Mapped[str | None] = mapped_column(String(8))
+
+    event: Mapped[Event] = relationship(back_populates="plate")
+
+
+class HotlistHit(Base):
+    """A plate event that matched a hot list on the edge."""
+
+    __tablename__ = "hotlist_hit"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("event.id", ondelete="CASCADE"))
+    hotlist: Mapped[str] = mapped_column(String(64))
+    plate: Mapped[str] = mapped_column(String(32))
+    matched_normalized: Mapped[str] = mapped_column(String(16))
+    note: Mapped[str] = mapped_column(String(256), default="")
+    channels: Mapped[list[str]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    event: Mapped[Event] = relationship(back_populates="hotlist_hits")
+
+
+class PoliceMatch(Base):
+    """The verdict that a vehicle event is a police vehicle, and the evidence.
+
+    ``reason`` is ``markings`` when the edge read a configured word (NOPD,
+    POLICE, SHERIFF, OPSO) on it, ``lights`` when it saw only flashing blue
+    lights, and ``plate`` when neither was seen but the sighting's plate is
+    one an admin tagged ``police`` (set here, not by the edge; see
+    ``api.police``). Nothing else makes one. ``appearance`` is on sightings
+    from edges older than 2026-12-07, which let the appearance encoder's
+    look-alike score decide. Make and model are not recognised; ``vehicle``
+    carries the detector's label (car, truck) as context.
+    """
+
+    __tablename__ = "police_match"
+
+    event_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("event.id", ondelete="CASCADE"), primary_key=True
+    )
+    score: Mapped[float] = mapped_column(Float)
+    reason: Mapped[str] = mapped_column(String(16))
+    markings: Mapped[list[str]] = mapped_column(JSON)
+    """Distinct configured words read on the vehicle."""
+    reads: Mapped[list[dict[str, object]]] = mapped_column(JSON)
+    """Every text line read on the vehicle, with its confidence."""
+    lights: Mapped[dict[str, object]] = mapped_column(JSON)
+    """``blue_peak``, ``red_peak``, ``samples``, ``lit`` and ``flashing``; see ``vision.police``."""
+    appearance: Mapped[dict[str, object] | None] = mapped_column(JSON, nullable=True)
+    """``score``, ``peak``, ``samples``, ``matched`` when the appearance signal ran; else null."""
+    vehicle: Mapped[dict[str, object]] = mapped_column(JSON)
+    """The detector's ``label``, ``confidence`` and ``box`` for the vehicle."""
+    tag_added: Mapped[bool] = mapped_column(Boolean, default=False)
+    """For reason ``plate``: the verdict tagged the sighting ``police``, so taking it off
+    takes that tag too. False when the sighting already carried the tag (an admin's)."""
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    event: Mapped[Event] = relationship(back_populates="police")
+
+
+class Label(Base):
+    """An operator's verdict on an event's plate read."""
+
+    __tablename__ = "label"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("event.id", ondelete="CASCADE"))
+    verdict: Mapped[str] = mapped_column(String(16))
+    true_text: Mapped[str] = mapped_column(String(16), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    event: Mapped[Event] = relationship(back_populates="labels")
+
+
+class PlateRule(Base):
+    """An operator's decision about a plate: hide it, watch it, or call it an error.
+
+    ``ignore`` hides the plate from listings and tells the edge to drop
+    future reads; ``hotlist`` adds it to a named hot list on the edge;
+    ``error`` marks its sightings as OCR mistakes and hides it from listings.
+    """
+
+    __tablename__ = "plate_rule"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(8))
+    normalized: Mapped[str] = mapped_column(String(16))
+    plate: Mapped[str] = mapped_column(String(32), default="")
+    hotlist: Mapped[str] = mapped_column(String(64), default="")
+    note: Mapped[str] = mapped_column(String(256), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Identity(Base):
+    """A person the gallery knows: enrolled by an operator, or grouped automatically."""
+
+    __tablename__ = "identity"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    first_name: Mapped[str] = mapped_column(String(64), default="")
+    last_name: Mapped[str] = mapped_column(String(64), default="")
+    phone: Mapped[str] = mapped_column(String(32), default="")
+    email: Mapped[str] = mapped_column(String(128), default="")
+    job: Mapped[str] = mapped_column(String(128), default="")
+    nicknames: Mapped[str] = mapped_column(String(256), default="")
+    """Other names this person goes by, comma separated."""
+    kind: Mapped[str] = mapped_column(String(8), default="auto")
+    """``enrolled`` from photos with consent, ``auto`` grouped from sightings."""
+    hidden: Mapped[bool] = mapped_column(Boolean, default=False)
+    """Every sighting of this person, now and later, is kept off the timelines."""
+    notes: Mapped[str] = mapped_column(Text, default="")
+    consent_note: Mapped[str] = mapped_column(String(256), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    """Auto identities expire with their embeddings; enrolled ones have no expiry."""
+
+    embeddings: Mapped[list[Embedding]] = relationship(
+        back_populates="identity", lazy="selectin", cascade="all, delete-orphan"
+    )
+    matches: Mapped[list[FaceMatch]] = relationship(back_populates="identity", lazy="select")
+    tags: Mapped[list[Tag]] = relationship(
+        lazy="selectin", cascade="all, delete-orphan", order_by="Tag.name"
+    )
+
+    @property
+    def name(self) -> str:
+        """Full name, possibly empty."""
+        return " ".join(part for part in (self.first_name, self.last_name) if part).strip()
+
+    @property
+    def label(self) -> str:
+        """Name to show: the full name, or an anonymous handle."""
+        return self.name or f"Unknown {str(self.id)[-4:].upper()}"
+
+
+class Embedding(Base):
+    """One 512-float ArcFace vector belonging to an identity."""
+
+    __tablename__ = "embedding"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    identity_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("identity.id", ondelete="CASCADE"))
+    vector: Mapped[list[float]] = mapped_column(Vector(512))
+    source: Mapped[str] = mapped_column(String(8))
+    """``enroll`` (uploaded photo) or ``event`` (a sighting's crop)."""
+    source_key: Mapped[str] = mapped_column(String(256), default="")
+    model_version: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    identity: Mapped[Identity] = relationship(back_populates="embeddings")
+
+
+class FaceMatch(Base):
+    """The worker's verdict on a person event's face crop."""
+
+    __tablename__ = "face_match"
+
+    event_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("event.id", ondelete="CASCADE"), primary_key=True
+    )
+    identity_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("identity.id", ondelete="SET NULL")
+    )
+    similarity: Mapped[float | None] = mapped_column(Float)
+    threshold_used: Mapped[float] = mapped_column(Float)
+    model_version: Mapped[str] = mapped_column(String(64))
+    bbox: Mapped[dict[str, int]] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    """``pending`` until the worker runs, then ``matched``, ``unknown``, ``new``, ``no_face``
+    or ``low_quality`` (a face was found but is too unclear to match)."""
+    hidden: Mapped[bool] = mapped_column(Boolean, default=False)
+    """This one sighting is kept off the timelines (the person may still be shown)."""
+    quality_reason: Mapped[str | None] = mapped_column(String(16))
+    """Why the picture is excluded for quality (``small``, ``blurry``, ``unclear`` or
+    ``no_face``); ``None`` when it is not. An excluded face is kept off the timelines
+    and the identities page, and is listed for review at ``/faces/excluded``."""
+    quality: Mapped[dict[str, float]] = mapped_column(JSON, default=dict)
+    """What the quality filter measured: ``side``, ``sharpness`` and, once embedded,
+    ``embedding``. Empty for faces handled before the filter existed."""
+    quality_override: Mapped[bool] = mapped_column(Boolean, default=False)
+    """An admin put this face back on the timeline; the filter leaves it alone."""
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    event: Mapped[Event] = relationship(back_populates="face")
+    identity: Mapped[Identity | None] = relationship(back_populates="matches", lazy="joined")
+
+
+class FaceFilter(Base):
+    """The quality limits a face picture must clear; one row, edited at ``/faces/excluded``.
+
+    A limit of 0 turns that check off. The defaults were set on 73 crops
+    from one camera (``docs/DECISIONS.md``) and err towards keeping a face.
+    """
+
+    __tablename__ = "face_filter"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    min_side: Mapped[int] = mapped_column(Integer, default=64)
+    """Shorter side of the uploaded crop in pixels; the face is about 0.6 of it."""
+    min_sharpness: Mapped[float] = mapped_column(Float, default=140.0)
+    """See ``vision.facequality``."""
+    nest_min_sharpness: Mapped[float] = mapped_column(Float, default=60.0)
+    """``min_sharpness`` for Nest cameras, whose WebRTC frames are softer.
+
+    Daylight faces from the Backyard Nest measured 34 to 65 where the Dahua's
+    clear faces score over 200, so the general limit hid every Nest sighting.
+    """
+    min_embedding: Mapped[float] = mapped_column(Float, default=16.0)
+    """Embedding length (see ``FaceEmbedder.embed_scored``) below which a face is too
+    unclear, usually turned away or covered, to match or group."""
+    exclude_no_face: Mapped[bool] = mapped_column(Boolean, default=True)
+    """Also exclude crops in which the worker finds no face at all."""
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class Tag(Base):
+    """A free-form label on exactly one picture (event), identity, or plate."""
+
+    __tablename__ = "tag"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(48))
+    event_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("event.id", ondelete="CASCADE"))
+    identity_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("identity.id", ondelete="CASCADE")
+    )
+    plate: Mapped[str | None] = mapped_column(String(16))
+    """Normalized plate text, like plate rules."""
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class User(Base):
+    """A person who signs in to the UI.
+
+    ``admin`` may change anything; ``user`` is signed in but, for now, may
+    only view, as may visitors who are not signed in.
+    """
+
+    __tablename__ = "app_user"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(256))
+    """Argon2id hash; the password itself is never stored."""
+    role: Mapped[str] = mapped_column(String(16), default="user")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    sessions: Mapped[list[UserSession]] = relationship(
+        back_populates="user", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class UserSession(Base):
+    """A signed-in browser; the cookie holds a random token, the table its SHA-256."""
+
+    __tablename__ = "user_session"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    user: Mapped[User] = relationship(back_populates="sessions", lazy="joined")

@@ -1,0 +1,17 @@
+{# Options for "same person as" dropdowns: stored identities, then faces nobody claims yet. #}
+{% macro same_person(identities, faces, skip='') %}
+{% set loose = namespace(items=[]) %}
+{% for f in faces %}{% if f.id | string != skip %}{% set loose.items = loose.items + [f] %}{% endif %}{% endfor %}
+{% if identities %}<optgroup label="identities">{% for i in identities %}{% if i.id | string != skip %}<option value="{{ i.id }}">{{ i.label }}</option>{% endif %}{% endfor %}</optgroup>{% endif %}
+{% if loose.items %}<optgroup label="unclaimed faces">{% for f in loose.items %}<option value="face:{{ f.id }}">Unknown {{ (f.id | string)[-4:] | upper }} · {{ f.started_at | local('%m-%d %H:%M') }}</option>{% endfor %}</optgroup>{% endif %}
+{% endmacro %}
+
+{# Hide or Unhide for a face, as a button inside a form that already carries ``back``. #}
+{% macro hide_face(ev) %}
+{% set person = ev.face.identity if ev.face else none %}
+{% if ev.face and (ev.face.hidden or (person and person.hidden)) %}
+<button type="submit" name="hidden" value="false" formaction="/face/{{ ev.id }}/hide" formnovalidate title="show {{ 'everyone matched to ' ~ person.label if person and person.hidden else 'this face' }} on the timelines again">Unhide</button>
+{% elif ev.face %}
+<button type="submit" name="hidden" value="true" formaction="/face/{{ ev.id }}/hide" formnovalidate title="{{ 'hide every sighting of ' ~ person.label ~ ', now and later' if person else 'hide this face from the timelines' }} (undo from the hidden view)" data-confirm="{{ ('Hide ' ~ person.label ~ ' and every sighting of them?') if person else 'Hide this face from the timelines?' }}">Hide</button>
+{% endif %}
+{% endmacro %}

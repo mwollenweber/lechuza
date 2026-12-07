@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block main %}
+<h2>Tags <span class="stat">· {{ counts | length }}</span></h2>
+{% if not counts %}<div class="empty">No tags yet. Tag a picture from its sighting page, or an identity or plate from its page.</div>{% else %}
+<section class="card">
+<table>
+  <tr><th>tag</th><th>pictures</th><th>identities</th><th>plates</th></tr>
+  {% for c in counts %}
+  <tr><td><a class="tag" href="/tag/{{ c.name | urlencode }}">{{ c.name }}</a></td><td>{{ c.pictures or '' }}</td><td>{{ c.identities or '' }}</td><td>{{ c.plates or '' }}</td></tr>
+  {% endfor %}
+</table>
+</section>
+{% endif %}
+{% endblock %}

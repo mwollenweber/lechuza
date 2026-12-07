@@ -1,0 +1,1223 @@
+# Decisions
+
+Choices made where `docs/DESIGN.md` is silent or where reality differed from
+it. Newest at the bottom. Each entry says what was decided and why.
+
+## 2026-11-04 Python 3.14 everywhere; no 3.12 pin needed
+
+Probed on macOS arm64 with uv 0.13.7 and CPython 3.14.10. Every vision
+package installs and imports on 3.14 in one joint resolution:
+onnxruntime 1.31.1, opencv-python 5.0.0.93 (bundled FFmpeg 7.1, avformat
+61.7.100), norfair 2.1.1, fast-alpr 0.4.0 with fast-plate-ocr 1.1.0 and
+open-image-models 0.6.0, insightface 2.1 (built from its sdist without
+error), onvif-zeep 0.2.12. The worker image therefore stays on 3.14.
+`requires-python` is `>=3.14`.
+
+Two things to know from the probe:
+
+- norfair resolves to 2.1.1, not the latest 2.3.0, because 2.3.0 pins
+  numpy below 2 and everything else needs numpy 2. 2.1.1 has no numpy bound
+  and imports cleanly with numpy 2.5.4.
+- fast-alpr depends on `opencv-python-headless`, so the worker environment
+  ends up with both `opencv-python` and the headless build. They share the
+  `cv2` import and whichever installs last wins. Harmless for a headless
+  worker; revisit if the worker image should carry only one.
+
+## 2026-11-04 PyPI name of the ONVIF client
+
+The approved list says `python-onvif-zeep`, which is the GitHub project
+name. The distribution on PyPI is `onvif-zeep` (import `onvif`). That is
+what `pyproject.toml` declares.
+
+## 2026-11-04 `dahua_video.py` was not in the repository
+
+The brief says to fold the existing `dahua_video.py` client into the Dahua
+adapter and keep its tests passing. The repo at the first commit contains
+only `README.md`, and no copy of the file exists elsewhere on this machine.
+`edge/adapters/dahua.py` was written fresh to the pattern the brief
+describes (DAHUA_USER / DAHUA_PASS from the environment, masked URLs in
+logs, read-only CGI). When the original file turns up, reconcile it against
+the adapter and port its tests into `tests/unit/test_adapters_dahua.py`.
+
+## 2026-11-04 Phase 1 config comes from YAML, not the API
+
+The design has the agent pull its camera list from the API on start and
+every 60 s. The API does not exist until phase 3, so phase 1 reads
+`edge.local.yaml` (schema in `edge/config.py`). The YAML schema already
+matches the camera row (adapter, host, analytics flags, main-stream policy)
+so phase 3 can swap the source without changing the runner.
+
+## 2026-11-04 Main stream is open continuously in phase 1
+
+The design's tuning notes say to open the main stream only when a track is
+about to emit. Phase 1 has no tracks, and its deliverable is "pulls both
+Dahua streams", so `main_stream: always` is the default and keeps a second
+RTSP session open. `on_demand` is accepted by the config now and becomes the
+default in phase 2 when crop upgrades exist.
+
+## 2026-11-04 Wedged-read supervision
+
+OpenCV's FFmpeg backend gets `rtsp_transport=tcp` plus a 5 s socket timeout
+(`timeout` for FFmpeg 5+, `stimeout` for FFmpeg 4; both are passed, the
+unknown one is ignored) and `CAP_PROP_OPEN_TIMEOUT_MSEC` /
+`CAP_PROP_READ_TIMEOUT_MSEC`. A Wi-Fi drop therefore surfaces as a failed
+read, and the reader reconnects with exponential backoff (1 s to 30 s,
+reset after 10 s of steady frames). As a backstop, the camera runner polls
+each reader once a second and, if a connected reader has produced nothing
+for `stale_after_s` (30 s), abandons it and starts a new one. The old
+thread is a daemon and exits when FFmpeg's own timeout fires.
+
+## 2026-11-04 Metrics endpoint binds to localhost by default
+
+The design exposes `:9100/metrics` "on the LAN". The default bind is
+`127.0.0.1`; set `metrics_bind: 0.0.0.0` to reach it from another host. An
+unauthenticated endpoint should be opened deliberately, not by default.
+
+## 2026-11-04 Secrets scanner in pre-commit is pending approval
+
+The design wants pre-commit to run ruff and a secrets scanner. Ruff hooks
+are configured. A scanner (gitleaks or detect-secrets) is not on the
+approved dependency list, so it is not added until approved.
+
+## 2026-11-04 Thumbnail freshness
+
+A thumbnail is written only if the latest decoded frame is younger than
+`stale_after_s`. Otherwise the previous thumbnail stays and a warning is
+logged, so the UI never shows a stale frame as if it were live.
+
+## 2026-11-04 Virtual environment lives in `.venv.nosync`
+
+The checkout sits in iCloud Drive (`~/src` is a symlink into it). iCloud
+sets the macOS `hidden` flag on files it manages, and Python 3.13+ skips
+hidden `.pth` files, so the editable install's `_editable_impl_lechuza.pth`
+was ignored and `uv run edge` failed with "No module named 'edge'" even
+though pytest, which runs from the project root, still worked. Directories
+named `*.nosync` are excluded from iCloud, so the project environment is
+`.venv.nosync` via `UV_PROJECT_ENVIRONMENT`. The Makefile exports it; a
+shell that calls `uv` directly needs `export UV_PROJECT_ENVIRONMENT=.venv.nosync`.
+
+## 2026-11-04 ALPR evaluation runs on the edge, before the cloud exists
+
+The design puts plate OCR in a cloud worker (phase 4). To evaluate the
+models on the real street now, the edge runs detection and OCR itself on
+the sampled frames and writes events to local disk only, under
+`<data_dir>/alpr/<camera>/`. This respects the hard constraints: nothing
+leaves the host, ALPR is off until `analytics.alpr: true` is set on the
+camera, and every event records model versions and thresholds. When the
+API exists the same `vision.alpr` code moves to the worker unchanged; the
+edge keeps detection and tracking.
+
+## 2026-11-04 Plates are detected on the main stream, not the sub stream
+
+The design detects on the 704x576 sub stream and crops from the main
+stream, via a vehicle detector that does not exist yet. A plate in the sub
+stream is 20 to 40 px wide, below what the OCR model can read, so for the
+evaluation the plate detector runs directly on 2560x1440 main-stream
+frames, one in five (5 fps). This needs `main_stream: always`, which the
+config validator enforces when `alpr.stream` is `main`. Cost on an Apple
+Silicon laptop is 21 ms per analysed frame.
+
+## 2026-11-04 ONNX Runtime is pinned to the CPU execution provider
+
+On macOS onnxruntime 1.31 picks CoreML by default. CoreML cannot run the
+detector's end-to-end NMS node when a frame contains zero plates (dynamic
+shape of size 0), and open-image-models swallows the error and returns no
+detections, so every frame silently came back empty. The backend passes
+`CPUExecutionProvider` explicitly for both detector and OCR. This matches
+the design's "CPU by default" rule and makes the edge and the future
+worker behave identically.
+
+## 2026-11-04 Tracking uses centroid distance, not box overlap
+
+Norfair's IoU distance with the default Kalman filter dropped a plate that
+moved 40 px between analysed frames (the estimate lagged and overlap fell
+below the threshold). At 5 fps a car can move its own length between
+frames, so the tracker uses centroid distance as a fraction of frame width
+(`max_jump_fraction`, default 0.25), a responsive filter (R=1, Q=10), and
+halves the distance when the OCR text of the two reads agrees. Norfair's
+initializing objects are walked too so the first read on a track is kept.
+
+## 2026-11-04 Event ids are UUIDv7 for now
+
+The design specifies ULIDs. Python 3.14's `uuid.uuid7()` is time-ordered,
+needs no new dependency, and sorts the same way. The API can keep UUIDv7
+or convert at ingest; either way ids stay sortable by time.
+
+## 2026-11-04 Plate review page is a local stdlib server with Jinja2
+
+`edge review` serves `var/edge/alpr` on 127.0.0.1:9101 with the standard
+library's HTTP server and the approved Jinja2, no JavaScript framework and
+no external assets. Verdicts append to `labels.jsonl` beside the events,
+the latest label per event wins, and accuracy is correct over correct plus
+wrong (events marked "not a plate" count as detector false positives, not
+OCR errors). This is an evaluation tool; the operator UI in phase 3 is
+HTMX served by the API as designed.
+
+## 2026-11-04 A general object detector is available inside an approved package
+
+open-image-models 0.6.0 ships RF-DETR COCO detectors
+(`rf-detr-nano-384-coco` and larger), Apache 2.0, through the same ONNX
+path as the plate detector. That is the candidate for the phase 2 vehicle
+and person detector, which avoids adding Ultralytics (AGPL) or a new
+dependency.
+
+## 2026-11-04 Plate text in edge logs, on by default (design changed)
+
+The design originally said logs never contain plate text. The owner wants
+to watch reads arrive in the terminal, so the design doc's logging section
+now allows plate text in edge logs, and `alpr.log_plate_text` defaults to
+true. With it off, the `plate detected`, `vehicle detected` and
+`plate event` lines carry only the character count. Cloud-side logging
+(phase 3 onward) keeps to ids as before.
+
+## 2026-11-04 Per-camera zones, and muting of stationary reads
+
+The plate detector boxes the two ONE WAY street signs at the front-gate
+camera and the OCR reads them as "ONEWAY", which produced a never-ending
+track and a log line five times a second. Two fixes: the design's
+per-camera zones (`alpr.exclude_zones`, `alpr.include_zone`, polygons in
+frame fractions so one config fits both streams; a plate counts only if
+its box centre passes them), and a log mute: a read with the same text in
+the same place for three consecutive analysed frames drops to DEBUG until
+it moves. The example config carries exclusion polygons for both signs.
+
+## 2026-11-04 Thumbnails only while a vehicle is in frame (design changed)
+
+The design wrote a thumbnail every 10 s as a live-ish view. The owner only
+wants thumbnails of vehicles, so `agent.thumbnails` now defaults to
+`on_vehicle`: a thumbnail is written, at most every `thumbnail_interval_s`,
+while plate recognition has a confirmed track in frame (within the last
+2 s). Until the phase 2 vehicle detector exists, "vehicle" means "plate
+track", so a car without a readable plate produces no thumbnail. `always`
+restores the design's behaviour and `off` disables thumbnails. The design
+doc's edge-agent section records the change.
+
+## 2026-11-04 Vehicle and person detection lands early, with RF-DETR nano
+
+Thumbnails should trigger on people as well as vehicles, which needs the
+phase 2 detector now. `rf-detr-nano-384-coco` from open-image-models
+(Apache 2.0, already a dependency) runs on the sub stream one frame in
+five at 33 ms per frame on CPU. Only the COCO labels car, truck, bus,
+motorcycle (category `vehicle`) and person (category `person`) are kept;
+bicycles and everything else are ignored. The worker keeps the last time
+each category was seen and logs one line on arrival and one on departure
+rather than one per frame. Zones moved to the camera level (`zones`) so
+the same polygons gate detection and plate reads; the ALPR-level zone
+fields still work and are merged. `thumbnails: on_detection` replaces
+`on_vehicle`, with `thumbnail_triggers` choosing the categories.
+
+Faces are deliberately not a trigger yet. The brief's hard constraint
+keeps face analytics off per camera until enabled, and face detection
+(InsightFace SCRFD) arrives with phase 4 behind `analytics.face`; a person
+in frame already triggers the thumbnail, face visible or not.
+
+## 2026-11-04 Local SQLite index, hot lists and alerts on the edge
+
+The owner wants camera name and location on every event, plate search,
+per-plate and per-camera history, hot lists and alerts now, before the
+cloud exists. The edge therefore keeps a SQLite file (stdlib, no new
+dependency) with the design's `camera`, `event` and `plate_read` tables
+plus `hotlist_hit`. The per-event files and `events.jsonl` remain the
+archive and `edge reindex` rebuilds the index from them, so the database
+can be thrown away. `edge purge` enforces `retention_days` per camera by
+deleting rows and files; there is no archive tier, as the design requires.
+
+Hot lists are a separate YAML file reloaded on change so plates can be
+added without a restart. Matching is on the normalized form with an
+optional one-character tolerance. Alerts go out from a background queue
+with three attempts each so the recognition thread never waits on the
+network. Slack and generic webhooks POST JSON; email uses the standard
+library's SMTP client with STARTTLS. URLs and SMTP passwords are named by
+environment variable; the config loader rejects a literal `url` or
+`webhook_url` key. These outbound calls are user-configured
+notifications, not telemetry.
+
+## 2026-11-05 Ignore list beside the hot lists
+
+Some reads should never become events: a street sign the OCR reads as a
+plate, or the household's own cars, which the design's data-minimization
+rules say the pipeline should not record. `hotlist.yaml` therefore has an
+`ignore:` list next to `lists:`, matched on the normalized form with the
+same `max_distance`, reloaded on change. An ignored read is dropped
+before tracking, so it produces no event, no thumbnail trigger, no
+database row and no alert; it is counted in
+`lechuza_alpr_ignored_reads_total` and logged at DEBUG.
+
+## 2026-11-05 Plate format rules
+
+Researched 2026-11-05: Louisiana's current standard series is ``123 ABC``
+(six characters, January 2025); personalized Louisiana plates run to seven.
+Across the US, 23 states issue six-character and 15 seven-character
+standard plates, AAMVA recommends a seven-character maximum, and a few
+states allow eight on personalized plates. Every standard plate mixes
+letters and digits; only vanity plates can be all letters. Sources:
+Wikipedia "Vehicle registration plates of Louisiana", Louisiana DPS
+personalized plate rules, privateauto.com character-count survey.
+
+The default rules in `vision/plates.py` are therefore 4 to 8 characters,
+at least one digit, and not a single repeated character; all four are
+configurable under `alpr.plate_rules`. A non-conforming read is dropped
+before tracking, counted in `lechuza_alpr_rejected_reads_total`, and
+logged at WARNING once per distinct text per minute (DEBUG in between)
+so a sign in frame does not flood the log. `require_digit` rejects
+all-letter vanity plates; the owner can turn it off per camera.
+
+## 2026-11-05 Parked cars are reported once on arrival and once on departure
+
+A parked car produced an event every time detection flickered and a new
+track formed (34 events of one plate in an evening), and kept the vehicle
+detector saying "present", so thumbnails never stopped. Two mechanisms
+now apply. For plates, each finished track is classified by displacement
+(`alpr.parking.min_move`, a fraction of frame width): a moving track is
+``passing``, or ``departing`` if it starts where a known parked car sits;
+a stationary track is ``parked`` the first time and suppressed while the
+same plate (allowing OCR wobble) stays within `radius` of the spot. The
+motion is recorded on the event. For detections, a box that has stayed in
+place for `detection.parked_after_s` no longer counts as present, so a
+parked car does not drive thumbnails or "vehicle detected" lines. Both
+registries live in memory on the edge and reset on restart.
+
+## 2026-11-12 A still plate where a parked car sits is that car, whatever it reads
+
+The parked car at the front gate was still reported again and again: 34
+``parked`` events in a day, nearly all one car. Its plate reads
+differently from track to track (300KKR came back as C0DK11, 669KKK,
+G60KK, 400KKK; the characters are changed here), by more than the OCR-wobble allowance, and a different
+plate in the same spot was taken for a new car that replaced the old
+entry. Each misread was therefore reported and set up the next one. Now a
+stationary track whose plate centre is within `alpr.parking.min_move` of
+a parked car's is that car regardless of the text, and is suppressed. A
+dissimilar plate further away than that is a second parked car and no
+longer removes the first, so two cars parked side by side cannot evict
+each other in turn. The cost: a car that takes a vacated spot is not
+reported as ``parked`` until the old entry expires (`memory_s`). It is
+still reported as ``passing`` when it drives in.
+
+## 2026-11-12 Parked cars are kept in SQLite on the edge and forgotten after 8 hours
+
+The parked-car registry lived in memory, so every edge restart reported
+each parked car once more. Each camera's parked cars are now saved to
+`<data_dir>/alpr/<camera_id>/parked.db` (SQLite, standard library)
+whenever a track ends, and read back at start. It sits on the edge rather
+than in Postgres because the edge must suppress a parked car while the
+API is unreachable, and the decision is made on the edge before an event
+exists. It is under `alpr/` so `purge-lechuza.sh` clears it with the
+events. A failed read or write is logged and the registry carries on in
+memory. `alpr.parking.memory_s` now defaults to 8 hours, down from a day
+(the owner's direction): a car not seen for that long is forgotten, and
+is reported again if it is still there.
+
+## 2026-11-12 Pages show local time; stats count local days and leave out parked cars
+
+A review of the public pages as a visitor sees them found numbers and
+labels that did not hold up.
+
+- **One clock.** The camera stamps each frame with its own wall clock and
+  the cards printed UTC beside it, so one sighting showed two times hours
+  apart. Every time a page shows now goes through `api/localtime.py`
+  (the `local` template filter) and carries the zone's short name. The zone
+  is `LECHUZA_TIMEZONE`, default `America/Chicago`, the same single-site
+  assumption `HIDDEN_LOCATION` makes. It is `Settings.timezone`, and the
+  default is written once, in `api/localtime.py`. The stats queries and
+  the template filter both need the zone and neither is handed the
+  settings, so `create_app` passes it to `localtime.configure` at startup
+  and they read it from that module. An unknown zone, or an image with no
+  timezone database, falls back to UTC with one warning at startup
+  (importing the module loads no zone, so it does not warn a first time); a
+  wrong clock that says so is better than an API that does not start.
+  Storage stays UTC.
+- **Local days.** The stats counted UTC days, which turn over at 18:00 or
+  19:00 in New Orleans. A car that left at 17:40 and came back at 18:20
+  counted as "seen on 2 days", which is the number the page uses to argue
+  that repeat sightings reveal a routine. Days, the hour-of-day chart and
+  the range itself are now in the display zone.
+- **Sightings per day.** The tile divided by the length of the range, so
+  on 2026-11-12 the 30-day page showed 41.0 a day (1230 sightings over 30)
+  while its charts had data for about a week. It now divides by the days
+  of the range from the oldest sighting on file to its end, and the lead
+  sentence says how many days that is when the range is not full. A
+  range with any sighting on file from before it is a full one, so a
+  range that opens on a quiet day still is. That is asked as "is there
+  one", which stops at the first, and the oldest is then looked for only
+  inside the range; the oldest of everything on file was a scan of every
+  sighting kept, on each load of the stats and about pages. Reads of parked
+  cars count toward it, since the camera was recording that day; hidden
+  plates and faces do not, so the page does not give away their dates.
+- **Parked cars.** Before the edge fix above, one parked car produced a new
+  event for each way its plate was misread, each a "different license
+  plate" in the stats. The stats now leave out every read the edge marked
+  `parked` and say how many that was. This also drops parked cars that
+  were read correctly, so the plate counts are a floor, as the face counts
+  already were. Counting parked reads above an OCR confidence was the
+  alternative; there was no labeled data to pick the cut-off from. The
+  timelines, search and plate pages still show parked reads.
+- **Card text.** Face cards printed the plate models' line as
+  `None + None · det ≥ None, ocr ≥ None`; they now name the face detector,
+  the recognizer once the worker has run, and the face limits, and nothing
+  unrecorded is printed. A plate page's tab title used the folded form
+  (`8738AC`) while its heading used the read (`873BAC`); both use the read,
+  and "normalized" became "filed as", shown only when a character was
+  folded, with a line on why O/0, I/1 and B/8 are. A read that only lost
+  a dash or a space does not get it.
+- **Previews.** Pages had no description, so a shared link previewed blank.
+  `base.html` now carries a description and Open Graph tags. No image is
+  set: a preview picture would be a stranger's face or plate.
+
+## 2026-11-05 Postgres behind the API replaces the edge SQLite index
+
+The owner wants the backend datastore to be Postgres and to work on AWS.
+The design never lets the edge reach the database (RDS is private, the
+edge posts to the API), so this brought phase 3 forward: FastAPI with
+SQLAlchemy 2 and Alembic on pgvector/pg16, S3 via presigned URLs
+(LocalStack locally, the same code on AWS with `AWS_ENDPOINT_URL` unset),
+per-agent API keys stored as SHA-256 and sent as `X-Agent-Key`, and the
+pages moved from the edge into the API. The edge keeps its per-event
+files, spools unsent events on disk and retries with backoff, and
+`edge backfill` sends older events. The SQLite index, `edge review` and
+`edge reindex` are gone.
+
+Choices along the way: three S3 objects per event under
+`crops/{camera}/{yyyy}/{mm}/{dd}/{event}/` rather than one; `event` is a
+plain table with the design's indexes, monthly partitioning deferred
+until volume warrants it; the motion class rides in `model_versions`
+until a column is added; local pages have no login (the ALB's Cognito
+action covers AWS, the design's local admin account is still to do); the
+landing page is a navigation page and the per-frame reads sit in a
+collapsible element with a hover summary, both at the owner's direction.
+
+## 2026-11-05 Camera registry in the API, with enable and disable
+
+The design's F1 has cameras registered in the UI and the agent pulling
+its camera list from the API. `/cameras/new` onboards a camera (id,
+name, location, adapter, host and ports, the credential variable prefix
+or URL variable names, agent, analytics flags, retention) and `/cameras`
+lists them with Enable and Disable. The edge polls
+`GET /v1/agent/cameras` after each heartbeat: a camera onboarded in the
+UI starts on its agent, a disabled camera's streams stop, a re-enabled
+one starts again. Cameras from an edge config file are registered by
+the heartbeat as `source=edge` and keep their local settings but obey
+the registry's enabled flag; cameras onboarded in the UI are
+`source=ui` and the heartbeat never overwrites them. Zones and
+per-camera thresholds for UI cameras come from the edge defaults until
+an edit page exists. The form rejects anything that looks like a URL or
+password, keeping to the rule that the camera row stores references.
+
+## 2026-11-05 Plate rules from the plate page: hide, hot-list, mark as error
+
+Each plate page offers three decisions, stored in `plate_rule` and
+exported to the edge through `GET /v1/agent/plates`, which the agent
+polls after every heartbeat and merges with its local hotlist.yaml.
+Hide (`ignore`) removes the plate from the timeline, search, camera and
+landing pages and makes the edge drop future reads, which is how the
+owner keeps their own cars out of the record. Add to a hot list
+(`hotlist`, named) makes the edge alert on future sightings. Mark as an
+error (`error`) labels every current sighting ``wrong`` with the true
+plate if given, hides the bad read from listings, and has the edge drop
+it as well. Every rule has an undo on the plate page and on `/plates`.
+Hidden plates remain reachable by URL so a decision can be reviewed.
+
+## 2026-11-05 Camera pages and navigation
+
+A camera's page is its timeline by default, with a sub-navigation to the
+plates it has seen and to its configuration. The configuration page
+carries enable/disable for every camera and an edit form for cameras
+onboarded in the UI; cameras from an edge config file show their
+settings read-only with a pointer to the file. The navbar's "cameras"
+entry is a link to the list and a hover dropdown of every camera; the
+per-camera navbar links are gone because they do not scale.
+
+## 2026-11-05 Faces: detection on the edge, recognition in a worker, grouping behind a switch
+
+The owner asked for face detection, identification, grouping of repeat
+faces under an identity, a timeline per identity, and editable profiles.
+Detection runs on the edge inside the person boxes the RF-DETR detector
+already finds, cut from the main stream for resolution, with InsightFace's
+SCRFD; one event per face track with the best crop (largest and sharpest),
+no embedding computed on the edge. The API stores a pending `face_match`
+and dispatches a `face.match` job over SQS; the face worker embeds the crop
+with ArcFace (buffalo_l), finds the nearest identity by cosine distance in
+pgvector (HNSW index), and records a match at or above `FACE_THRESHOLD`
+(0.45 to start, per the design). Gender, age and landmark models in the
+pack are never loaded.
+
+Grouping unknown faces means persisting embeddings of unenrolled people,
+which the brief lists as a constraint not to relax and the design's
+non-goals exclude. It is therefore a per-camera switch,
+`face_cluster_unknowns`, off by default and set only in the UI. When on,
+an unmatched face becomes an "auto" identity with a retention
+(`UNKNOWN_RETENTION_DAYS`, 7); every sighting extends it, and the worker
+drops expired auto identities, unlinking their matches. Naming an auto
+identity removes its expiry. When off, unknown faces produce an event
+with a crop and the embedding is discarded, as before. Enrolled
+identities come from uploaded photos (stored under `enroll/` in S3 and
+embedded by the worker) and never expire. Identities can be renamed,
+annotated, merged, deleted (embeddings go, past matches become unlinked,
+per F7), and a sighting can be reassigned by hand.
+
+## 2026-11-05 Face recognition on by default (design changed)
+
+The brief and the design had face analytics off per camera until
+enabled. The owner directed that face recognition default to on, so
+`analytics.face` now defaults to true in the edge config, the onboarding
+form and the heartbeat. ALPR stays opt-in, and grouping of unknown faces
+(`face_cluster_unknowns`) stays off by default with its own retention.
+The design doc's data-minimization section records the change and date.
+
+## 2026-11-05 Face jobs tolerate arriving before the event commits
+
+The API dispatches the SQS job after flushing the event but the request's
+transaction commits after the response is built, so the worker could read
+the job before the row existed and the sighting stayed pending. Jobs are
+now sent with a short delivery delay and the worker treats a missing row
+as "retry later" (the message stays on the queue) instead of a failure.
+
+## 2026-11-05 Secrets through Secrets Manager, delivered as environment variables
+
+Every component already named its secrets by environment variable, so the
+AWS path is a loader (`common/secrets.py`) that reads one JSON secret per
+component (`LECHUZA_SECRETS_ID`) and exports its keys before anything
+else runs. The API and worker call it from `Settings.from_env()`, the
+edge from `edge run` and `edge backfill`. A named secret that cannot be
+read stops the component rather than letting it start half-configured.
+Compose creates the same secrets in LocalStack from `.env`, so the
+production path is exercised locally. docs/DEPLOY.md records the
+topology: the edge posts outbound over HTTPS and never reaches the
+database, which stays private in AWS.
+
+## 2026-11-06 S3 served by versitygw locally, not LocalStack
+
+Crop images broke in the UI after a restart: LocalStack's free edition
+keeps S3 objects in memory (persistence is a paid feature), so recreating
+its container emptied the bucket while Postgres, on a volume, still
+pointed at the old keys. Compose now runs versitygw, which stores each
+bucket as a directory on the `s3data` volume, and the API and worker take
+`S3_ENDPOINT_URL` for S3 separately from `AWS_ENDPOINT_URL`, which still
+points SQS and Secrets Manager at LocalStack. MinIO was the first choice
+but its images are no longer published. AWS is unchanged: both endpoints
+are unset there.
+
+## 2026-11-10 Content-Security-Policy, event keys, redirects
+
+The API now sends `Content-Security-Policy` on every response: scripts
+from the site only, images from the site and the bucket's presigned-URL
+origin (worked out at startup by presigning a probe key), no framing, and
+forms posting only back to the site; plus `X-Frame-Options: DENY` for old
+browsers. Setting it in the API rather than Caddy lets the image origin
+follow the S3 endpoint and lets tests check it. To allow scripts from the
+site only, the inline handlers became `data-confirm`, `data-min-picks` and
+`data-enter-clicks` attributes wired up by `api/static/lechuza.js`, and the
+live timeline moved to `api/static/timeline.js`; `/static` needs no
+sign-in. Inline styles stay allowed, since the templates use them
+throughout. An event's S3 keys must now be exactly the ones `/uploads`
+issued for its camera, start time and id (422 otherwise), so an agent
+cannot point an event at another object that deleting the event would
+remove. Every `back` redirect goes through `users.safe_next`, which also
+refuses `/\host`.
+
+## 2026-11-10 Pages stay public; hidden things are closed to visitors
+
+Before opening the site to the internet, a review found that visitors who
+were not signed in could read every face, name, phone number, email,
+note, plate history and frame, and could search them by name or plate;
+hidden people and pictures still opened by direct link and on tag pages.
+A first version required a sign-in for every page. The owner refused
+that: the public views stay visible without signing in, as decided on
+2026-11-06. What changed instead is that hiding now holds everywhere for
+visitors: `/event/{id}`, `/img/...` and `/identity/{id}` return 404 for a
+hidden sighting or person, `/tag/{name}` leaves hidden people, plates and
+pictures out, and a hidden plate's page shows no sightings or tags.
+Signed-in accounts see hidden things as before. Whether contact details
+on an identity should need a sign-in is still the owner's call. Failed
+sign-ins are counted in memory (`api/throttle.py`), 10 per username and
+30 per address in a sliding 15 minutes, and refused before the password is
+checked; the API runs as one process, and a restart forgetting the counts
+is acceptable. The username limit lets anyone lock an account for 15
+minutes, the price of stopping a guesser spread over many addresses. The
+confirm prompts that embedded names or plate text in inline JavaScript now
+use `tojson`, and the agent API drops characters from a plate read that
+a plate cannot carry.
+
+## 2026-11-06 Accounts: anyone views, admins change
+
+The owner asked for three roles: admin, signed-in user, and visitors who
+are not signed in, with only admins allowed to write and anyone allowed to
+view. The UI router carries one dependency that lets GET through and
+requires an admin for every other method, so a new form cannot ship
+without the check; a test walks every non-GET route in the OpenAPI schema
+and posts to it anonymously and as a `user`. Account management sits on
+its own admin-only router. Passwords are Argon2id (argon2-cffi was already
+a dependency); sessions are random tokens in an HttpOnly, SameSite=Lax
+cookie with only their SHA-256 stored, so a database copy cannot be
+replayed. Writes whose Origin header names another site are refused. The
+first admin is created from `LECHUZA_ADMIN_PASSWORD` when missing and never
+overwritten, so a password changed in the UI survives restarts. The
+`user` role is view-only until the owner decides what it may do. Viewing
+without an account includes faces and identity contact details; in AWS
+the ALB's Cognito login still sits in front of the whole UI.
+
+## 2026-11-06 Google Nest cameras through the SDM API, onboarded in the UI
+
+The owner asked for Nest cameras to be onboardable in the UI, with the
+Google credentials saved to Secrets Manager rather than added to any
+`.env`. Cameras managed in the Google Home app expose no RTSP and nothing
+on the LAN; the only supported path is WebRTC negotiated through Google's
+Smart Device Management API.
+
+Code: the working parts of https://github.com/mwollenweber/nest-rtc are
+ported rather than added as a git dependency, so lint, typing and tests
+cover them. The standard-library pieces (OAuth through Partner
+Connections, the quota-aware SDM client, the SDP repairs Nest answers
+need) are in `common/nest/`, because both the API image and the edge use
+them. The WebRTC session and keepalive are in `edge/nest/`. A
+`NestCapture` runs the session on a private event loop and offers the
+same `isOpened/read/release` interface as an OpenCV capture, so the
+existing `StreamReader` reconnect loop, stall detection and metrics apply
+unchanged. Adapters that open their own sessions implement
+`CaptureSource.open_capture`. Nest has one stream, so the runner opens one
+reader and serves both profiles from it, which also saves a second
+session against Google's per-device command quota.
+
+Credentials: an admin enters the Device Access project ID, OAuth client
+ID and client secret at `/cameras/nest`. The API writes them to the
+`lechuza/nest` secret, then exchanges the code from Google's consent
+redirect (pasted back on the same page) for a refresh token stored in that
+secret. Nothing Nest-related is in the database except each camera's
+device ID, which is not a secret. Only the API reads the secret. An edge
+asked `POST /v1/agent/nest/token` for an access token that expired within
+the hour; since 2026-11-10 it gets no token at all (see that entry). The consent step
+uses a pasted redirect rather than a callback route so it works behind
+any hostname, including `https://www.google.com` as the registered
+redirect.
+
+Video for Nest cameras comes from Google rather than the LAN, a departure
+from "raw video never leaves the LAN". Only events leave the edge, as
+before.
+
+Verified 2026-11-06 against the owner's Backyard camera (1920x1080): the
+account was saved through the UI, and the API listed three shared cameras
+from Google. Backyard was onboarded through the form, and an edge holding
+no Nest variables streamed it for 90 s on one session. It decoded 352
+frames, with car and person detections. Google's consent step was not
+repeated in that test; the refresh token came from the existing nest-rtc
+authorization. The first session in an earlier run timed out before ICE
+finished, so a session's first frame now gets 45 s. The frame rate
+averaged about 4 fps against about 10 fps in nest-rtc's recording. The
+log shows retransmissions (RTX payload type 102) dropped by aiortc, the
+likely cause; see docs/STATUS.md.
+
+## 2026-11-06 Cheap AWS shape: one host and RDS, no ALB or Fargate
+
+The owner asked to move the database and the web front end to AWS and keep
+it cheap. The design's Fargate, ALB and Cognito plan came to about $100 a
+month; the ALB and two always-on Fargate tasks were most of it, and
+Cognito is no longer needed for logins now that the app has its own
+accounts. The owner chose one t4g.small host running Caddy, the API and
+the face worker under Docker Compose, with RDS db.t4g.micro (pgvector,
+private, 7-day backups) kept for the database: about $33 a month. Real
+S3, SQS and Secrets Manager replace versitygw and LocalStack through the
+same code paths. The host has its own public IP, so there is no NAT
+gateway; deploys and shell access go through Session Manager, so there is
+no SSH. Images are built for arm64 on the Mac and pulled from ECR.
+
+Because visitors who are not signed in can see faces and contact details,
+443 is open only to the home IP for now, and the crops bucket refuses
+object access from anywhere but the home IP and the VPC. The owner
+intends to open the UI publicly later; that waits on the accounts
+questions in `docs/STATUS.md`. DNS (`lechuza.perdidoinstitute.com`, in
+Cloudflare) comes later; until then Caddy serves the Elastic IP with its
+own CA and the edge trusts that root through `SSL_CERT_FILE`. Crops use
+SSE-S3 instead of SSE-KMS to avoid KMS charges, and there is no S3 expiry
+on crops because retention is per camera and done by the nightly job (a
+systemd timer on the host). `docs/DEPLOY.md` has the runbook.
+
+## 2026-11-07 ONNX Runtime threads capped per model
+
+Moving the edge into a container on the Mac (Colima VM) and analysing
+every second frame instead of every fifth exposed CPU oversubscription:
+each camera runs three ONNX Runtime sessions (objects, plates, faces) and
+each started one spinning thread per core. On 12 cores the edge used 1195%
+CPU and object detection took 254 ms, against 72 ms on 2 cores. Each
+session now gets `onnx_threads` intra-op threads (default 2, per model in
+the edge config) with spinning off (`vision/onnx.py`). Measured on the
+front gate with every second frame: about 270% CPU, 5.9 frames a second of
+object detection and 6.3 of plates and faces. The front gate's stream is
+12.5 fps, not the 25 the example config assumed, so `every_nth_frame: 5`
+had meant 2.5 frames a second of analysis all along.
+
+## 2026-11-09 Hot lists and hidden lists need a sign-in
+
+The owner asked that visitors who are not signed in no longer see hot lists
+or the lists of hidden things. Any signed-in account (`admin` or `user`)
+still sees them. `users.require_user` sends a visitor to the login page and
+back: `/hits`, `/plates`, and `show=hidden` on the timeline and camera
+pages. Pages that stay public drop the same information for visitors: the
+nav links and landing tiles, the landing page's latest hits, the hidden
+tab, the hidden / error / hot list badges on plate and sighting pages, the
+hidden badge on identity pages, and hidden people on `/identities`. The
+direct page of a hidden plate, person or sighting, and tag pages, still
+open for anyone with the link; whether those should also need a sign-in
+is left to the owner.
+
+## 2026-11-09 Faces: padded crops, a quality floor, and a periodic merge
+
+The owner saw the same people listed as several unknown faces and asked
+for a periodic job that merges unknown and unmatched faces that are highly
+similar. The production list on that day had 101 auto identities (77 with
+one sighting) and 60 unclaimed faces, every one of them `no_face`. The
+crops were replayed through the worker's models on the Mac:
+
+- The edge uploads the face cut tight to its box, and InsightFace runs
+  its detector before embedding. The detector misses a face that fills the
+  picture, so the worker recorded `no_face` and the sighting could only be
+  grouped by hand. With a black border of the crop's longer side (then
+  half of it), 44 of 59 such crops embed. `FaceEmbedder` now retries with
+  those borders when the crop as given yields nothing. A crop that already
+  works is embedded as before, so stored exemplars stay comparable.
+- ArcFace gives short vectors (before normalising) to faces it can make
+  little of. The two shortest in the sample (12.4 and 14.9; the median is
+  21) scored 0.63 against each other and 0.4 to 0.54 against several
+  different people. Faces below `FACE_MIN_QUALITY` (16) are recorded as
+  `low_quality` and neither matched nor kept, like `no_face`. That cut-off
+  rests on about 140 crops from one camera; it is a setting for that
+  reason, and 0 turns it off.
+- Every `FACE_MERGE_INTERVAL_S` (600) the worker runs
+  `FaceJobs.consolidate`. It matches again the recent `no_face` sightings
+  (once per worker process, within `UNKNOWN_RETENTION_DAYS`), which is
+  what brings the backlog through the padded embedder, and then merges
+  identities whose mean embeddings reach `FACE_MERGE_THRESHOLD` (0.5),
+  closest pair first. At least one of a pair must be an unnamed auto
+  identity, and the named or enrolled one survives; two people an
+  operator named are never merged automatically.
+
+What this does not do. Sightings marked `unknown` (grouping off for the
+camera), `unlinked` (identity deleted) or `expired` are not revisited:
+their embeddings were discarded on purpose and an operator's delete or
+detach would be undone. In the sample, pairs of the same person seen in
+profile score 0.35 to 0.45, and so do pairs of different people, so no
+threshold separates them; the merge is set above that band and leaves
+those to the operator. Replaying the sample: of the 59 `no_face`
+sightings, 10 join an existing or recovered identity, 32 become unknown
+identities of their own, 2 are `low_quality` and 15 still show no face.
+
+`merge_identities` deleted the folded identity's exemplars (the delete
+cascaded to the loaded collection after a bulk update), so merging by
+hand on the identities page lost them too. They now move with the
+sightings.
+
+## 2026-11-10 Faces: a quality filter ahead of matching, set by an admin
+
+The owner found the timeline full of faces that could never be identified:
+blurred, too small to make out, or obstructed. They asked for a filter
+that is not overly ambitious, that an admin can configure, and whose
+exclusions can be reviewed. The 73 face crops the front gate's edge has on
+disk were measured and looked at before choosing anything.
+
+- The worker now measures each crop before embedding it
+  (`vision/facequality.py`): the shorter side of the picture, and the
+  variance of the Laplacian over the middle 60% of it (the face; the rest
+  is the padding the edge adds) scaled to 64 pixels. Measured over the
+  whole crop the score did not separate: foliage and paving behind a
+  smeared face count as detail. Over the middle, the seven smeared or
+  turned-away faces in the sample score 45 to 123 and every other face 206
+  or more. The limit is 140.
+- Obstruction is not measured from the pixels. The two signals the
+  embedder already gives are used: it finds no face (hands, hair, the back
+  of a head), or the embedding is short (the 2026-11-09 floor of 16). Edge
+  detector confidence was looked at and dropped: clear faces behind
+  sunglasses score as low as 0.53.
+- The limits are one row (`face_filter`), edited at `/faces/excluded` by
+  an admin and read by the worker for every job: smallest picture (64 px,
+  below anything the edge sends at its default `min_size` of 40, so it only
+  bites on other cameras), least sharpness (140), least embedding length
+  (16), whether to exclude pictures with no face (yes), and a switch for
+  the whole filter. 0 turns a limit off. `FACE_MIN_QUALITY` is gone; its
+  value lives in the row.
+- A face that fails carries a `quality_reason` on its `face_match`
+  (`small`, `blurry`, `unclear`, `no_face`) with what was measured. Such a
+  face is not on the timelines, the landing page, the identities page or
+  the stats, is never compared with the gallery, and makes no identity.
+  `/faces/excluded` lists them with the measurement that failed beside the
+  limit, so a limit can be judged against what it catches. "Show on
+  timeline" puts one back as an unknown face for good; it is not matched,
+  since a match from such a picture is what the filter exists to prevent.
+  Attaching an excluded face to a person by hand also brings it back.
+- Saving the limits applies them at once to faces attached to nobody, from
+  the stored measurements: those that now fail leave the timeline, those
+  that now pass return, and those the worker had refused before matching
+  go back to it. Faces attached to an identity are never revisited.
+- Faces seen before the filter have no measurements. The migration marks
+  the existing `low_quality` and `no_face` ones excluded. The rest of the
+  unattached ones (`unknown`, `unlinked`, `expired`) are measured by the
+  worker's periodic pass, 200 crops at a time, size and sharpness only
+  since their embeddings were discarded.
+
+Replaying the 73 crops through the worker with the default limits: 56 stay
+on the timeline and 17 are excluded (7 blurred, 5 unclear, 5 with no
+face). The limits rest on one camera in daylight and a few infrared
+pictures; that is why they are settings and why the exclusions can be
+reviewed.
+
+## 2026-11-10 No Google token leaves the API; agent API by address; same-origin writes
+
+Ahead of opening the UI to the public, a review flagged three things.
+
+- **Nest token.** `POST /v1/agent/nest/token` gave any holder of an agent
+  key an hour-long SDM access token, and the agent API was open to every
+  address. That token is not limited to cameras: the SDM scope commands
+  every device the account shares. The endpoint is gone. The API now makes
+  the SDM calls itself (`GET /v1/agent/nest/{camera_id}/device`, `POST
+  .../webrtc/generate|extend|stop`) and returns only the SDP answer, the
+  media session ID and expiry. It serves a camera only if an admin
+  onboarded it in the UI (`source = 'ui'` with a `device_id`), and only to
+  the agent it is assigned to, or any agent while it is unassigned. The
+  device ID comes from the registry, so an agent key cannot name another
+  device on the account; a Nest camera listed only in an edge config file
+  is refused. Video still flows from Google to the edge directly. The API's
+  SDM client does not retry throttled commands (the edge's request would
+  time out first); it answers 429 and the edge retries on its own schedule.
+  Each call is logged with the agent, camera and client address.
+- **Agent API by address.** Caddy answers `/v1/agent/*` only for
+  `agent_cidrs` (Terraform; defaults to `allowed_cidrs`), so a leaked key
+  is useless from elsewhere. Every edge site's public IP must be listed.
+  mTLS would survive an IP change better but needs a client certificate on
+  every edge; it can come later.
+- **Origin checks.** Only admin routes checked the `Origin` header, and a
+  request without one passed. Every non-GET request outside the agent API
+  now needs `Origin` (or, without it, `Referer`) naming this host, sign-in,
+  sign-out and the password change included (`api/csrf.py`). SameSite=Lax
+  does not cover a form on a sibling subdomain such as the WordPress site.
+- **Cost of public images.** Each image request signed a new URL, so
+  browsers could never cache an image. `Storage.image_url` reuses a URL for
+  half its life, asks S3 to return `Cache-Control: private`, and the
+  redirect itself is cacheable. `/search` and full-size frames now have
+  tighter per-address buckets than pages, and full frames one bucket shared
+  by every address, which bounds S3 egress. Smaller public frames were
+  considered and left for later; they need an image library in the API
+  image or a new event file from the edge.
+
+Rolling out needs the API first, then the edges: an edge from before this
+change asks for a token the API no longer gives, so its Nest cameras stop
+until it is updated. Dahua cameras are unaffected.
+
+## 2026-11-12 Opening to the public: visitors only read, and never touch the bucket
+
+A second review, of the site as a visitor would reach it, found three
+things to settle before `allowed_cidrs` is widened.
+
+- **Visitors only read.** Opening the UI used to mean widening
+  `allowed_cidrs`, which would have put sign-in and all 32 write routes on
+  the internet. The checks on those routes held, but ten wrong passwords
+  lock an account for fifteen minutes, so anyone could keep the admin out
+  for as long as they liked, and FastAPI reads a form body before the
+  admin check runs (24 MB went to `/label` unauthenticated before the
+  redirect). `allowed_cidrs` now means full use and stays the home IP. A
+  new `public_cidrs` (empty by default) may view: Caddy answers those
+  addresses GET and HEAD only and never `/login`, `/account` or `/users`.
+  The rule is in the Caddyfile and not in the API because the API cannot
+  refuse a body it has not been asked to read yet, and a refusal there
+  still costs a lane slot. A session counts only at home: Caddy drops the
+  cookies of every request from outside `allowed_cidrs` and marks it
+  `X-Lechuza-View-Only`, whatever the client sent, and the API treats a
+  marked request as a visitor's. An account that opened the site elsewhere
+  was otherwise shown sign-out and every admin form, all of which Caddy
+  refused, so it could not even end its session there. Marked requests are
+  offered no sign-in link and are not redirected to `/login`, which Caddy
+  would answer with a bare 403; a page that needs an account answers 403
+  itself.
+  `infra/aws/host/test-caddy.sh` runs the real Caddyfile and checks each
+  case, in CI.
+- **Visitors' images come from the API.** The per-address and shared
+  limits on full frames counted redirects to presigned URLs. S3 serves a
+  presigned URL as often as it is asked until it expires, to anyone it is
+  passed to, so those limits did not bound transfer, and transfer out of
+  S3 is billed. A shorter expiry narrows that and does not close it.
+  Visitors are now sent the bytes by the API (`api/images.py`), which
+  reads the bucket through the VPC endpoint and stops for the rest of the
+  UTC day after `PUBLIC_IMAGE_GB_PER_DAY` (20, about $1.80 a day at list
+  price; the Terraform variable `public_image_gb_per_day`, which
+  `deploy.sh` writes to the host). One address is sent at most a twentieth
+  of that, so a single reader cannot spend everyone's day; many addresses
+  together still can. Images carry S3's ETag: after the 15 minutes a
+  browser may keep one, it asks again, the API asks S3 the same, and an
+  unchanged image costs a 304 and none of the allowance, and is answered
+  even after the allowance is spent, so pictures a browser already holds
+  do not break. An image is counted by the size S3 reports, in one step
+  with the check and before its bytes are read, so reads in flight
+  together cannot all pass on the same last bytes; at most the one image
+  that crosses a limit runs over it. Away from home, or without a session
+  cookie, a request for an image is refused as soon as the allowance is
+  spent, before it takes a lane slot or a database connection, unless it
+  asks about a copy it holds. `restrict_bucket_to_allowed_cidrs` stays on,
+  so the bucket answers only home and the VPC, and no visitor's page
+  carries the bucket's name, a key or a signature. Accounts at home keep
+  the presigned redirect. The cost is that visitors' images use the host's
+  CPU and connection. The S3 read happens after the request has given back
+  its page-lane slot and database connection, in a lane of its own (8 at
+  once, 100 waiting), so a slow bucket delays images and not pages. One
+  address may have 60 reads in that lane, a wait for a slot ends after
+  15 s, and `fetch` tries once and gives up after 2 s to connect and 8 s
+  to read. CloudFront with a WAF rule
+  would take that load off the host and is still the better answer to a
+  flood from many addresses (docs/DEPLOY.md); it needs Terraform changes
+  and a monthly cost, so it was not done here. Smaller frames for visitors
+  would stretch the allowance; that still needs an image library in the
+  API image or a new file from the edge.
+- **Camera pages.** A visitor could read a UI-onboarded camera's LAN
+  address, ports, credentials variable prefix and Nest device ID from its
+  configuration form, shown disabled, and the agents' names. A visitor now
+  gets the same summary for every camera (adapter, hidden location,
+  analytics, retention), `/cameras` drops the address and the agent
+  column, and the routes hand a visitor's page no form values or agents.
+
+## 2026-11-14 The edge exits when it stops working, and Docker restarts it
+
+On 2026-11-14 the site's edge ran for seven hours without decoding a frame.
+A burst of wedged readers ended with a reader stuck inside the open call
+(a camera that accepted the connection and never answered); the
+supervisor only treated a *connected* reader as wedged, so it never
+replaced it, and the once-a-minute `camera health` probe, which asks the
+camera's management channel and not the video, kept logging `"ok": true`.
+`docker compose restart edge` fixed it at once.
+
+- **A reader stuck opening counts as wedged** after `stale_after_s`
+  (30 s), like one stuck reading; a Nest reader gets `nest_connect_after_s`
+  (180 s) to open and to deliver a session's first frame. *Amended
+  2026-11-16:* before, Nest readers had the 30 s limit too, and a
+  reconnecting reader's silence was measured from the previous session's
+  last frame. Both replaced healthy Nest readers mid-reconnect (backyard2,
+  12:50 UTC): a Nest open may take 150 s and its first frame 45 s. The
+  Nest capture gives up by itself at those limits and the reader
+  reconnects, so the 180 s check only catches a capture that hangs past
+  them; the config refuses a value of 150 s or less. Gaps between frames
+  keep `stale_after_s` on every camera, and so do opening and the first
+  frame on cameras other than Nest, whose opens take seconds.
+- **A watchdog thread decides when to give up** (`edge/watchdog.py`). Every
+  10 s it checks: each kept-open stream's time since its last frame,
+  counted across reader replacements (5 min, after a 3 min start-up
+  grace; 7.5 min for a Nest stream, the extra being its longer connect
+  allowance); readers replaced per camera in 10 min (6); ERROR log records in
+  10 min (30), which covers Nest session and WebRTC failures; a camera's
+  supervision loop not ticking (2 min); and any of the agent's threads
+  (camera runners, detection/ALPR/face workers, uplink, alerts) having
+  exited. A worker exits when its model fails to load, so that restarts too.
+- **The remedy is to exit, not to repair.** In-process recovery (replacing
+  readers) was already there and was what failed. The agent stops, and
+  if the stop has not finished in 30 s (a wedged thread can block it) the
+  process exits outright; either way the code is 3. `restart: unless-stopped`
+  starts it fresh. Events not yet sent are files under `var/edge` and are
+  resent on start, so nothing is lost; detection is down for the restart
+  (about 15 s of model loading).
+- **The HEALTHCHECK is for looking at.** Docker does not restart a
+  container for being unhealthy (only Swarm and orchestrators act on it),
+  so health status alone could not have fixed this. The watchdog writes
+  `var/edge/health.json` on every check; `edge health` reads it and the
+  image's HEALTHCHECK runs that, so `docker compose ps` shows the state, and
+  a watchdog that has itself hung reads as unhealthy because the file goes
+  stale.
+- **Cost:** a cause that persists (a camera unplugged, a model file
+  missing) restarts the whole edge every few minutes, interrupting the
+  other cameras for about 15 s each time. Docker's restart backoff and the
+  start-up grace keep that from becoming a tight loop. A clean restart
+  every few minutes is better than an agent that looks alive and records
+  nothing. The thresholds are in `agent.watchdog`.
+
+## 2026-11-16 Nest cameras get a sharpness limit of their own
+
+The face filter's sharpness limit (140) was set on the Dahua, whose clear
+faces score over 200. Faces from the Backyard Nest arrive through WebRTC at
+about 4 fps with lost packets not recovered, and score far lower: two
+daylight test walks on 2026-11-16 measured 65 and 34, night pictures 8 to
+15. Every Nest person sighting was excluded as blurred, so it showed on the
+timeline for a second or two and then vanished when the worker judged it.
+
+- `face_filter.nest_min_sharpness` (migration 0016, default 60) replaces
+  `min_sharpness` for faces from cameras whose adapter is `nest`. The other
+  limits are shared. It is edited beside the general limit at
+  `/faces/excluded`, where each row shows the limit that applied to it.
+- 60 is the owner's choice: it lets through a fairly clear daylight face
+  (65) and keeps out softer ones (34) and night smears.
+- Nest faces already excluded as blurred are judged again under the new
+  limit by the worker's periodic rescreen; those that now pass are matched.
+
+## 2026-12-04 Police appearance: a zero-shot TinyCLIP head now, a trained head when labels exist
+
+The entry below deferred a learned appearance signal on the assumption of
+a 350 MB CLIP, a tokenizer dependency and about 100 ms per crop. Measured
+on this machine (Apple M5 Pro, ONNX Runtime CPU, 2 intra-op threads as the
+edge runs its sessions), none of the three held: the text tower and
+tokenizer stay offline (the prompts are embedded once and the difference
+of the two class vectors ships as a 6 KB file), and even OpenAI's ViT-B/32
+image tower takes 11 ms. What was compared:
+
+- **Data.** 227 Wikimedia Commons photos of US police vehicles (marked and
+  unmarked Explorers, Tahoes, Chargers, Crown Victorias, Impalas; CC or
+  public domain), 264 Commons photos of civilian look-alikes (the same
+  models unmarked, plus Crown Victoria taxis, Camrys, CR-Vs, F-150s), and
+  561 crops of the vehicles RF-DETR found in 165 frames the front-gate
+  camera saved (a handful of distinct parked cars, repeated). Every image
+  was cut to the detector's vehicle box with 10% padding, as the pipeline
+  does. Caveats: the police set includes genuinely unmarked European units
+  that look civilian and a few oddities, the civilian set a few lit cars,
+  and Commons photos are not this camera's view; the figures rank the
+  options, they are not the accuracy to expect on the street.
+- **Zero-shot.** Six police prompts ("a photo of a police car", "... a
+  police SUV with a light bar on the roof", "... a sheriff's patrol car",
+  "... an unmarked police car with a push bar and a spotlight", ...) against
+  seven private-vehicle prompts, mean class vectors, CLIP's logit scale of
+  100. A richer second prompt set (black SUV, white SUV, state trooper,
+  ...) changed nothing or hurt slightly. Centre-cropping the shorter side,
+  as the models were trained, equalled or beat letterboxing onto a square.
+- **Trained head.** Logistic regression on the image embeddings, 5-fold,
+  balanced subsets of 20 to 320 of the Commons crops, held-out AUC.
+
+| Encoder | Licence | Image tower | ms per crop | AUC police vs look-alikes / vs this camera's cars | Recall at 5% look-alike false positives | Trained head AUC, 20 / 320 labels |
+|---|---|---|---|---|---|---|
+| MobileCLIP-S0 fp32 | Apple ML Research Model terms, research only | 45.5 MB | 19.8 | 0.76 / 0.89 | 0.23 | 0.89 / 0.92 |
+| MobileCLIP-S0 uint8 | same | 11.8 MB | 44.8 | 0.49 (quantisation broke it) | | |
+| TinyCLIP-ViT-8M-16 fp32 | MIT | 33.3 MB | 7.4 | 0.82 / 0.92 | 0.38 | 0.77 / 0.86 |
+| TinyCLIP-ViT-8M-16 uint8 | MIT | 9.0 MB | 9.0 | 0.81 / 0.91 | 0.42 | 0.76 / 0.85 |
+| **TinyCLIP-ViT-39M-16 fp32** | MIT | 154.6 MB | 19.9 | 0.89 / 0.93 | 0.59 | 0.89 / 0.93 |
+| TinyCLIP-ViT-39M-16 uint8 | MIT | 39.8 MB | 27.8 | 0.89 / 0.93 | 0.60 | 0.89 / 0.92 |
+| CLIP ViT-B/32 fp32 | MIT | 351.7 MB | 10.6 | 0.88 / 0.94 | 0.48 | 0.90 / 0.92 |
+| CLIP ViT-B/32 uint8 | MIT | 89.1 MB | 14.4 | 0.89 / 0.93 | 0.49 | 0.89 / 0.92 |
+
+What was decided:
+
+- **A trained head is the goal; zero-shot is what can ship today.** On
+  every encoder a logistic head on 20 labelled crops of each kind already
+  beat that encoder's zero-shot prompts, and 320 labels were better again.
+  There are no labelled crops yet (the Police / Not police buttons arrived
+  this morning), so the shipped head is zero-shot. Both are the same file:
+  a 512-vector, a bias and a scale (``vision/heads/police-<model>.npz``);
+  ``scripts/police_head.py prompts`` makes the zero-shot one,
+  ``scripts/police_head.py train`` the learned one from two directories of
+  crops, and ``police.appearance.head`` points at it. Exporting the labelled
+  crops from the API into those directories is the follow-up.
+- **TinyCLIP-ViT-39M-16, fp32.** It separates police vehicles from
+  civilian Explorers and Tahoes best at a strict operating point (0.59
+  recall at 5% false positives against 0.48 for ViT-B/32 and 0.38 for the
+  8M model), its embeddings train as good a head as any, it costs 20 ms per
+  crop next to the 90 ms the text reader already spends, and it is MIT.
+  ViT-B/32 is faster but 352 MB, or 89 MB quantised with the weaker
+  operating point; the 8M model is tiny but confuses exactly the look-alike
+  SUVs the signal is for. MobileCLIP-S0 was the strongest base for a
+  trained head but its weights are licensed for research only and its
+  zero-shot scores are the weakest; it is not in the registry.
+- **Thresholds.** At the default median of 0.9 over at least two scored
+  crops, the zero-shot head flagged 83% of the police photos, 16% of the
+  look-alike civilian photos and 1.2% of this camera's own crops. Looks
+  alone yield a verdict scored 0.5, below flashing lights (0.7) and any
+  read word, with reason ``appearance``, so the timeline and alerts rank it
+  last; below the threshold the score is only recorded as evidence.
+- **Never downloaded by the agent.** ``edge fetch-models`` downloads the
+  combined export (333 MB), checks its SHA-256, keeps the image branch with
+  ``onnx.utils.extract_model`` (deterministic, 155 MB, hashed again) and
+  writes it under ``models/``; the loader verifies the hash before every
+  session. A missing encoder with the signal enabled fails the police
+  worker loudly rather than running without it. ``police.appearance`` is
+  off by default.
+
+## 2026-12-04 Police vehicles: lettering read by RapidOCR, lights by a colour heuristic
+
+The owner wants marked police vehicles (NOPD, POLICE, SHERIFF, OPSO) and
+vehicles that look like police units (American sedans and SUVs running blue
+lights) picked out. Two signals, both explainable, on the vehicle boxes the
+sub-stream detector already finds:
+
+- **Lettering.** The plate OCR (`cct-xs-v2`) reads fixed-length plate
+  crops and cannot find or read words on a door, so a scene text reader
+  was added: `rapidocr` 3.10 (Apache 2.0), chosen because it runs PP-OCRv6
+  through the ONNX Runtime already in use, bundles its models in the wheel
+  (no run-time download, hashes in `docs/MODELS.md`), and installs on
+  Python 3.14 (`pyclipper` and `shapely` ship cp314 wheels). The words are
+  compared with the configured markings after folding 0/O, 1/I, 5/S, 8/B,
+  2/Z and 6/G, whole word or word prefix for words of five letters and
+  more; no edit distance, so POLICY is not POLICE. Only lines centred on
+  the vehicle box count (the crop's padding is context for the reader, and
+  a sign or a parked unit beside the vehicle is not its lettering), and a
+  marking decides only once it was read in `min_marking_frames` (2) frames
+  of the pass, so one misread or one frame of background is not enough.
+- **Lights.** The top 40% of the vehicle box (without the padding the
+  reader gets, which is sky or background) is measured for bright,
+  saturated blue and red in HSV, on vehicles large enough to read only.
+  Each sample is "off" when its blue share is at most `1 - flash_ratio` of
+  the pass's peak and "on" when it is above that and at least
+  `min_fraction`. A strobe changes between the two again and again, so a
+  track counts as "lights" only with `min_swings` (3) changes over at least
+  `min_samples` frames. A blue car driving from shade into sun changes
+  once, and a crop that grows as the car comes closer or dips once behind
+  a pole changes twice; neither is flashing. Steady blue (paint, a roof
+  rack, sky in a windscreen) is recorded but is not a verdict on its own.
+- **What is not done.** Make and model are not recognised. A learned
+  appearance classifier (for example zero-shot CLIP prompted with "a police
+  car") would catch unmarked units with no lights running, at the cost of a
+  350 MB model, a tokenizer dependency and about 100 ms of CPU per crop on
+  an edge that already runs near 400% CPU; it is left for a later decision
+  (taken the same day, above: the costs measured far lower). The card shows
+  the detector's label (car, truck) as context only.
+- **Cost.** Reading runs only on vehicle boxes at least `min_vehicle_px`
+  tall on the main stream, one frame in `every_nth_frame`, with the crop
+  shrunk to `max_crop_width`; parked vehicles leave the detector's active
+  list after `parked_after_s` and stop being read. `analytics.police` was
+  off by default (on since 2026-12-07, below). Only a vehicle judged police
+  produces an event (`var/edge/police/<camera>/`), with the crop as `vehicle.jpg`; the API
+  stores the verdict in `police_match` (migration 0017) and tags the event
+  `police` plus each word read, so search and the tag pages find it with no
+  new query paths. Admins label a card Correct or Not police (the `wrong`
+  verdict), so the "police" timeline view's accuracy figure measures the
+  detector.
+
+## 2026-12-04 Police vehicle alerts leave from the edge, at most one per cooldown
+
+A police vehicle event was visible only on the timeline; nothing told the
+owner. The alert channels (Slack, webhook, email) and their background
+dispatcher live on the edge, where hot list hits use them, and the API has
+no alert path, so the police alert leaves from the edge too, from the
+worker that writes the event, rather than from the API when it stores it.
+That keeps one `alerts:` block and one set of credentials, and works when
+the edge runs disconnected (the alert then carries the event id, no link).
+The cost is that the link in an alert points at an event the uplink may
+not have sent yet; it is live within seconds.
+
+- `police.alert` is per camera and off by default: an owner who turned the
+  detector on to see what it finds is not paged until they ask to be.
+- The channels format a `Notification` protocol (summary, detail lines,
+  subject, payload, image) so a new kind of alert is one dataclass; the
+  hot list `Alert` and the new `PoliceAlert` both satisfy it, and the
+  webhook's `X-Lechuza-Event` header names the kind.
+- A unit parked in view with its lights on makes the tracker start a new
+  track, and so a new event, every time it loses and finds the vehicle.
+  The worker keeps a per-camera cooldown (`alert_cooldown_s`, 600 s):
+  events inside it are held, not sent. When the cooldown ends, the newest
+  held event is sent, marked as delayed and saying how many more were
+  held, and so is one still held when the edge stops: a second unit seen
+  minutes after the first is late, never lost. Suppression is per camera,
+  not per vehicle, because the edge cannot tell one marked unit from
+  another. The agent keeps each camera's cooldown, so a camera turned off
+  and on in the registry does not page again for a unit still in view; an
+  agent restart does start it over.
+- On stop the agent waits, within 20 s for all cameras, for each camera's
+  workers as well as its runner, and only then stops the dispatcher, so a
+  held alert or a last hot list hit queued by a stopping worker is
+  delivered; one queued after the dispatcher stopped is logged, not lost
+  silently. The edge container's `stop_grace_period` is 45 s to fit that
+  and the dispatcher's 15 s; Docker's default of 10 s would kill it first.
+- `api.public_url` names where the owner opens the pages, for the link;
+  it defaults to `api.url`, which is right on AWS where the same host
+  serves the UI and the agent API, and wrong only for a local Compose
+  stack reached from another machine.
+
+## 2026-11-16 Nest retransmissions are accepted; the soft picture is the bitrate
+
+The owner asked why Nest pictures look poor. Every saved backyard2 frame is
+1920x1080 and nothing in the pipeline shrinks it. Live sessions measured
+from the development Mac (17:17 to 17:34, dusk, nothing moving) showed:
+
+- about 0.6 Mbps of H264 at about 15 fps once settled, with no packets
+  lost, while the bandwidth the receiver reported to Google rose to 1.7
+  Mbps. The camera or Google chooses that rate; the receiver does not hold
+  it down. That bitrate, the 1080p sensor and low light are what make the
+  picture soft, not the capture code.
+- the first 5 to 15 s of a session run at about 5 fps and 0.4 Mbps.
+- Nest sends padding as RTX payload type 100 and retransmissions as 102,
+  both for H264 on 101. aiortc discarded every 102 packet even though
+  `align_video_payload_types` declares it in the answer.
+
+The cause of the last: `setCodecPreferences` keeps other codecs out of the
+offer, but aiortc also filters the answer with the preferences and keeps
+one RTX payload type per codec, the first listed. `build_offer` now clears
+the video preferences once the offer is made, so both are negotiated. With
+the change, two 60 s sessions accepted every 102 packet with no keyframe
+requests and the same frame rate. Those packets were all copies of the
+newest packet (bandwidth probes); a retransmission that fills a real gap
+has not been observed yet.
+
+Some sessions from the Mac never connected: Google answered with a
+different media address and the connectivity checks to it went
+unanswered. Those checks are sent before any media, so the change cannot
+affect them; the Mac's firewall is the likely cause. One of the two
+sessions logged a single H264 decode error, in a minute that also had
+packets arrive out of order; the other logged none.
+
+## 2026-12-07 Police vehicle detection is on by default
+
+At the owner's direction, `analytics.police` now defaults to true, as
+`analytics.face` does, so every camera looks for police vehicles unless
+its config says `police: false`. Alerts stay off by default
+(`police.alert`), and so does the appearance signal, which needs a model
+download.
+
+A default must not stop an edge from starting, so the check that police
+needs detection on and the main stream always open now applies only when
+the config sets `police: true`. Left unset on a camera that cannot run
+it, police detection turns itself off for that camera. An explicit
+`police: true` there is still refused, as before. The cost is the reading
+of every vehicle box at least `min_vehicle_px` tall, one frame in
+`every_nth_frame`; on an edge already near its CPU limit, set
+`every_nth_frame` higher or turn police off for the busiest camera.
+
+## 2026-12-07 Police vehicles: only a word, flashing blue or a tagged plate; false positives leave the visitor's timeline
+
+Hours after police detection went on by default, the live timeline had two
+police vehicles, both wrong and both "lights only, flashing blue": a blue
+Tesla and a white Nissan, each followed up the street for a long pass (74
+and 119 analysed frames) with the camera's timestamp overlay and other
+traffic in the roof band. On the saved crops the lit blue was 0 and 55
+pixels, the 55 in ten scattered specks barely over the brightness and
+saturation limits. Three things let that through: every lit blue pixel in
+the band counted, wherever it was; "on" needed only 0.4% of a band that is
+a few thousand pixels on a distant car; and three on/off changes anywhere
+in a pass of any length made a strobe. The owner's rule: a vehicle is
+police only with blue police lights, a plate that is itself labeled
+police, or the word POLICE, NOPD, OPSO or SHERIFF.
+
+- **Lights.** A sample is now the largest connected patch of lit blue as
+  a share of the band, not the sum of every such pixel: a lamp is one
+  solid patch, noise is specks. A lit pixel must be brighter (`min_value`
+  200, was 170): a lamp, not paint in daylight. The `min_swings` changes
+  must fall within `flash_window` (12) consecutive analysed frames, two to
+  four seconds: a strobe changes every few frames, a long pass through
+  shade and past traffic a few times a minute. The event records `burst`,
+  the most changes in one window, beside `swings`. Not measured against
+  real light bars on this camera, because no such pass has been recorded
+  yet; a unit whose only lamps are small ones behind the windscreen or
+  grille may now be missed, which is the side the owner chose.
+- **Looks never decide.** `police.appearance` still scores crops when it
+  is on, and the score is recorded on a vehicle the lettering or the
+  lights made police, but a look-alike with neither is no longer an event.
+  The zero-shot head flags one civilian Explorer in six. The API still
+  shows `appearance` events an older edge sends.
+- **Words.** Unchanged: `police.markings` defaults to exactly the four
+  words, read in at least two frames, whole word or prefix, no edit
+  distance.
+- **Plates.** The edge's police worker does not read plates and the labels
+  on plates live in the API, so this ground is applied there: a plate an
+  admin tags `police` makes each of its sightings a police vehicle
+  sighting with reason `plate` (`api/police.py`), those already stored when the tag is added
+  and each later one as it arrives; taking the tag off undoes it. Such a
+  sighting is still a plate read and takes the plate verdicts. It raises no
+  edge alert: put the plate on a hot list for that. The verdict records
+  whether it put the `police` tag on the sighting (`tag_added`, migration
+  0020), so taking the plate's tag off leaves one an admin had put on the
+  picture by hand. A sighting arriving and the plate being tagged or
+  untagged take the same per-plate Postgres advisory lock, so whichever
+  comes second sees the other; without it a sighting stored while its
+  plate was being tagged could miss both and stay a plain plate read.
+- **False positives.** A police sighting an admin labels "not police"
+  stays on the admin's timelines, where the accuracy figure needs it, and
+  leaves every timeline view of visitors and the `user` role, and the home
+  page's latest events. Its own page still opens from a direct link and
+  says "not police"; search and the tag page are unchanged.
+- **Accuracy.** On the police view the header counts Police and Not police
+  labels on the sightings the edge judged police, as "police" and "not
+  police", so its accuracy measures the detector. Before, it counted only
+  plate verdicts, so it read n/a there whatever was labeled, and with
+  tagged plates in the view it would have measured their plate reads.
+
+## 2026-12-07 Workflow actions are pinned to commits
+
+The repository is going public, and the Deploy job's role can run
+commands on the production host, so a moved tag on any action it uses
+would reach production. Every `uses:` in `ci.yml` and `deploy.yml` now
+names a full commit SHA, with the release it was in a comment beside it.
+To update one, replace the SHA and the comment together.

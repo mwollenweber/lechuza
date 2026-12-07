@@ -1,0 +1,182 @@
+# Edge sites
+
+Each site runs one box: an always-on Linux machine (an Intel N100 mini PC,
+a Raspberry Pi 5, anything amd64 or arm64 with Docker) on the same network
+as its cameras. The box runs the edge agent in a container, does all the
+video work there, and posts events and crops to the API in AWS over HTTPS
+with its own key. Nothing in AWS connects to a site, so a site needs no
+port forwarding and can sit behind any NAT.
+
+The UI is reachable only from the home IP (`allowed_cidrs`). The agent
+API, `/v1/agent/*`, answers only the sites' public IPs (`agent_cidrs`,
+which defaults to `allowed_cidrs`); add a new site's IP there and run
+`terraform apply` and a deploy before starting its edge. Crops upload
+straight to S3 through presigned URLs.
+
+## Adding a site
+
+On your Mac, with AWS signed in:
+
+1. Create the site's agent and note the key it prints once:
+
+   ```sh
+   aws ssm start-session --target $(terraform -chdir=infra/aws/terraform output -raw instance_id)
+   sudo -i; cd /opt/lechuza
+   docker compose exec api python -m api.agents add <site-id> --name "<Site name>"
+   ```
+
+2. Create a pull key for the image, once for all sites or once per site
+   (the IAM user may hold two keys):
+
+   ```sh
+   aws iam create-access-key --user-name lechuza-edge-pull
+   ```
+
+3. On the box, from a checkout of the repo, make the site directory
+   (outside the repo; on a Mac, under the home directory):
+
+   ```sh
+   infra/edge/edge.sh setup ~/lechuza-site            # image from ECR
+   infra/edge/edge.sh setup ~/lechuza-site --build    # or build it here
+   ```
+
+   It copies this bundle there, `edge.sh` included, and creates `.env`
+   and `pull.env` (mode 600) and `edge.yaml` from their examples, with
+   `api.url` already set to `https://lechuza.perdidoinstitute.com`. It
+   never overwrites those three, and keeps a `.bak-*` copy of any other
+   file it replaces, so running it again on an existing site is safe.
+   Then fill in:
+   - `.env`: the agent key, camera credentials, alert channels.
+   - `pull.env` (ECR only): the pull key.
+   - `edge.yaml`: `agent.name`, and the site's cameras with their zones.
+
+   Setup ends by listing whatever still keeps the site from starting.
+   With no checkout on the box, copy this directory there and fill in the
+   same files by hand.
+
+4. `./edge.sh start` in the site directory starts the edge, first pulling
+   the image from ECR (through `update.sh`) if it is not on the box.
+   Docker restarts it after crashes and reboots (`restart: unless-stopped`;
+   setup warns when Docker, or Colima on a Mac, does not start at boot).
+   Check it with `./edge.sh status` (the container, unsent events,
+   heartbeats) and `./edge.sh logs`, and the agent's "last seen" with
+   `python -m api.agents list`.
+
+   The other commands, also in the site directory:
+   - `./edge.sh restart` recreates the container, so changes to `.env`
+     and `edge.yaml` take effect.
+   - `./edge.sh stop` stops it; it stays stopped across reboots until
+     `./edge.sh start`. Stopping can take up to 45 s
+     (`stop_grace_period`): the agent first lets each camera queue its
+     last events and alerts, then sends the alerts.
+
+   Never start a second box with the same key and cameras: each sighting
+   would be posted twice. Stop the old one first (`MOVING.md`).
+
+   The agent also restarts itself: its watchdog exits with code 3 when a
+   stream has gone 5 minutes without a frame, readers keep wedging, errors
+   pile up, or one of its threads dies, and the restart policy starts a
+   fresh container (events waiting to be sent are on disk and go out after
+   the restart). `docker compose ps` shows `healthy`/`unhealthy` from the
+   image's HEALTHCHECK (`edge health`); that status is for looking at only,
+   since Docker does not restart a container for being unhealthy. Thresholds
+   are under `agent.watchdog` in `edge.yaml` (see `edge.example.yaml`).
+
+Cameras can also be onboarded in the UI (`/cameras/new`): pick the site's
+agent, not "any agent". A camera left on "any agent" is offered to every
+site, and each one would try to open it.
+
+## Running from a local build (no ECR)
+
+Until the edge image is in ECR, or on a box that should not pull, build it
+from a checkout with `infra/edge/edge.sh setup <dir> --build`: it builds
+`lechuza-edge:local`, keeps the image it replaces as
+`lechuza-edge:previous`, and sets `EDGE_IMAGE=lechuza-edge:local` in
+`.env` (backing `.env` up first). `pull.env` is not needed. To update,
+pull the checkout, run the same command again, then `./edge.sh restart`
+in the site directory. To go back, `docker tag lechuza-edge:previous
+lechuza-edge:local` and restart.
+
+Moving to ECR later means changing `EDGE_IMAGE` and running `./update.sh`;
+the volume, `.env` and `edge.yaml` stay as they are. The front gate runs
+this way from `~/lechuza-site`. On Colima, bind-mounted files must live
+under the home directory.
+
+## Logs in AWS
+
+Optional, per site. A small shipper (Fluent Bit, about 20 MB of memory)
+runs beside the edge and sends its log to CloudWatch, so a site can be
+read without reaching the box:
+
+```sh
+aws logs tail /lechuza/edge --follow                        # every site
+aws logs tail /lechuza/edge --follow --log-stream-names <site-id>
+```
+
+Every site writes to the one log group `/lechuza/edge`, in a stream named
+after its site id, with its own IAM user (`lechuza-edge-logs-<site-id>`)
+that can write that stream and read nothing. Deleting the user's key cuts
+one box off without touching the others.
+
+To turn it on for a site:
+
+1. On your Mac, add the site id to `edge_log_sites` in `terraform.tfvars`,
+   `terraform apply`, and make the site's key:
+
+   ```sh
+   aws iam create-access-key --user-name lechuza-edge-logs-<site-id>
+   ```
+
+2. Copy `compose.logs.yml`, `logs.conf`, `logs-parsers.conf` and
+   `logs.env.example` to the site directory. Fill in `logs.env` from
+   `logs.env.example` (the key, and `LOG_STREAM=<site-id>`);
+   `chmod 600 logs.env`.
+
+3. Add this line to `.env` and run `./update.sh` (or `docker compose up
+   -d`):
+
+   ```sh
+   COMPOSE_FILE=compose.yml:compose.logs.yml
+   ```
+
+`docker compose logs edge` keeps working: Docker keeps a local copy. The
+edge does not wait for the shipper or for AWS; lines queue on the box (up
+to 50 MB) through an outage. If nothing arrives, `docker compose logs
+logs` says why (a wrong key or stream name shows as `AccessDenied`).
+
+What it costs: CloudWatch charges $0.50 per GB sent and $0.03 per GB-month
+kept, and the group keeps 14 days (`edge_log_retention_days`). A site at
+the default level sends a few megabytes a day, well under a cent a month.
+Two settings in `.env` hold it there:
+
+- `LOG_DROP_LEVELS` (default `DEBUG`): levels left on the box.
+  `DEBUG|INFO` ships warnings and errors only.
+- `LOG_MAX_LINES_PER_MINUTE` (default 300, averaged over five minutes):
+  lines beyond it are dropped from the shipment, so a log loop on one box
+  costs at most about $2 a month.
+
+To turn it off, remove the `COMPOSE_FILE` line and run `docker compose up
+-d --remove-orphans`; delete the key with `aws iam delete-access-key`.
+
+## Updating
+
+`infra/edge/build.sh` on the Mac builds amd64 and arm64 images and pushes
+them as `:<commit>` and `:latest`. On each box, `./update.sh` pulls and
+restarts. A box that builds its own image updates with `setup --build`
+(above). Pin a commit tag in `EDGE_IMAGE` to hold a site back.
+
+## When something is wrong
+
+See `TROUBLESHOOTING.md`: checks from the API inward, symptoms and fixes.
+
+## Moving a site to another box
+
+See `MOVING.md`: stop the old box, carry the site directory, the data
+volume and the image across, start the new one. The key and cameras stay.
+
+## Retiring a site
+
+`docker compose down -v` on the box (the volume holds its spooled events
+and model caches), then `python -m api.agents delete <site-id>` so its key
+stops working. Its events stay. If it shipped logs, delete its log key and
+take it out of `edge_log_sites`.

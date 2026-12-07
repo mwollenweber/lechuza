@@ -1,0 +1,127 @@
+{% extends "base.html" %}
+{% macro bars(values, names, unit, height=150) %}
+{%- set n = values | length -%}
+{%- set top = [values | max, 1] | max -%}
+{%- set step = 1000 / n -%}
+{%- set gap = [step * 0.18, 2] | max if n > 1 else 0 -%}
+<svg class="chart" viewBox="0 0 1000 {{ height + 22 }}" preserveAspectRatio="none" role="img" aria-label="{{ unit }}">
+  <line x1="0" x2="1000" y1="{{ height }}" y2="{{ height }}" class="axis"/>
+  <line x1="0" x2="1000" y1="{{ height / 2 }}" y2="{{ height / 2 }}" class="grid"/>
+  {%- for v in values %}
+  {%- set h = (v / top) * (height - 8) -%}
+  <g class="col"><title>{{ names[loop.index0] }}: {{ v }} {{ unit }}</title>
+    <rect class="hit" x="{{ step * loop.index0 }}" y="0" width="{{ step }}" height="{{ height }}"/>
+    {%- if v %}<rect class="bar" x="{{ step * loop.index0 + gap / 2 }}" y="{{ height - h }}" width="{{ step - gap }}" height="{{ h }}"/>{% endif %}
+  </g>
+  {%- endfor %}
+</svg>
+<div class="ticks"><span>{{ names[0] }}</span><span>max {{ values | max }} · mid {{ (top / 2) | round(1) }}</span><span>{{ names[-1] }}</span></div>
+{% endmacro %}
+{% macro strip(t, span) %}
+{%- set most = [t.per_day.values() | max, 1] | max -%}
+<svg class="strip" viewBox="0 0 {{ span | length }} 1" preserveAspectRatio="none" aria-label="days seen">
+  {%- for d in span %}{% set c = t.per_day.get(d, 0) %}
+  <rect x="{{ loop.index0 }}" y="0" width="1" height="1" class="{{ 'on' if c else 'off' }}"{% if c %} style="opacity:{{ 0.35 + 0.65 * c / most }}"{% endif %}><title>{{ d.isoformat() }}: {{ c }}</title></rect>
+  {%- endfor %}
+</svg>
+{% endmacro %}
+{% block main %}
+<style>
+  .lead { font-size:18px; line-height:1.5; max-width:900px; margin:0; } .lead b { color:var(--fg); }
+  .hero { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:14px; }
+  .hero .n { font:700 34px/1.1 ui-monospace, Menlo, monospace; } .hero .k { color:var(--muted); font-size:13px; margin-top:4px; }
+  .charts { display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:16px; }
+  svg.chart { width:100%; height:170px; display:block; margin-top:10px; }
+  svg.chart .bar { fill:var(--accent); } svg.chart .hit { fill:transparent; } svg.chart .col:hover .bar { fill:#8cc4ff; }
+  svg.chart .axis { stroke:var(--line); stroke-width:1; vector-effect:non-scaling-stroke; }
+  svg.chart .grid { stroke:var(--line); stroke-dasharray:3 4; stroke-width:1; vector-effect:non-scaling-stroke; }
+  .ticks { display:flex; justify-content:space-between; color:var(--muted); font-size:12px; margin-top:-16px; }
+  svg.strip { width:100%; min-width:120px; height:14px; display:block; border-radius:3px; background:#0f1216; }
+  svg.strip .on { fill:var(--accent); } svg.strip .off { fill:transparent; }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .scroll { overflow-x:auto; }
+  .note { color:var(--muted); font-size:13px; margin:8px 0 0; }
+</style>
+{% set s = stats %}
+<div class="subnav">
+  <h2>Stats</h2>
+  {% for w in windows %}<a href="/stats?days={{ w }}" class="{{ 'on' if w == window else '' }}">{{ w }} days</a>{% endfor %}
+  {% if s %}<span class="stat">{{ s.start.isoformat() }} to {{ s.end.isoformat() }} · days and times in {{ s.zone }}</span>{% endif %}
+</div>
+
+{# No counts to show: another request is working them out, or the last try failed moments ago. #}
+{% if not s %}
+<p class="lead">The counts for the last {{ window }} days are being worked out. Try again in a few seconds.</p>
+{% else %}
+
+{# With less than a full range of data, say how many days the numbers cover.
+   Sightings are deleted when they expire, so the oldest one kept is not when recording began. #}
+{% set short = s.first_day and s.recorded_days < window %}
+<p class="lead">
+  {% if short %}In the {{ s.recorded_days }} day{{ '' if s.recorded_days == 1 else 's' }} since {{ s.first_day.isoformat() }}, the oldest sighting still kept{% else %}In the last {{ window }} days{% endif %}, {{ s.cameras }} camera{{ '' if s.cameras == 1 else 's' }} logged
+  <b>{{ s.sightings }}</b> sightings: <b>{{ s.faces }}</b> different faces and
+  <b>{{ s.plates }}</b> different license plates.
+  <b>{{ s.repeat_faces }}</b> of those faces and <b>{{ s.repeat_plates }}</b> plates came back on more than one day,
+  which is all it takes to start learning someone's routine.
+  {% if short %}Sightings are deleted when they expire, so older ones may have been recorded and removed.{% endif %}
+</p>
+
+<section class="hero">
+  <div class="card"><div class="n">{{ s.faces }}</div><div class="k">unique faces</div></div>
+  <div class="card"><div class="n">{{ s.plates }}</div><div class="k">unique license plates</div></div>
+  <div class="card"><div class="n">{{ s.sightings }}</div><div class="k">sightings logged</div></div>
+  <div class="card"><div class="n">{{ s.repeat_faces }}</div><div class="k">faces seen on 2+ days</div></div>
+  <div class="card"><div class="n">{{ s.repeat_plates }}</div><div class="k">plates seen on 2+ days</div></div>
+  <div class="card"><div class="n">{{ (s.sightings / s.recorded_days) | round(1) if s.recorded_days else 0 }}</div><div class="k">sightings per day{% if short %} since {{ s.first_day.isoformat() }}{% endif %}</div></div>
+</section>
+
+{% if not s.sightings %}
+<div class="empty">Nothing logged in this range yet.</div>
+{% else %}
+{% set daynames = s.days | map(attribute='day') | map('string') | list %}
+<section class="charts">
+  <div class="card"><h2>Unique faces per day</h2>{{ bars(s.days | map(attribute='faces') | list, daynames, 'faces') }}</div>
+  <div class="card"><h2>Unique plates per day</h2>{{ bars(s.days | map(attribute='plates') | list, daynames, 'plates') }}</div>
+  <div class="card"><h2>Sightings by hour of day <span class="stat">({{ s.zone }})</span></h2>
+    {% set hournames = [] %}{% for h in range(24) %}{% set _ = hournames.append('%02d:00' % h) %}{% endfor %}
+    {{ bars(s.hours, hournames, 'sightings') }}</div>
+  <div class="card"><h2>How many times each one was seen</h2>
+    <table>
+      <tr><th>seen</th><th class="num">faces</th><th class="num">plates</th></tr>
+      {% for b in s.buckets %}<tr><td>{{ b.label }}</td><td class="num">{{ b.faces }}</td><td class="num">{{ b.plates }}</td></tr>{% endfor %}
+    </table>
+    <p class="note">A face that matched no one counts as a new person, so repeat faces are a floor, not a ceiling.</p>
+  </div>
+</section>
+
+{% for title, rows, what in [('Most-tracked license plates', s.top_plates, 'plate'), ('Most-tracked faces', s.top_faces, 'face')] %}
+<section class="card">
+  <h2>{{ title }} <span class="stat">· by days seen, then sightings</span></h2>
+  {% if not rows %}<div class="empty">No {{ what }} was seen more than once in this range.</div>{% else %}
+  <div class="scroll"><table>
+    <tr><th>{{ what }}</th><th class="num">sightings</th><th class="num">days</th><th class="num">cameras</th><th>first seen</th><th>last seen</th><th style="width:40%">days seen, {{ s.start.isoformat() }} to {{ s.end.isoformat() }}</th></tr>
+    {% for t in rows %}
+    <tr>
+      <td class="{{ 'mono' if what == 'plate' else '' }}"><a href="{{ t.href }}">{{ t.label }}</a></td>
+      <td class="num">{{ t.sightings }}</td><td class="num">{{ t.days }}</td><td class="num">{{ t.cameras }}</td>
+      <td>{{ t.first_seen | local('%Y-%m-%d %H:%M') }}</td><td>{{ t.last_seen | local('%Y-%m-%d %H:%M') }}</td>
+      <td>{{ strip(t, s.span) }}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% endif %}
+</section>
+{% endfor %}
+
+<details class="card">
+  <summary>Per-day table</summary>
+  <table>
+    <tr><th>day ({{ s.zone }})</th><th class="num">sightings</th><th class="num">unique faces</th><th class="num">unique plates</th></tr>
+    {% for d in s.days | reverse %}<tr><td>{{ d.day.isoformat() }}</td><td class="num">{{ d.sightings }}</td><td class="num">{{ d.faces }}</td><td class="num">{{ d.plates }}</td></tr>{% endfor %}
+  </table>
+</details>
+{% endif %}
+{% if s.parked %}<p class="note">{{ s.parked }} read{{ '' if s.parked == 1 else 's' }} of parked cars {{ 'is' if s.parked == 1 else 'are' }} left out of every number here. A parked car is read again and again from one spot, and each misread would count as one more plate, so the plate counts are a floor.</p>{% endif %}
+<p class="note">Hidden plates and hidden people are left out, as on the timelines. This page is public: anyone can view it without signing in.</p>
+{% endif %}
+{% endblock %}

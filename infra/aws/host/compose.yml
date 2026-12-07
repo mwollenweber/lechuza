@@ -1,0 +1,84 @@
+# The lechuza host on AWS: Caddy (built with the rate-limit module, see
+# caddy/Dockerfile) terminates TLS and proxies to the API; the
+# face worker consumes SQS. Postgres is RDS, S3 and SQS are the real
+# services, secrets come from Secrets Manager through the instance role.
+# deploy.sh copies this file to /opt/lechuza and writes .env beside it.
+# One value for the worker, which enforces it, and the API, which states it on the about page.
+x-unknown-retention-days: &unknown_retention_days ${UNKNOWN_RETENTION_DAYS:-7}
+x-logging: &logging
+  driver: awslogs
+  options:
+    awslogs-region: ${AWS_REGION}
+    awslogs-group: ${LOG_GROUP}
+    tag: "{{.Name}}"
+
+services:
+  caddy:
+    image: ${CADDY_IMAGE}
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      LECHUZA_SITE: ${LECHUZA_SITE}
+      LECHUZA_TLS_ISSUER: ${LECHUZA_TLS_ISSUER}
+      LECHUZA_ALLOWED_CIDRS: ${LECHUZA_ALLOWED_CIDRS}
+      # Who may view without signing in; empty keeps the UI home-only.
+      LECHUZA_PUBLIC_CIDRS: ${LECHUZA_PUBLIC_CIDRS:-}
+      # Refuse to start without it: an empty list must not open the agent API.
+      LECHUZA_AGENT_CIDRS: ${LECHUZA_AGENT_CIDRS:?agent CIDRs are required}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+    logging: *logging
+
+  api:
+    image: ${API_IMAGE}
+    restart: unless-stopped
+    environment:
+      AWS_DEFAULT_REGION: ${AWS_REGION}
+      S3_BUCKET: ${S3_BUCKET}
+      FACE_QUEUE: ${FACE_QUEUE}
+      # Gigabytes of images visitors may be sent in a day (api/images.py);
+      # deploy.sh writes it from the Terraform variable public_image_gb_per_day.
+      PUBLIC_IMAGE_GB_PER_DAY: ${PUBLIC_IMAGE_GB_PER_DAY:-20}
+      LECHUZA_SECRETS_ID: ${API_SECRET_ID}
+      LECHUZA_ADMIN_USER: ${LECHUZA_ADMIN_USER:-admin}
+      # Timezone the pages show times in; storage stays UTC. Unset, the API's own default.
+      LECHUZA_TIMEZONE: ${LECHUZA_TIMEZONE:-}
+      # Google Analytics 4 ID for visitors' pages; deploy.sh writes it from the
+      # Terraform variable ga_measurement_id. Empty loads nothing from Google.
+      LECHUZA_GA_ID: ${LECHUZA_GA_ID:-}
+      # The about page states this figure, so it is the worker's own value.
+      UNKNOWN_RETENTION_DAYS: *unknown_retention_days
+      LECHUZA_COOKIE_SECURE: "1"
+      # Only Caddy can reach this container, so trust its X-Forwarded-*.
+      FORWARDED_ALLOW_IPS: "*"
+      RUN_MIGRATIONS: "1"
+    logging: *logging
+
+  worker:
+    image: ${WORKER_IMAGE}
+    restart: unless-stopped
+    environment:
+      AWS_DEFAULT_REGION: ${AWS_REGION}
+      S3_BUCKET: ${S3_BUCKET}
+      FACE_QUEUE: ${FACE_QUEUE}
+      LECHUZA_SECRETS_ID: ${WORKER_SECRET_ID}
+      FACE_THRESHOLD: ${FACE_THRESHOLD:-0.45}
+      UNKNOWN_RETENTION_DAYS: *unknown_retention_days
+      FACE_MERGE_THRESHOLD: ${FACE_MERGE_THRESHOLD:-0.5}
+      FACE_MERGE_INTERVAL_S: ${FACE_MERGE_INTERVAL_S:-600}
+    volumes:
+      - models:/models
+    depends_on:
+      - api
+    logging: *logging
+
+volumes:
+  caddy_data:
+  caddy_config:
+  models:

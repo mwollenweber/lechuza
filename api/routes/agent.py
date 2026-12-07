@@ -1,0 +1,492 @@
+"""Endpoints the edge agent calls, authenticated with ``X-Agent-Key``.
+
+Mounted under ``/v1/agent``; the ALB routes this prefix past the OIDC
+action so agents are not bounced to Cognito.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import Path as PathParam
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from api import police as police_rules
+from api import queries, tags
+from api.auth import current_agent, get_session
+from api.jobs import JobQueue, NullQueue
+from api.models import Agent, Camera, Event, FaceMatch, HotlistHit, PlateRead, PoliceMatch, Tag
+from api.nest import NestNotReadyError, NestStore, NestStoreError
+from api.schemas import (
+    CameraOut,
+    CamerasOut,
+    EventIn,
+    EventOut,
+    Heartbeat,
+    HeartbeatOut,
+    HotlistOut,
+    NestDeviceOut,
+    NestOfferIn,
+    NestSessionIn,
+    NestSessionOut,
+    PlateListsOut,
+    PoliceIn,
+    UploadOut,
+    UploadRequest,
+)
+from api.storage import Storage, event_key
+from common.nest.http import HttpError
+from common.nest.sdm import CameraUnavailableError
+
+log = logging.getLogger(__name__)
+router = APIRouter(prefix="/v1/agent", tags=["agent"])
+IMAGE_NAMES = frozenset({"plate.jpg", "face.jpg", "vehicle.jpg", "frame.jpg", "annotated.jpg"})
+"""The files an event may carry; the same names ``UploadRequest`` accepts."""
+
+
+def get_storage(request: Request) -> Storage:
+    """The app's S3 wrapper."""
+    return request.app.state.storage  # type: ignore[no-any-return]
+
+
+def get_nest(request: Request) -> NestStore:
+    """The app's Nest account store."""
+    return request.app.state.nest  # type: ignore[no-any-return]
+
+
+def get_jobs(request: Request) -> JobQueue | NullQueue:
+    """The app's job queue."""
+    return request.app.state.jobs  # type: ignore[no-any-return]
+
+
+@router.post("/heartbeat", response_model=HeartbeatOut)
+def heartbeat(
+    body: Heartbeat,
+    session: Session = Depends(get_session),  # noqa: B008
+    agent: Agent = Depends(current_agent),  # noqa: B008
+) -> HeartbeatOut:
+    """Register the agent's cameras and mark them seen.
+
+    Adding a camera in the edge config is enough; the next heartbeat
+    creates its row here, unless an admin deleted that camera.
+    """
+    now = datetime.now(tz=UTC)
+    agent.name = body.agent.name or agent.name
+    agent.version = body.agent.version
+    ids = sorted({cam.id for cam in body.cameras})
+    # Locked, then the deleted ids read: a delete under way finishes first and
+    # its camera is then skipped, rather than updated after it is gone.
+    rows = {
+        row.id: row
+        for row in session.scalars(
+            select(Camera)
+            .where(Camera.id.in_(ids))
+            .order_by(Camera.id)
+            .with_for_update(key_share=True)
+        )
+    }
+    deleted = set(queries.deleted_cameras(session, agent.id, ids))
+    for cam in body.cameras:
+        if cam.id in deleted:
+            continue
+        row = rows.get(cam.id)
+        if row is None:
+            row = rows[cam.id] = Camera(id=cam.id, source="edge", enabled=True)
+            session.add(row)
+        elif row.deleted_at is not None:
+            # Deleted from another agent: this one's camera of the same id takes the row.
+            queries.restore_camera(row)
+        if row.source == "ui":
+            # Onboarded in the UI: the registry is the source of truth, the
+            # edge config file does not get to overwrite it.
+            row.last_seen_at = now
+            continue
+        if not row.details_from_ui:
+            row.name = cam.name
+            row.location = cam.location.description
+            row.lat = cam.location.lat
+            row.lon = cam.location.lon
+        row.adapter = cam.adapter
+        row.agent_id = agent.id
+        row.analytics_alpr = cam.analytics_alpr
+        row.analytics_face = cam.analytics_face
+        row.analytics_police = cam.analytics_police
+        # face_cluster_unknowns is decided in the UI, never by the edge config.
+        row.retention_days = cam.retention_days
+        row.last_seen_at = now
+        row.updated_at = now
+    return HeartbeatOut(agent_id=agent.id, cameras=len(body.cameras))
+
+
+@router.get("/cameras", response_model=CamerasOut)
+def cameras(
+    session: Session = Depends(get_session),  # noqa: B008
+    agent: Agent = Depends(current_agent),  # noqa: B008
+) -> CamerasOut:
+    """Every camera assigned to this agent (or unassigned), with its enabled flag.
+
+    The edge merges this with its config file: a camera onboarded here
+    starts on the edge at the next poll, and a disabled one stops. A camera
+    deleted from this agent is listed as disabled, so an edge whose config
+    file still has it stops running it.
+    """
+    rows = session.scalars(
+        select(Camera)
+        .where((Camera.agent_id == agent.id) | (Camera.agent_id.is_(None)))
+        .where(Camera.deleted_at.is_(None))
+        .order_by(Camera.id)
+    )
+    listed = [
+        CameraOut(id=row.id, enabled=row.enabled, source=row.source, config=row.edge_config())
+        for row in rows
+    ]
+    deleted = queries.deleted_cameras(session, agent.id)
+    listed += [CameraOut(id=gone, enabled=False, source="edge", config={}) for gone in deleted]
+    return CamerasOut(cameras=listed)
+
+
+@router.get("/plates", response_model=PlateListsOut)
+def plates(
+    session: Session = Depends(get_session),  # noqa: B008
+    _agent: Agent = Depends(current_agent),  # noqa: B008
+) -> PlateListsOut:
+    """Hot lists and ignore entries decided in the UI; the edge merges them with hotlist.yaml."""
+    hotlists, ignore = queries.plate_lists(session)
+    return PlateListsOut(
+        hotlists=[HotlistOut(name=n, plates=p, note=note) for n, p, note in hotlists], ignore=ignore
+    )
+
+
+@router.post("/uploads", response_model=UploadOut)
+def uploads(
+    body: UploadRequest,
+    storage: Storage = Depends(get_storage),  # noqa: B008
+    _agent: Agent = Depends(current_agent),  # noqa: B008
+) -> UploadOut:
+    """Presigned PUT URLs for an event's images; the edge uploads straight to S3."""
+    keys: dict[str, str] = {
+        str(name): event_key(body.camera_id, body.started_at, str(body.event_id), name)
+        for name in body.files
+    }
+    urls = {name: storage.presign_put(key) for name, key in keys.items()}
+    return UploadOut(urls=urls, keys=keys, expires_in=storage.ttl)
+
+
+@router.post("/events", response_model=EventOut, status_code=201)
+def create_event(
+    body: EventIn,
+    request: Request,
+    *,
+    session: Session = Depends(get_session),  # noqa: B008
+    agent: Agent = Depends(current_agent),  # noqa: B008
+    jobs: JobQueue | NullQueue = Depends(get_jobs),  # noqa: B008
+    storage: Storage = Depends(get_storage),  # noqa: B008
+) -> EventOut:
+    """Store an event. Posting the same event id twice is harmless.
+
+    An event from a deleted camera is dropped along with the images uploaded
+    for it, and answered as done so the edge does not keep retrying it.
+    """
+    if session.get(Event, body.event_id) is not None:
+        return EventOut(event_id=body.event_id, created=False)
+    for name, key in body.keys.items():
+        # Only the keys /uploads issued for this event: an agent must not point
+        # an event at another object, which deleting the event would remove.
+        if name not in IMAGE_NAMES or key != event_key(
+            body.camera_id, body.started_at, str(body.event_id), name
+        ):
+            raise HTTPException(status_code=422, detail=f"key for {name} is not this event's")
+    # The camera's row is locked before the deleted ids are read: a delete
+    # either waits for this event, which is then kept, or finishes first and
+    # the event is dropped here, never stored against a deleted camera.
+    camera = session.scalar(
+        select(Camera).where(Camera.id == body.camera_id).with_for_update(read=True, key_share=True)
+    )
+    if queries.deleted_cameras(session, agent.id, [body.camera_id]):
+        if body.keys:
+            storage.delete(list(body.keys.values()))
+        log.info(
+            "event dropped, camera deleted",
+            extra={"event_id": str(body.event_id), "camera": body.camera_id},
+        )
+        return EventOut(event_id=body.event_id, created=False)
+    if camera is None:
+        camera = Camera(id=body.camera_id, agent_id=agent.id, retention_days=30)
+        session.add(camera)
+    elif camera.deleted_at is not None:
+        # Deleted from another agent: this one's camera of the same id takes the row.
+        queries.restore_camera(camera).agent_id = agent.id
+    expires = body.expires_at or body.ended_at + timedelta(days=camera.retention_days or 30)
+    event = Event(
+        id=body.event_id,
+        camera_id=body.camera_id,
+        track_id=body.track_id,
+        kind=body.kind,
+        started_at=body.started_at,
+        ended_at=body.ended_at,
+        stream=body.stream,
+        frame_seq=body.frame_seq,
+        hits=body.hits,
+        crop_s3_key=body.keys.get("plate.jpg")
+        or body.keys.get("face.jpg")
+        or body.keys.get("vehicle.jpg"),
+        frame_s3_key=body.keys.get("frame.jpg"),
+        annotated_s3_key=body.keys.get("annotated.jpg"),
+        model_versions={**body.model_versions, "motion": body.motion},
+        thresholds=body.thresholds,
+        expires_at=expires,
+    )
+    if body.plate is not None:
+        event.plate = PlateRead(
+            text=body.plate.text,
+            normalized=body.plate.normalized,
+            confidence=body.plate.ocr_confidence,
+            per_char_conf=body.plate.char_confidences,
+            reads=body.reads,
+        )
+    if body.face is not None and body.kind == "person":
+        settings = request.app.state.settings
+        event.face = FaceMatch(
+            identity_id=None,
+            similarity=None,
+            threshold_used=settings.face_threshold,
+            model_version="pending",
+            bbox=body.face.box,
+            status="pending",
+        )
+    _attach_police(session, event, body)
+    for hit in body.hotlist_hits:
+        event.hotlist_hits.append(
+            HotlistHit(
+                hotlist=hit.hotlist,
+                plate=hit.plate,
+                matched_normalized=hit.normalized,
+                note=hit.note,
+                channels=hit.channels,
+            )
+        )
+    session.add(event)
+    if event.face is not None and body.keys.get("face.jpg"):
+        session.flush()
+        jobs.send(
+            {
+                "type": "face.match",
+                "event_id": str(body.event_id),
+                "camera_id": body.camera_id,
+                "key": body.keys["face.jpg"],
+            }
+        )
+    log.log(
+        logging.WARNING if event.police is not None else logging.INFO,
+        "event stored" if event.police is None else "police vehicle event stored",
+        extra={
+            "event_id": str(body.event_id),
+            "camera": body.camera_id,
+            "hits": len(body.hotlist_hits),
+            **({"police": event.police.markings or event.police.reason} if event.police else {}),
+        },
+    )
+    return EventOut(event_id=body.event_id, created=True)
+
+
+def _attach_police(session: Session, event: Event, body: EventIn) -> None:
+    """Store the police verdict, if any, and tag the event so search and the tag pages find it.
+
+    The edge's verdict (a marking read, or flashing blue lights) comes
+    first; without one, a sighting whose plate an admin tagged ``police``
+    is a police vehicle sighting for that.
+    """
+    police: PoliceIn | None = body.police if body.kind == "vehicle" else None
+    if police is None:
+        plate = event.plate
+        if plate is not None and police_rules.plate_is_police(session, plate.normalized):
+            police_rules.mark_police_plate(event)
+        return
+    event.police = PoliceMatch(
+        score=police.score,
+        reason=police.reason,
+        markings=police.markings,
+        reads=[r.model_dump() for r in police.reads],
+        lights=police.lights.model_dump(),
+        appearance=police.appearance.model_dump() if police.appearance is not None else None,
+        vehicle=police.vehicle.model_dump(),
+    )
+    names = (tags.tag_name(m) for m in ["police", *police.markings])
+    for name in dict.fromkeys(n for n in names if n):
+        event.tags.append(Tag(name=name))
+
+
+CAMERA_ID = r"^[a-z0-9][a-z0-9-]{0,62}$"
+"""A camera id as the heartbeat and the onboarding form accept it."""
+
+
+def _problem(status: int, reason: str, message: str, **headers: str) -> HTTPException:
+    """An error the edge maps back to the SDM client's exceptions by ``reason``."""
+    return HTTPException(
+        status_code=status, detail={"reason": reason, "message": message}, headers=headers or None
+    )
+
+
+def _nest_device(session: Session, agent: Agent, camera_id: str, *, running: bool) -> str:
+    """The SDM device ID behind one of this agent's onboarded Nest cameras.
+
+    Only cameras an admin onboarded in the UI qualify: the device ID comes
+    from the registry, never from the edge, so an agent key can reach the
+    devices an admin picked and nothing else on the Google account.
+
+    Args:
+        session: Database session.
+        agent: The calling agent.
+        camera_id: Camera the edge is running.
+        running: Whether the call starts or keeps a session (refused for a
+            disabled camera); stopping one is always allowed.
+
+    Raises:
+        HTTPException: 404 if no such Nest camera is this agent's (or
+            unassigned), 409 if it is disabled or was not onboarded in the UI.
+    """
+    camera = session.get(Camera, camera_id)
+    if (
+        camera is None
+        or camera.deleted_at is not None
+        or camera.adapter != "nest"
+        or camera.agent_id not in {None, agent.id}
+    ):
+        raise _problem(404, "NOT_FOUND", f"no Nest camera {camera_id} for this agent")
+    if camera.source != "ui" or not camera.device_id:
+        raise _problem(409, "NOT_ONBOARDED", "onboard this Nest camera in the UI at /cameras/nest")
+    if running and not camera.enabled:
+        raise _problem(409, "DISABLED", f"camera {camera_id} is disabled")
+    return camera.device_id
+
+
+def _sdm[T](call: Callable[[], T]) -> T:
+    """Run one SDM call, turning failures into errors the edge understands."""
+    try:
+        return call()
+    except NestNotReadyError as exc:
+        raise _problem(409, "NOT_CONNECTED", str(exc)) from exc
+    except NestStoreError as exc:
+        log.exception("nest secret unavailable")
+        raise _problem(503, "UNAVAILABLE", "nest credentials unavailable") from exc
+    except CameraUnavailableError as exc:
+        raise _problem(409, "FAILED_PRECONDITION", str(exc)) from exc
+    except HttpError as exc:
+        if exc.reason == "RESOURCE_EXHAUSTED":
+            raise _problem(
+                429, exc.reason, "google throttled the command", **{"Retry-After": "60"}
+            ) from exc
+        log.warning("google refused an sdm call: %s", exc)
+        raise _problem(502, exc.reason or "UPSTREAM", "google refused the call") from exc
+    except RuntimeError as exc:
+        # The token provider raises RuntimeError when Google refuses the refresh token.
+        log.warning("nest token refresh failed: %s", exc)
+        raise _problem(502, "UPSTREAM", "google refused the nest grant") from exc
+
+
+def _audit(request: Request, agent: Agent, camera_id: str, action: str) -> None:
+    """One log line per Nest call, so streaming from an unexpected place stands out."""
+    log.info(
+        "nest call",
+        extra={
+            "agent_id": agent.id,
+            "camera": camera_id,
+            "action": action,
+            "client": request.client.host if request.client else "",
+        },
+    )
+
+
+@router.get("/nest/{camera_id}/device", response_model=NestDeviceOut)
+def nest_device(
+    request: Request,
+    response: Response,
+    *,
+    camera_id: str = PathParam(pattern=CAMERA_ID),
+    session: Session = Depends(get_session),  # noqa: B008
+    agent: Agent = Depends(current_agent),  # noqa: B008
+    nest: NestStore = Depends(get_nest),  # noqa: B008
+) -> NestDeviceOut:
+    """What Google reports about one onboarded camera; the edge's health check."""
+    device_id = _nest_device(session, agent, camera_id, running=False)
+    session.commit()  # release the connection before waiting on Google
+    _audit(request, agent, camera_id, "device")
+    response.headers["Cache-Control"] = "no-store"
+    device = _sdm(lambda: nest.device(device_id))
+    return NestDeviceOut(
+        device_type=device.device_type,
+        display_name=device.display_name,
+        protocols=list(device.protocols),
+        max_resolution=device.max_resolution,
+        video_codecs=list(device.video_codecs),
+    )
+
+
+@router.post("/nest/{camera_id}/webrtc/generate", response_model=NestSessionOut)
+def nest_generate(
+    body: NestOfferIn,
+    request: Request,
+    *,
+    response: Response,
+    camera_id: str = PathParam(pattern=CAMERA_ID),
+    session: Session = Depends(get_session),  # noqa: B008
+    agent: Agent = Depends(current_agent),  # noqa: B008
+    nest: NestStore = Depends(get_nest),  # noqa: B008
+) -> NestSessionOut:
+    """Start a WebRTC session with the edge's offer and return Google's answer.
+
+    The refresh token and access tokens stay in the API; the edge gets the
+    SDP answer and the media session ID, which reach this one camera only.
+    """
+    device_id = _nest_device(session, agent, camera_id, running=True)
+    session.commit()
+    _audit(request, agent, camera_id, "generate")
+    response.headers["Cache-Control"] = "no-store"
+    live = _sdm(lambda: nest.generate_webrtc(device_id, body.offer_sdp))
+    return NestSessionOut(
+        answer_sdp=live.answer_sdp,
+        media_session_id=live.media_session_id,
+        expires_at=live.expires_at,
+    )
+
+
+@router.post("/nest/{camera_id}/webrtc/extend", response_model=NestSessionOut)
+def nest_extend(
+    body: NestSessionIn,
+    request: Request,
+    *,
+    response: Response,
+    camera_id: str = PathParam(pattern=CAMERA_ID),
+    session: Session = Depends(get_session),  # noqa: B008
+    agent: Agent = Depends(current_agent),  # noqa: B008
+    nest: NestStore = Depends(get_nest),  # noqa: B008
+) -> NestSessionOut:
+    """Extend a session by another five minutes."""
+    device_id = _nest_device(session, agent, camera_id, running=True)
+    session.commit()
+    _audit(request, agent, camera_id, "extend")
+    response.headers["Cache-Control"] = "no-store"
+    live = _sdm(lambda: nest.extend_webrtc(device_id, body.media_session_id))
+    return NestSessionOut(media_session_id=live.media_session_id, expires_at=live.expires_at)
+
+
+@router.post("/nest/{camera_id}/webrtc/stop", status_code=204)
+def nest_stop(
+    body: NestSessionIn,
+    request: Request,
+    *,
+    camera_id: str = PathParam(pattern=CAMERA_ID),
+    session: Session = Depends(get_session),  # noqa: B008
+    agent: Agent = Depends(current_agent),  # noqa: B008
+    nest: NestStore = Depends(get_nest),  # noqa: B008
+) -> Response:
+    """Stop a session; allowed for a disabled camera so the edge can wind it down."""
+    device_id = _nest_device(session, agent, camera_id, running=False)
+    session.commit()
+    _audit(request, agent, camera_id, "stop")
+    _sdm(lambda: nest.stop_webrtc(device_id, body.media_session_id))
+    return Response(status_code=204)

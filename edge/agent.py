@@ -1,0 +1,1256 @@
+# pylint: disable=too-many-lines  # ~1010 lines; move CameraRunner.samples out when next touched
+"""The edge agent: one camera runner per configured camera, plus metrics.
+
+Each :class:`CameraRunner` owns the RTSP readers for its camera, writes a
+thumbnail of the latest sub-stream frame on a timer, probes the camera's
+management channel on a slower timer, and replaces a reader whose read call
+has wedged. :class:`Agent` wires the runners to the config and the metrics
+endpoint and handles shutdown.
+"""
+
+from __future__ import annotations
+
+import functools
+import logging
+import threading
+import time
+from collections.abc import Callable
+from importlib import metadata
+from pathlib import Path
+from typing import assert_never
+
+from edge.adapters.base import (
+    CameraAdapter,
+    CaptureSource,
+    HealthStatus,
+    MissingCredentialsError,
+    StreamProfile,
+    mask_url,
+)
+from edge.adapters.dahua import DahuaCamera
+from edge.adapters.generic import GenericCamera
+from edge.adapters.nest import ApiSdm, NestCamera
+from edge.alerts import AlertDispatcher, AlertSender, EmailSender, SlackSender, WebhookSender
+from edge.alpr import AlprWorker, BackendFactory, PlateEventStore, default_backend
+from edge.api_client import ApiClient, EventSpool, Uplink
+from edge.capture import CaptureFactory, StreamReader, open_ffmpeg_capture
+from edge.config import (
+    AgentConfig,
+    AlertConfig,
+    ApiConfig,
+    CameraConfig,
+    DahuaCameraConfig,
+    EdgeConfig,
+    EmailAlertConfig,
+    GenericCameraConfig,
+    NestCameraConfig,
+    SlackAlertConfig,
+    StreamPolicy,
+    WebhookAlertConfig,
+    camera_from_registry,
+)
+from edge.detect import CATEGORIES, DetectionWorker, ObjectBackendFactory, default_object_backend
+from edge.faces import FaceBackendFactory, FaceEventStore, FaceWorker, default_face_backend
+from edge.hotlist import HotlistWatcher
+from edge.metrics import MetricsServer, Sample
+from edge.parking_store import ParkedCarStore
+from edge.police import (
+    AlertCooldown,
+    PoliceEventStore,
+    PoliceWorker,
+    TextBackendFactory,
+    default_text_backend,
+)
+from edge.thumbnail import ThumbnailWriter
+from edge.watchdog import HEALTH_FILE, Activity, Watchdog
+
+log = logging.getLogger(__name__)
+
+AdapterFactory = Callable[[CameraConfig], CameraAdapter]
+
+VEHICLE_PRESENCE_S = 2.0
+"""Seconds after the last confirmed plate read during which a vehicle counts as in frame."""
+
+CAMERAS_STOP_S = 20.0
+"""Seconds ``Agent.stop`` waits, for all cameras together, for their runners and workers.
+
+The workers' last events and alerts (a police alert the cooldown held, a
+hot list hit from a final track) are queued as they stop, so the dispatcher
+is stopped only after them. With ``ALERTS_STOP_S`` this stays inside the
+edge container's ``stop_grace_period`` (infra/edge/compose.yml)."""
+ALERTS_STOP_S = 15.0
+"""Seconds ``Agent.stop`` gives the dispatcher to deliver what is queued."""
+
+EVENT_ROOTS = ("alpr", "faces", "police")
+"""Directories under the data dir that hold ``<camera>/<event>/`` records, one per event kind."""
+
+
+def event_roots(data_dir: Path) -> list[Path]:
+    """Every directory the spool scans for unsent events."""
+    return [data_dir / name for name in EVENT_ROOTS]
+
+
+_nest_sources: dict[tuple[str, str], ApiSdm] = {}
+_nest_lock = threading.Lock()
+
+
+def nest_source(api: ApiConfig) -> ApiSdm:
+    """The API-backed SDM client every Nest camera of this agent shares.
+
+    The API holds the Google account and makes every SDM call; one shared
+    client keeps one HTTP connection pool to it.
+    """
+    key = (api.url, api.key_env)
+    with _nest_lock:
+        if key not in _nest_sources:
+            _nest_sources[key] = ApiSdm(ApiClient(api.url, api.key_env))
+        return _nest_sources[key]
+
+
+def build_adapter(config: CameraConfig, api: ApiConfig | None = None) -> CameraAdapter:
+    """Create the adapter a camera config asks for, with credentials from the environment.
+
+    Args:
+        config: One camera entry from the edge config.
+        api: The API Nest cameras stream through; Nest needs it.
+
+    Returns:
+        A ready adapter.
+
+    Raises:
+        MissingCredentialsError: If the named environment variables are unset,
+            or a Nest camera runs without an API.
+    """
+    if isinstance(config, DahuaCameraConfig):
+        return DahuaCamera.from_env(
+            config.id,
+            config.host,
+            env_prefix=config.credentials_env,
+            rtsp_port=config.rtsp_port,
+            http_port=config.http_port,
+            channel=config.channel,
+        )
+    if isinstance(config, GenericCameraConfig):
+        return GenericCamera.from_env(config.id, config.sub_url_env, config.main_url_env)
+    if isinstance(config, NestCameraConfig):
+        if api is None:
+            msg = f"camera {config.id}: Nest cameras stream through the API; set api"
+            raise MissingCredentialsError(msg)
+        return NestCamera(config.id, config.device_id, nest_source(api))
+    assert_never(config)
+
+
+def camera_payload(config: CameraConfig) -> dict[str, object]:
+    """What the heartbeat tells the API about a camera."""
+    return {
+        "id": config.id,
+        "name": config.name,
+        "location": {
+            "description": config.location.description,
+            "lat": config.location.lat,
+            "lon": config.location.lon,
+        },
+        "adapter": config.adapter,
+        "retention_days": config.retention_days,
+        "analytics_alpr": config.analytics.alpr,
+        "analytics_face": config.analytics.face,
+        "analytics_police": config.analytics.police,
+    }
+
+
+def build_uplink(
+    api: ApiConfig | None,
+    spool: EventSpool,
+    name: str,
+    cameras: list[CameraConfig] | Callable[[], list[CameraConfig]],
+    *,
+    on_registry: Callable[[list[dict[str, object]]], None] | None = None,
+    on_plates: Callable[[dict[str, object]], None] | None = None,
+) -> Uplink | None:
+    """Create the uplink thread when an API is configured.
+
+    Args:
+        api: Where the API is and which variable holds the agent key.
+        spool: Events waiting to be sent.
+        name: The agent's name, sent with every heartbeat.
+        cameras: The cameras each heartbeat reports, or a function that
+            returns them at the time of each heartbeat.
+        on_registry: Called after each heartbeat with the API's cameras.
+        on_plates: Called after each heartbeat with the UI's hot lists.
+
+    Returns:
+        The uplink thread, not started, or None when no API is configured.
+
+    Raises:
+        ValueError: If the agent key variable is unset.
+    """
+    if api is None:
+        return None
+    client = ApiClient(api.url, api.key_env)
+    listed = cameras if callable(cameras) else functools.partial(list, cameras)
+    return Uplink(
+        client,
+        spool,
+        {"name": name, "version": metadata.version("lechuza")},
+        lambda: [camera_payload(c) for c in listed()],
+        on_registry=on_registry,
+        on_plates=on_plates,
+        heartbeat_s=api.heartbeat_s,
+    )
+
+
+def build_senders(configs: list[AlertConfig]) -> list[AlertSender]:
+    """Build alert channels from config; URLs and passwords come from the environment.
+
+    Raises:
+        ValueError: If a named environment variable is unset.
+    """
+    senders: list[AlertSender] = []
+    for cfg in configs:
+        if isinstance(cfg, SlackAlertConfig):
+            senders.append(SlackSender(cfg.url_env))
+        elif isinstance(cfg, WebhookAlertConfig):
+            senders.append(WebhookSender(cfg.url_env))
+        elif isinstance(cfg, EmailAlertConfig):
+            senders.append(
+                EmailSender(
+                    cfg.smtp_host,
+                    cfg.smtp_port,
+                    cfg.from_addr,
+                    cfg.to,
+                    username_env=cfg.username_env,
+                    password_env=cfg.password_env,
+                    starttls=cfg.starttls,
+                )
+            )
+    return senders
+
+
+class CameraRunner(threading.Thread):
+    """Supervise one camera's streams and periodic work.
+
+    Args:
+        config: The camera's config entry.
+        settings: Host-wide agent settings.
+        adapter: Adapter built for the camera.
+        capture_factory: How RTSP sessions are opened; tests inject a fake. An
+            adapter that opens its own sessions (Nest) is used instead of the
+            FFmpeg default.
+        backend_factory: Builds the ALPR models when ``analytics.alpr`` is on.
+        object_backend_factory: Builds the vehicle/person detector.
+        face_backend_factory: Builds the face detector when ``analytics.face`` is on.
+        text_backend_factory: Builds the text reader when ``analytics.police`` is on.
+        spool: Shared queue of events to send to the API.
+        hotlists: Shared hot list source.
+        alerts: Shared alert dispatcher.
+        event_url: Base of the event pages linked from alerts (``ApiConfig.event_url``).
+        police_cooldown: The camera's police alert cooldown, which outlives this runner.
+        clock: Monotonic clock, injectable for tests.
+    """
+
+    def __init__(  # pylint: disable=too-many-locals  # one parameter per shared service
+        self,
+        config: CameraConfig,
+        settings: AgentConfig,
+        adapter: CameraAdapter,
+        *,
+        capture_factory: CaptureFactory = open_ffmpeg_capture,
+        backend_factory: BackendFactory = default_backend,
+        object_backend_factory: ObjectBackendFactory = default_object_backend,
+        face_backend_factory: FaceBackendFactory = default_face_backend,
+        text_backend_factory: TextBackendFactory = default_text_backend,
+        spool: EventSpool | None = None,
+        hotlists: HotlistWatcher | None = None,
+        alerts: AlertDispatcher | None = None,
+        event_url: str = "",
+        police_cooldown: AlertCooldown | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        super().__init__(name=f"camera:{config.id}", daemon=True)
+        self.config = config
+        self.settings = settings
+        self.adapter = adapter
+        self.event_url = event_url
+        self.police_cooldown = police_cooldown
+        if isinstance(adapter, CaptureSource) and capture_factory is open_ffmpeg_capture:
+            capture_factory = adapter.open_capture
+        self._factory = capture_factory
+        # Nest has one stream; every profile reads the sub reader.
+        self.single_stream = isinstance(config, NestCameraConfig)
+        self.connect_after_s = (
+            settings.nest_connect_after_s
+            if isinstance(config, NestCameraConfig)
+            else settings.stale_after_s
+        )
+        """Seconds a reader may take to open and to deliver a session's first frame."""
+        self._clock = clock
+        self._stop = threading.Event()
+        self.readers: dict[StreamProfile, StreamReader] = {}
+        self.thumbnail = ThumbnailWriter(
+            self.thumbnail_path(settings.data_dir, config.id), width=settings.thumbnail_width
+        )
+        self.detector: DetectionWorker | None = None
+        if config.detection.enabled:
+            det_profile = StreamProfile(config.detection.stream)
+            self.detector = DetectionWorker(
+                config.id,
+                config.detection,
+                config.zones,
+                lambda: self.reader(det_profile),
+                backend_factory=object_backend_factory,
+                clock=clock,
+            )
+        self.faces: FaceWorker | None = (
+            self._face_worker(spool, face_backend_factory, clock) if config.analytics.face else None
+        )
+        self.police: PoliceWorker | None = (
+            self._police_worker(spool, alerts, text_backend_factory, clock)
+            if config.analytics.police
+            else None
+        )
+        self.alpr: AlprWorker | None = (
+            self._alpr_worker(spool, hotlists, alerts, backend_factory, clock)
+            if config.analytics.alpr
+            else None
+        )
+        self.hung_restarts = 0
+        self.activity = Activity(clock)
+        """Start, ticks, frames and reader replacements, for the watchdog."""
+        self.last_health: HealthStatus | None = None
+        self._last_thumbnail = float("-inf")
+        self._next_health = 0.0
+
+    def _face_worker(
+        self,
+        spool: EventSpool | None,
+        backend_factory: FaceBackendFactory,
+        clock: Callable[[], float],
+    ) -> FaceWorker:
+        config, settings = self.config, self.settings
+        profile = StreamProfile(config.face.stream)
+        return FaceWorker(
+            config.id,
+            config.face,
+            config.zones,
+            lambda: self.reader(profile),
+            persons=self.detector,
+            store=FaceEventStore(
+                settings.data_dir / "faces", config.id, retention_days=config.retention_days
+            ),
+            spool=spool,
+            backend_factory=backend_factory,
+            clock=clock,
+        )
+
+    def _alpr_worker(
+        self,
+        spool: EventSpool | None,
+        hotlists: HotlistWatcher | None,
+        alerts: AlertDispatcher | None,
+        backend_factory: BackendFactory,
+        clock: Callable[[], float],
+    ) -> AlprWorker:
+        config, settings = self.config, self.settings
+        profile = StreamProfile(config.alpr.stream)
+        return AlprWorker(
+            config.id,
+            config.alpr,
+            lambda: self.reader(profile),
+            PlateEventStore(
+                settings.data_dir / "alpr", config.id, retention_days=config.retention_days
+            ),
+            zones=config.zones,
+            hotlists=hotlists,
+            alerts=alerts,
+            spool=spool,
+            parked_store=ParkedCarStore(settings.data_dir / "alpr" / config.id / "parked.db"),
+            camera_name=config.name,
+            location=config.location.description,
+            backend_factory=backend_factory,
+            clock=clock,
+        )
+
+    def _police_worker(
+        self,
+        spool: EventSpool | None,
+        alerts: AlertDispatcher | None,
+        backend_factory: TextBackendFactory,
+        clock: Callable[[], float],
+    ) -> PoliceWorker:
+        config, settings = self.config, self.settings
+        profile = StreamProfile(config.police.stream)
+        return PoliceWorker(
+            config.id,
+            config.police,
+            config.zones,
+            lambda: self.reader(profile),
+            vehicles=self.detector,
+            store=PoliceEventStore(
+                settings.data_dir / "police", config.id, retention_days=config.retention_days
+            ),
+            spool=spool,
+            alerts=alerts,
+            camera_name=config.name,
+            location=config.location.description,
+            event_url=self.event_url,
+            cooldown=self.police_cooldown,
+            backend_factory=backend_factory,
+            clock=clock,
+        )
+
+    @staticmethod
+    def thumbnail_path(data_dir: Path, camera_id: str) -> Path:
+        """Where the latest thumbnail for ``camera_id`` lives under ``data_dir``."""
+        return data_dir / "thumbs" / camera_id / "latest.jpg"
+
+    def reader(self, profile: StreamProfile) -> StreamReader | None:
+        """The reader serving ``profile``, or ``None`` while it is not open."""
+        if self.single_stream:
+            profile = StreamProfile.SUB
+        return self.readers.get(profile)
+
+    def profiles(self) -> list[StreamProfile]:
+        """Streams this runner keeps open continuously."""
+        profiles = [StreamProfile.SUB]
+        if self.config.main_stream is StreamPolicy.ALWAYS and not self.single_stream:
+            profiles.append(StreamProfile.MAIN)
+        return profiles
+
+    def stop(self, timeout: float | None = 15.0) -> None:
+        """Stop the runner and its readers.
+
+        Args:
+            timeout: Seconds to wait for the runner thread.
+        """
+        self.request_stop()
+        if self.is_alive() and threading.current_thread() is not self:
+            self.join(timeout)
+
+    def request_stop(self) -> None:
+        """Tell the runner to stop without waiting; it stops its workers as it ends."""
+        self._stop.set()
+
+    def workers(self) -> list[threading.Thread]:
+        """The analysis threads this camera runs (detection, ALPR, faces, police)."""
+        return [w for w in (self.detector, self.alpr, self.faces, self.police) if w is not None]
+
+    def stream_silence(self, now: float | None = None) -> dict[str, float]:
+        """Seconds since each kept-open stream last delivered a frame; see :class:`Activity`."""
+        latest: dict[str, float | None] = {}
+        for profile in self.profiles():
+            reader = self.readers.get(profile)
+            frame = reader.latest() if reader is not None else None
+            latest[profile.value] = None if frame is None else frame.monotonic
+        return self.activity.silence(latest, now)
+
+    def run(self) -> None:
+        """Start readers, then loop over supervision, thumbnails, and health."""
+        self.activity.started()
+        for profile in self.profiles():
+            self._start_reader(profile)
+        if self.detector is not None:
+            self.detector.start()
+        if self.alpr is not None:
+            self.alpr.start()
+        if self.faces is not None:
+            self.faces.start()
+        if self.police is not None:
+            self.police.start()
+        try:
+            while not self._stop.is_set():
+                self.tick()
+                self._stop.wait(1.0)
+        finally:
+            if self.police is not None:
+                self.police.stop()
+            if self.faces is not None:
+                self.faces.stop()
+            if self.alpr is not None:
+                self.alpr.stop()
+            if self.detector is not None:
+                self.detector.stop()
+            for reader in self.readers.values():
+                reader.stop()
+
+    def tick(self) -> None:
+        """One pass of supervision and timed work; called once a second."""
+        self._supervise()
+        now = self._clock()
+        if self._thumbnail_due(now):
+            self._last_thumbnail = now
+            self._write_thumbnail()
+        if now >= self._next_health:
+            self._next_health = now + self.settings.health_interval_s
+            self._probe_health()
+        self.activity.ticked()
+
+    def _start_reader(self, profile: StreamProfile) -> StreamReader:
+        url = self.adapter.stream_url(profile)
+        reader = StreamReader(
+            f"{self.config.id}/{profile.value}",
+            url,
+            capture_factory=self._factory,
+            clock=self._clock,
+        )
+        self.readers[profile] = reader
+        reader.start()
+        log.info(
+            "stream session started",
+            extra={"camera": self.config.id, "stream": profile.value, "url": mask_url(url)},
+        )
+        return reader
+
+    def _supervise(self) -> None:
+        for profile, reader in list(self.readers.items()):
+            if reader.stalled(self.settings.stale_after_s, self.connect_after_s):
+                log.error(
+                    "stream wedged, replacing reader",
+                    extra={"camera": self.config.id, "stream": profile.value},
+                )
+                reader.abandon()
+                self._count_restart()
+                self._start_reader(profile)
+            elif not reader.is_alive() and not self._stop.is_set():
+                log.error(
+                    "stream reader died, restarting",
+                    extra={"camera": self.config.id, "stream": profile.value},
+                )
+                self._count_restart()
+                self._start_reader(profile)
+
+    def _count_restart(self) -> None:
+        self.hung_restarts += 1
+        self.activity.restarted()
+
+    def _thumbnail_due(self, now: float) -> bool:
+        policy = self.settings.thumbnails
+        if policy == "off" or now - self._last_thumbnail < self.settings.thumbnail_interval_s:
+            return False
+        if policy == "always":
+            return True
+        return self._something_present(now)
+
+    def _something_present(self, now: float) -> bool:
+        """Whether a configured trigger (vehicle, person) is in frame right now."""
+        triggers = self.settings.thumbnail_triggers
+        if self.detector is not None and any(self.detector.present(c, now) for c in triggers):
+            return True
+        # A confirmed plate track is a vehicle even if the detector missed it.
+        if (
+            "vehicle" in triggers
+            and self.alpr is not None
+            and self.alpr.last_vehicle_at is not None
+        ):
+            return now - self.alpr.last_vehicle_at <= VEHICLE_PRESENCE_S
+        return False
+
+    def _write_thumbnail(self) -> None:
+        reader = self.readers.get(StreamProfile.SUB)
+        latest = reader.latest() if reader else None
+        if latest is None:
+            log.debug("no frame yet for thumbnail", extra={"camera": self.config.id})
+            return
+        age = self._clock() - latest.monotonic
+        if age > self.settings.stale_after_s:
+            log.warning(
+                "skipping thumbnail, latest frame is stale",
+                extra={"camera": self.config.id, "frame_age_s": round(age, 1)},
+            )
+            return
+        try:
+            size = self.thumbnail.write(latest.image)
+        except OSError, ValueError:
+            log.exception("thumbnail write failed", extra={"camera": self.config.id})
+            return
+        log.info(
+            "thumbnail written",
+            extra={"camera": self.config.id, "bytes": size, "frame_seq": latest.seq},
+        )
+
+    def _probe_health(self) -> None:
+        self.last_health = self.adapter.health()
+        status = self.last_health
+        log.log(
+            logging.INFO if status.ok else logging.WARNING,
+            "camera health",
+            extra={
+                "camera": self.config.id,
+                "ok": status.ok,
+                "model": status.model,
+                "firmware": status.firmware,
+                "latency_ms": None if status.latency_ms is None else round(status.latency_ms, 1),
+                "detail": status.detail,
+                # The probe only proves the camera answers; this shows whether video arrives.
+                "frame_silence_s": {k: round(v, 1) for k, v in self.stream_silence().items()},
+            },
+        )
+
+    def samples(self) -> list[Sample]:
+        """Metrics for this camera's readers and timers."""
+        out: list[Sample] = []
+        for profile, reader in self.readers.items():
+            stats = reader.stats()
+            labels = {"camera": self.config.id, "stream": profile.value}
+            out.extend(
+                (
+                    Sample(
+                        "lechuza_frames_decoded_total",
+                        stats.frames,
+                        "counter",
+                        "Frames decoded",
+                        labels,
+                    ),
+                    Sample(
+                        "lechuza_rtsp_reconnects_total",
+                        stats.reconnects,
+                        "counter",
+                        "RTSP reconnects",
+                        labels,
+                    ),
+                    Sample(
+                        "lechuza_decode_fps",
+                        stats.fps,
+                        "gauge",
+                        "Decode rate over recent frames",
+                        labels,
+                    ),
+                    Sample(
+                        "lechuza_stream_connected",
+                        float(stats.connected),
+                        "gauge",
+                        "RTSP session open",
+                        labels,
+                    ),
+                    Sample(
+                        "lechuza_last_frame_age_seconds",
+                        -1.0 if stats.last_frame_age_s is None else stats.last_frame_age_s,
+                        "gauge",
+                        "Seconds since the last decoded frame (-1 before the first)",
+                        labels,
+                    ),
+                )
+            )
+        camera = {"camera": self.config.id}
+        out.append(
+            Sample(
+                "lechuza_thumbnails_written_total",
+                self.thumbnail.written,
+                "counter",
+                "Thumbnails written",
+                camera,
+            )
+        )
+        out.append(
+            Sample(
+                "lechuza_reader_hung_restarts_total",
+                self.hung_restarts,
+                "counter",
+                "Readers replaced after wedging",
+                camera,
+            )
+        )
+        if self.detector is not None:
+            det = self.detector.stats()
+            out.append(
+                Sample(
+                    "lechuza_detection_frames_analysed_total",
+                    det.frames_analysed,
+                    "counter",
+                    "Frames run through object detection",
+                    camera,
+                )
+            )
+            out.append(
+                Sample(
+                    "lechuza_detection_inference_ms",
+                    det.inference_ms,
+                    "gauge",
+                    "Object detection time per analysed frame (EWMA)",
+                    camera,
+                )
+            )
+            out.append(
+                Sample(
+                    "lechuza_detector_ready",
+                    -1.0 if det.failed else float(det.ready),
+                    "gauge",
+                    "Object detector loaded (1), loading (0), failed (-1)",
+                    camera,
+                )
+            )
+            out.append(
+                Sample(
+                    "lechuza_detection_parked_objects",
+                    det.parked_now,
+                    "gauge",
+                    "Detected objects judged parked (still) in the last frame",
+                    camera,
+                )
+            )
+            for category in CATEGORIES:
+                labels = {**camera, "category": category}
+                out.append(
+                    Sample(
+                        "lechuza_detections_total",
+                        det.detections[category],
+                        "counter",
+                        "Objects detected inside the zones",
+                        labels,
+                    )
+                )
+                out.append(
+                    Sample(
+                        "lechuza_present",
+                        float(det.present[category]),
+                        "gauge",
+                        "Category currently in frame",
+                        labels,
+                    )
+                )
+        if self.alpr is not None:
+            alpr = self.alpr.stats()
+            out.extend(
+                (
+                    Sample(
+                        "lechuza_alpr_frames_analysed_total",
+                        alpr.frames_analysed,
+                        "counter",
+                        "Frames run through plate detection",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_alpr_reads_total",
+                        alpr.reads,
+                        "counter",
+                        "Plate reads above thresholds",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_alpr_events_total",
+                        alpr.events,
+                        "counter",
+                        "Plate events written",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_alpr_inference_ms",
+                        alpr.inference_ms,
+                        "gauge",
+                        "Detection plus OCR time per analysed frame (EWMA)",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_alpr_tracks_active",
+                        alpr.tracks_active,
+                        "gauge",
+                        "Plates currently being tracked",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_alpr_ready",
+                        -1.0 if alpr.failed else float(alpr.ready),
+                        "gauge",
+                        "Models loaded (1), loading (0), failed (-1)",
+                        camera,
+                    ),
+                )
+            )
+            out.append(
+                Sample(
+                    "lechuza_alpr_parked_suppressed_total",
+                    alpr.parked_suppressed,
+                    "counter",
+                    "Tracks of an already-reported parked car, not emitted",
+                    camera,
+                )
+            )
+            out.append(
+                Sample(
+                    "lechuza_alpr_parked_cars",
+                    alpr.parked_cars,
+                    "gauge",
+                    "Cars currently believed parked",
+                    camera,
+                )
+            )
+            out.append(
+                Sample(
+                    "lechuza_alpr_rejected_reads_total",
+                    alpr.rejected,
+                    "counter",
+                    "Plate reads rejected by the format rules",
+                    camera,
+                )
+            )
+            out.append(
+                Sample(
+                    "lechuza_alpr_ignored_reads_total",
+                    alpr.ignored,
+                    "counter",
+                    "Plate reads dropped by the ignore list",
+                    camera,
+                )
+            )
+            out.append(
+                Sample(
+                    "lechuza_hotlist_hits_total",
+                    self.alpr.hotlist_hits,
+                    "counter",
+                    "Plate events that matched a hot list",
+                    camera,
+                )
+            )
+        if self.faces is not None:
+            face = self.faces.stats()
+            out.append(
+                Sample(
+                    "lechuza_face_frames_analysed_total",
+                    face.frames_analysed,
+                    "counter",
+                    "Frames searched for faces",
+                    camera,
+                )
+            )
+            out.append(
+                Sample(
+                    "lechuza_face_detections_total",
+                    face.faces,
+                    "counter",
+                    "Faces detected inside the zones",
+                    camera,
+                )
+            )
+            out.append(
+                Sample(
+                    "lechuza_face_events_total",
+                    face.events,
+                    "counter",
+                    "Face events written",
+                    camera,
+                )
+            )
+            out.append(
+                Sample(
+                    "lechuza_face_inference_ms",
+                    face.inference_ms,
+                    "gauge",
+                    "Face detection time per analysed frame (EWMA)",
+                    camera,
+                )
+            )
+            out.append(
+                Sample(
+                    "lechuza_face_ready",
+                    -1.0 if face.failed else float(face.ready),
+                    "gauge",
+                    "Face detector loaded (1), loading (0), failed (-1)",
+                    camera,
+                )
+            )
+        if self.police is not None:
+            police = self.police.stats()
+            out.extend(
+                (
+                    Sample(
+                        "lechuza_police_frames_analysed_total",
+                        police.frames_analysed,
+                        "counter",
+                        "Frames whose vehicles were read for police lettering and lights",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_police_crops_read_total",
+                        police.crops_read,
+                        "counter",
+                        "Vehicle crops run through the text reader",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_police_markings_total",
+                        police.markings,
+                        "counter",
+                        "Text reads that matched a configured police marking",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_police_appearance_scored_total",
+                        police.appearance_scored,
+                        "counter",
+                        "Vehicle crops scored by the appearance encoder (0 when the signal is off)",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_police_events_total",
+                        police.events,
+                        "counter",
+                        "Police vehicle events written",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_police_alerts_total",
+                        police.alerts,
+                        "counter",
+                        "Police vehicle alerts queued for the channels",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_police_alerts_suppressed_total",
+                        police.alerts_suppressed,
+                        "counter",
+                        "Police vehicle events the alert cooldown held and dropped for a newer one",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_police_inference_ms",
+                        police.inference_ms,
+                        "gauge",
+                        "Text reading plus light measurement per analysed frame (EWMA)",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_police_ready",
+                        -1.0 if police.failed else float(police.ready),
+                        "gauge",
+                        "Text reader loaded (1), loading (0), failed (-1)",
+                        camera,
+                    ),
+                )
+            )
+        health = -1.0 if self.last_health is None else float(self.last_health.ok)
+        out.append(
+            Sample(
+                "lechuza_camera_health_ok",
+                health,
+                "gauge",
+                "Last management-channel probe (-1 = not yet)",
+                camera,
+            )
+        )
+        return out
+
+
+class Agent:
+    """Run every configured camera until stopped.
+
+    Args:
+        config: Validated edge configuration.
+        adapter_factory: Builds an adapter per camera; tests inject fakes.
+        capture_factory: Opens RTSP sessions; tests inject fakes.
+        backend_factory: Builds the ALPR models; tests inject fakes.
+        object_backend_factory: Builds the vehicle/person detector; tests inject fakes.
+        face_backend_factory: Builds the face detector; tests inject fakes.
+        text_backend_factory: Builds the text reader for police detection; tests inject fakes.
+        senders: Alert channels; built from ``config.alerts`` when omitted.
+    """
+
+    def __init__(
+        self,
+        config: EdgeConfig,
+        *,
+        adapter_factory: AdapterFactory = build_adapter,
+        capture_factory: CaptureFactory = open_ffmpeg_capture,
+        backend_factory: BackendFactory = default_backend,
+        object_backend_factory: ObjectBackendFactory = default_object_backend,
+        face_backend_factory: FaceBackendFactory = default_face_backend,
+        text_backend_factory: TextBackendFactory = default_text_backend,
+        senders: list[AlertSender] | None = None,
+    ) -> None:
+        self.config = config
+        self.started_at = time.time()
+        self.spool = EventSpool(*event_roots(config.agent.data_dir))
+        self.hotlists = HotlistWatcher(config.hotlist.file, config.hotlist.max_distance)
+        # The heartbeat reads the cameras when it is sent, so a camera onboarded
+        # in the UI is reported once it runs here. Without that the API never
+        # marks it seen and the explanation page leaves it out of its count.
+        self.uplink = build_uplink(
+            config.api,
+            self.spool,
+            config.agent.name,
+            self.reported_cameras,
+            on_registry=self.apply_registry,
+            on_plates=self.hotlists.set_remote,
+        )
+        if self.uplink is None:
+            log.warning("no api configured; events stay on this host")
+        self.alerts = AlertDispatcher(
+            senders if senders is not None else build_senders(config.alerts)
+        )
+        self._police_cooldowns: dict[str, AlertCooldown] = {}
+        """Each camera's police alert cooldown, kept across its runners."""
+        if adapter_factory is build_adapter:
+            adapter_factory = functools.partial(build_adapter, api=config.api)
+        self._adapter_factory = adapter_factory
+        self._capture_factory = capture_factory
+        self._backend_factory = backend_factory
+        self._object_backend_factory = object_backend_factory
+        self._face_backend_factory = face_backend_factory
+        self._text_backend_factory = text_backend_factory
+        self._lock = threading.RLock()
+        self._configs: dict[str, CameraConfig] = {c.id: c for c in config.cameras}
+        self._from_file: frozenset[str] = frozenset(self._configs)
+        self._disabled: set[str] = set()
+        self._runners: dict[str, CameraRunner] = {}
+        for camera in config.cameras:
+            self._runners[camera.id] = self._make_runner(camera)
+        self.metrics: MetricsServer | None = None
+        self.watchdog: Watchdog | None = None
+        self.failure: str | None = None
+        """Why the watchdog asked the agent to exit; ``None`` while healthy."""
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+
+    @property
+    def runners(self) -> list[CameraRunner]:
+        """Runners that currently exist (enabled cameras)."""
+        with self._lock:
+            return list(self._runners.values())
+
+    def reported_cameras(self) -> list[CameraConfig]:
+        """The cameras a heartbeat reports, read when it is sent.
+
+        Every camera in the config file is reported, as before, since the
+        heartbeat is what creates its row in the API. A camera onboarded in
+        the UI is reported only while it runs here: the API counts a camera
+        as running from its heartbeats.
+
+        Returns:
+            The config-file cameras, then the running UI-onboarded ones.
+        """
+        with self._lock:
+            return [
+                cam
+                for cam_id, cam in self._configs.items()
+                if cam_id in self._from_file or cam_id in self._runners
+            ]
+
+    @staticmethod
+    def _stop_cameras(runners: list[CameraRunner], budget_s: float = CAMERAS_STOP_S) -> None:
+        """Stop every runner and wait, within one budget, for it and its workers to end.
+
+        All are told first, so they wind down together; the wait covers the
+        workers too, since a runner that is slow to end must not let the
+        dispatcher stop before its workers have queued their last alerts.
+        """
+        for runner in runners:
+            runner.request_stop()
+        deadline = time.monotonic() + budget_s
+        for runner in runners:
+            for thread in (runner, *runner.workers()):
+                if thread.is_alive() and thread is not threading.current_thread():
+                    thread.join(max(0.0, deadline - time.monotonic()))
+        late = [r.config.id for r in runners if any(t.is_alive() for t in (r, *r.workers()))]
+        if late:
+            log.warning(
+                "cameras still stopping; their last alerts may not be sent",
+                extra={"cameras": late, "budget_s": budget_s},
+            )
+
+    def _make_runner(self, camera: CameraConfig) -> CameraRunner:
+        # Here rather than at start-up, so a camera from the registry is checked too.
+        if camera.analytics.police and camera.police.alert and not self.alerts.senders:
+            log.warning(
+                "police.alert is on but no alert channels are configured; nothing will be sent",
+                extra={"camera": camera.id},
+            )
+        return CameraRunner(
+            camera,
+            self.config.agent,
+            self._adapter_factory(camera),
+            capture_factory=self._capture_factory,
+            backend_factory=self._backend_factory,
+            object_backend_factory=self._object_backend_factory,
+            face_backend_factory=self._face_backend_factory,
+            text_backend_factory=self._text_backend_factory,
+            spool=self.spool,
+            hotlists=self.hotlists,
+            alerts=self.alerts,
+            event_url=self.config.api.event_url if self.config.api is not None else "",
+            police_cooldown=self._police_cooldowns.setdefault(camera.id, AlertCooldown()),
+        )
+
+    def apply_registry(self, registry: list[dict[str, object]]) -> None:
+        """Reconcile running cameras with the API's registry.
+
+        A camera onboarded in the UI starts here; one disabled there stops;
+        one re-enabled starts again. Cameras from the config file keep their
+        local settings but obey the registry's enabled flag.
+
+        Args:
+            registry: Rows from ``GET /v1/agent/cameras``.
+        """
+        if self._stop.is_set():
+            return
+        for row in registry:
+            camera_id = str(row.get("id", ""))
+            enabled = bool(row.get("enabled", True))
+            with self._lock:
+                known = self._configs.get(camera_id)
+                if known is None and row.get("source") == "ui":
+                    raw = row.get("config")
+                    try:
+                        known = camera_from_registry(dict(raw) if isinstance(raw, dict) else {})
+                    except ValueError:
+                        log.exception("registry camera rejected", extra={"camera": camera_id})
+                        continue
+                    self._configs[camera_id] = known
+                    log.info("camera onboarded from registry", extra={"camera": camera_id})
+                if known is None:
+                    continue
+                runner = self._runners.get(camera_id)
+                if not enabled and runner is not None:
+                    log.info("camera disabled in registry, stopping", extra={"camera": camera_id})
+                    del self._runners[camera_id]
+                    self._disabled.add(camera_id)
+                    runner.stop()
+                elif enabled and runner is None:
+                    log.info("camera enabled in registry, starting", extra={"camera": camera_id})
+                    self._disabled.discard(camera_id)
+                    try:
+                        runner = self._make_runner(known)
+                    except Exception:  # pylint: disable=broad-exception-caught
+                        # Missing credentials on this host: report, keep the rest running.
+                        log.exception("camera could not start", extra={"camera": camera_id})
+                        continue
+                    self._runners[camera_id] = runner
+                    runner.start()
+
+    def samples(self) -> list[Sample]:
+        """All metrics: agent uptime plus every runner's samples."""
+        out = [
+            Sample(
+                "lechuza_agent_uptime_seconds",
+                time.time() - self.started_at,
+                "gauge",
+                "Agent uptime",
+            )
+        ]
+        if self.uplink is not None:
+            up = self.uplink.stats()
+            out.append(
+                Sample(
+                    "lechuza_uplink_pending_events",
+                    up.pending,
+                    "gauge",
+                    "Events waiting to be sent to the API",
+                )
+            )
+            out.append(
+                Sample("lechuza_uplink_sent_total", up.sent, "counter", "Events sent to the API")
+            )
+            out.append(
+                Sample(
+                    "lechuza_uplink_failed_total",
+                    up.failed,
+                    "counter",
+                    "Event send attempts that failed",
+                )
+            )
+            out.append(
+                Sample(
+                    "lechuza_uplink_heartbeats_total",
+                    up.heartbeats,
+                    "counter",
+                    "Heartbeats delivered",
+                )
+            )
+        stats = self.alerts.stats()
+        out.append(
+            Sample(
+                "lechuza_alerts_queued_total",
+                stats.queued,
+                "counter",
+                "Alerts queued (hot list hits and police vehicles)",
+            )
+        )
+        out.append(
+            Sample(
+                "lechuza_alerts_delivered_total",
+                stats.delivered,
+                "counter",
+                "Alerts delivered",
+            )
+        )
+        out.append(
+            Sample(
+                "lechuza_alerts_failed_total",
+                stats.failed,
+                "counter",
+                "Alerts dropped after retries",
+            )
+        )
+        if self.watchdog is not None:
+            out.extend(self.watchdog.samples())
+        for runner in self.runners:
+            out.extend(runner.samples())
+        with self._lock:
+            disabled = sorted(self._disabled)
+        enabled_flag = "Camera enabled in the registry"
+        out.extend(
+            Sample("lechuza_camera_enabled", 0.0, "gauge", enabled_flag, {"camera": camera_id})
+            for camera_id in disabled
+        )
+        out.extend(
+            Sample("lechuza_camera_enabled", 1.0, "gauge", enabled_flag, {"camera": r.config.id})
+            for r in self.runners
+        )
+        return out
+
+    def start(self) -> None:
+        """Start the metrics endpoint and every camera runner."""
+        settings = self.config.agent
+        if settings.metrics_enabled:
+            self.metrics = MetricsServer(settings.metrics_bind, settings.metrics_port, self.samples)
+            self.metrics.start()
+        self.alerts.start()
+        if self.uplink is not None:
+            self.spool.scan()
+            self.uplink.start()
+        for runner in self.runners:
+            if not runner.is_alive():
+                runner.start()
+        if settings.watchdog.enabled:
+            self.watchdog = Watchdog(
+                settings.watchdog,
+                runners=lambda: self.runners,
+                services=self._services,
+                health_path=settings.data_dir / HEALTH_FILE,
+                on_fail=self.fail,
+            )
+            self.watchdog.start()
+        log.info(
+            "agent started",
+            extra={"agent": settings.name, "cameras": [r.config.id for r in self.runners]},
+        )
+
+    def _services(self) -> list[threading.Thread]:
+        services: list[threading.Thread] = [self.alerts]
+        if self.uplink is not None:
+            services.append(self.uplink)
+        return services
+
+    def fail(self, reason: str) -> None:
+        """Record why the agent must exit and wake :meth:`wait`; the caller then stops it."""
+        if self.failure is None:
+            self.failure = reason
+        self._wake.set()
+
+    def wait(self, timeout: float | None = None) -> None:
+        """Block until :meth:`stop` or :meth:`fail` is called, or ``timeout`` seconds pass."""
+        self._wake.wait(timeout)
+
+    def stop(self) -> None:
+        """Stop runners and the metrics endpoint; safe to call twice."""
+        if self._stop.is_set():
+            return
+        self._stop.set()
+        self._wake.set()
+        if self.watchdog is not None:
+            self.watchdog.stop()
+        self._stop_cameras(self.runners)
+        if self.alerts.is_alive():
+            self.alerts.stop(ALERTS_STOP_S)
+        if self.metrics is not None:
+            self.metrics.stop()
+        if self.uplink is not None and self.uplink.is_alive():
+            self.uplink.stop()
+        log.info("agent stopped")

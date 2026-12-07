@@ -1,0 +1,28 @@
+# One edge site: the edge agent in a container on any Linux box (amd64 or
+# arm64) or a Mac running Docker. Copy this directory to the box, fill in
+# .env and edge.yaml, then ./update.sh. See infra/edge/README.md.
+services:
+  edge:
+    image: ${EDGE_IMAGE:?set EDGE_IMAGE in .env}
+    restart: unless-stopped
+    # Docker kills the container 10 s after stop by default. The agent waits up
+    # to 20 s for the cameras to queue their last events and alerts and 15 s
+    # for the alerts to go out (edge/agent.py CAMERAS_STOP_S, ALERTS_STOP_S).
+    stop_grace_period: 45s
+    env_file: .env
+    volumes:
+      - ./edge.yaml:/config/edge.yaml:ro
+      # Event store and spool (var/edge) and the downloaded models.
+      - edge-data:/data
+    # The image's own CA bundle covers Let's Encrypt. Only while the API is
+    # on a bare IP with Caddy's internal CA: mount that bundle and point
+    # SSL_CERT_FILE at it in .env.
+    #   - ./aws-ca.pem:/config/aws-ca.pem:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "5"
+
+volumes:
+  edge-data:

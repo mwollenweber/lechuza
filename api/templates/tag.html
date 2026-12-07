@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% from "_camera.html" import seen_by %}
+{% block main %}
+<h2><a href="/tags">Tags</a> · <span class="tag">{{ tag }}</span></h2>
+{% if not (found.identities or found.plates or found.pictures) %}<div class="empty">Nothing carries this tag.</div>{% endif %}
+{% if found.identities %}
+<section class="card">
+  <h3 style="margin:0 0 8px">Identities</h3>
+  <table>
+    {% for i in found.identities %}
+    <tr><td><a href="/identity/{{ i.id }}">{{ i.label }}</a>{% if i.nicknames %} <span class="stat">“{{ i.nicknames }}”</span>{% endif %}</td>{% if signed_in %}<td>{{ i.job }}</td>{% endif %}<td><span class="badge {{ 'correct' if i.kind == 'enrolled' else 'parked' }}">{{ i.kind }}</span></td></tr>
+    {% endfor %}
+  </table>
+</section>
+{% endif %}
+{% if found.plates %}
+<section class="card">
+  <h3 style="margin:0 0 8px">Plates</h3>
+  <p>{% for p in found.plates %}<a class="mono" href="/plate/{{ p }}" style="margin-right:14px">{{ p }}</a>{% endfor %}</p>
+</section>
+{% endif %}
+{% if found.pictures %}
+<section class="card">
+  <h3 style="margin:0 0 8px">Pictures</h3>
+  <table>
+    <tr><th></th><th>when</th><th>camera</th><th>what</th></tr>
+    {% for ev in found.pictures %}
+    <tr>
+      <td class="thumb"><a href="/event/{{ ev.id }}"><img src="/img/{{ ev.id }}/plate.jpg" alt="crop" loading="lazy" style="width:90px;max-height:90px"></a></td>
+      <td>{{ ev.started_at | local }}</td>
+      <td>{{ seen_by(ev.camera) }}</td>
+      <td>{% if ev.plate %}<a class="mono" href="/plate/{{ ev.plate.normalized }}">{{ ev.plate.text }}</a>{% elif ev.face and ev.face.identity %}<a href="/identity/{{ ev.face.identity.id }}">{{ ev.face.identity.label }}</a>{% else %}<span class="stat">{{ 'unknown face' if ev.kind == 'person' else ev.kind }}</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+</section>
+{% endif %}
+{% endblock %}

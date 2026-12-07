@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block main %}
+{% if not plates %}<div class="empty">No plates seen yet.</div>{% else %}
+<section class="card">
+<table>
+  <tr><th>plate</th><th>read as</th><th>sightings</th><th>first seen</th><th>last seen</th><th></th></tr>
+  {% for p in plates %}
+  <tr>
+    <td class="mono"><a href="/plate/{{ p.normalized }}">{{ p.normalized }}</a></td>
+    <td class="mono">{{ p.texts | join(', ') }}</td>
+    <td>{{ p.sightings }}</td>
+    <td>{{ p.first_seen | local }}</td>
+    <td>{{ p.last_seen | local }}</td>
+    <td><a href="/img/{{ p.last_event_id }}/plate.jpg" target="_blank">latest crop</a></td>
+  </tr>
+  {% endfor %}
+</table>
+</section>
+{% endif %}
+{% endblock %}

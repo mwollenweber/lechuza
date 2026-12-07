@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block main %}
+<h2>{{ user.username }} <span class="stat">· {{ user.role }}{% if user.last_login_at %} · last sign-in {{ user.last_login_at | local('%Y-%m-%d %H:%M %Z') }}{% endif %}</span></h2>
+{% if error %}<div class="card" style="border-color:var(--bad)">{{ error }}</div>{% endif %}
+<form class="card onboard" method="post" action="/account/password" style="max-width:420px">
+  <h3 style="margin:0">Change password</h3>
+  <label>Current password <input type="password" name="current" autocomplete="current-password" required></label>
+  <label>New password <input type="password" name="password" autocomplete="new-password" minlength="12" required><small>at least 12 characters; you will sign in again</small></label>
+  <div class="row"><button class="ok" type="submit">Change password</button></div>
+</form>
+{% endblock %}

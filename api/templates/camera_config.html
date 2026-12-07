@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block main %}
+{% if error %}<div class="card" style="border-color:var(--bad)">{{ error }}</div>{% endif %}
+<section class="card">
+  <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap">
+    <span>Status: {% if camera_obj.enabled %}<span class="badge correct">enabled</span>{% else %}<span class="badge wrong">disabled</span>{% endif %}</span>
+    {% if is_admin %}
+    <form method="post" action="/cameras/{{ camera_obj.id }}/enabled" style="display:inline">
+      <input type="hidden" name="back" value="/camera/{{ camera_obj.id }}/config">
+      {% if camera_obj.enabled %}<input type="hidden" name="enabled" value="0"><button class="bad">Disable camera</button>{% else %}<input type="hidden" name="enabled" value="1"><button class="ok">Enable camera</button>{% endif %}
+    </form>
+    {% if not camera_obj.enabled %}<form method="post" action="/cameras/{{ camera_obj.id }}/delete" style="display:inline" data-confirm="Delete {{ camera_obj.name or camera_obj.id }}? Its configuration is removed and it is no longer listed; its sightings stay until they expire.">
+      <button class="bad" type="submit">Delete camera</button>
+    </form>{% endif %}
+    <form method="post" action="/cameras/{{ camera_obj.id }}/cluster" style="display:inline" title="Keeps embeddings of unenrolled faces for a limited time so repeat visitors group under one profile. Off by design; see docs/DESIGN.md.">
+      <input type="hidden" name="back" value="/camera/{{ camera_obj.id }}/config">
+      {% if camera_obj.face_cluster_unknowns %}<input type="hidden" name="enabled" value="0"><button>Stop grouping unknown faces</button>{% else %}<input type="hidden" name="enabled" value="1"><button class="np">Group unknown faces</button>{% endif %}
+    </form>
+    {% else %}
+    <span class="stat">unknown-face grouping {{ 'on' if camera_obj.face_cluster_unknowns else 'off' }}{% if can_sign_in %} · <a href="/login?next={{ path | urlencode }}">sign in</a> as an admin to change this camera{% endif %}</span>
+    {% endif %}
+    <span class="stat">source: {{ 'onboarded in this UI' if camera_obj.source == 'ui' else 'edge config file' }}{% if signed_in %} · agent: {{ camera_obj.agent_id or 'any' }}{% endif %} · last heartbeat: {% if camera_obj.last_seen_at %}{{ camera_obj.last_seen_at | local('%Y-%m-%d %H:%M %Z') }}{% else %}never{% endif %}</span>
+  </div>
+</section>
+{# How a camera is reached (its LAN address, ports, the names of the variables
+   holding its credentials, a Nest device ID, the agents) is for accounts. A
+   visitor gets the summary below for every camera, wherever it was set up. #}
+{% if camera_obj.source == 'ui' and signed_in %}
+<form class="card onboard" method="post" action="/camera/{{ camera_obj.id }}/config">
+  <fieldset {{ '' if is_admin else 'disabled' }} style="display:contents">
+  <fieldset>
+    <legend>Identity</legend>
+    <label>Camera id <input type="text" value="{{ camera_obj.id }}" disabled><small>fixed once onboarded</small></label>
+    <label>Name <input type="text" name="name" value="{{ form.name }}"></label>
+    <label>Location <input type="text" name="location" value="{{ form.location }}"></label>
+    <div class="row">
+      <label>Latitude <input type="text" name="lat" value="{{ form.lat }}"></label>
+      <label>Longitude <input type="text" name="lon" value="{{ form.lon }}"></label>
+    </div>
+  </fieldset>
+  {% include "_camera_connection.html" %}
+  <fieldset>
+    <legend>Processing</legend>
+    <label>Agent
+      <select name="agent_id">
+        <option value="" {{ 'selected' if not form.agent_id else '' }}>any agent</option>
+        {% for a in agents %}<option value="{{ a.id }}" {{ 'selected' if form.agent_id == a.id else '' }}>{{ a.name or a.id }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="check"><input type="checkbox" name="analytics_alpr" value="1" {{ 'checked' if form.analytics_alpr in ('1', 'on', 'true') else '' }}> Plate recognition</label>
+    <label class="check"><input type="checkbox" name="face_cluster_unknowns" value="1" {{ 'checked' if form.face_cluster_unknowns in ('1', 'on', 'true') else '' }}> Group unknown faces into auto identities (keeps embeddings of unenrolled people for a limited time; off by design)</label>
+    <label class="check"><input type="checkbox" name="analytics_face" value="1" {{ 'checked' if form.analytics_face in ('1', 'on', 'true') else '' }}> Face recognition</label>
+    <label>Retention, days <input type="text" name="retention_days" value="{{ form.retention_days }}"></label>
+  </fieldset>
+  </fieldset>
+  {% if is_admin %}<div class="row"><button class="ok" type="submit">Save</button></div>{% endif %}
+  <p class="stat">Changes reach the edge with its next heartbeat; a running camera applies them when it next starts.</p>
+</form>
+{% else %}
+{% if is_admin and camera_obj.source != 'ui' %}
+<form class="card onboard" method="post" action="/camera/{{ camera_obj.id }}/config">
+  <fieldset>
+    <legend>Identity</legend>
+    <label>Camera id <input type="text" value="{{ camera_obj.id }}" disabled><small>set in the edge config file</small></label>
+    <label>Name <input type="text" name="name" value="{{ form.name }}"></label>
+    <label>Location <input type="text" name="location" value="{{ form.location }}"></label>
+    <div class="row">
+      <label>Latitude <input type="text" name="lat" value="{{ form.lat }}"></label>
+      <label>Longitude <input type="text" name="lon" value="{{ form.lon }}"></label>
+    </div>
+  </fieldset>
+  <div class="row"><button class="ok" type="submit">Save</button></div>
+  <p class="stat">{% if camera_obj.details_from_ui %}Name and location were set here; the edge config file no longer overrides them.{% else %}Name and location come from the edge config file until saved here; after that, its values are ignored.{% endif %}</p>
+</form>
+{% endif %}
+<section class="card">
+  <h3 style="margin:0 0 8px">{{ 'Settings' if camera_obj.source == 'ui' else 'Edge settings' }}</h3>
+  <table>
+    <tr><th>adapter</th><td>{{ camera_obj.adapter }}</td></tr>
+    {% if not is_admin %}<tr><th>location</th><td>{{ place(camera_obj) }}{% if signed_in and camera_obj.lat is not none %} ({{ camera_obj.lat }}, {{ camera_obj.lon }}){% endif %}</td></tr>{% endif %}
+    <tr><th>analytics</th><td>{{ 'plates' if camera_obj.analytics_alpr else '' }} {{ 'faces' if camera_obj.analytics_face else '' }} {{ 'police vehicles' if camera_obj.analytics_police else '' }}{% if camera_obj.face_cluster_unknowns %} <span class="badge not_a_plate">grouping unknown faces</span>{% endif %}</td></tr>
+    <tr><th>retention</th><td>{{ camera_obj.retention_days }} days</td></tr>
+  </table>
+  {% if camera_obj.source != 'ui' %}<p class="stat">This camera is defined in its edge agent's config file (edge.local.yaml), which holds its host, credentials variable, analytics, retention, zones and thresholds. Edit those there; enable and disable work from here.</p>{% endif %}
+</section>
+{% endif %}
+{% endblock %}

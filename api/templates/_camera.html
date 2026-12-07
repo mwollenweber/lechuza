@@ -1,0 +1,4 @@
+{# The camera a sighting came from: a link to its page, or only its name once the camera is deleted. #}
+{% macro seen_by(cam) -%}
+{% if cam.deleted_at %}{{ cam.name or cam.id }} <span class="stat">(deleted)</span>{% else %}<a href="/camera/{{ cam.id }}">{{ cam.name or cam.id }}</a>{% endif %}
+{%- endmacro %}

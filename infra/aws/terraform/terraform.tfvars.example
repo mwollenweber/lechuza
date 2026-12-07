@@ -1,0 +1,36 @@
+# Copy to terraform.tfvars (git-ignored) and fill in.
+
+# Home IP, as https://checkip.amazonaws.com reports it, with /32. Only these
+# may use the UI.
+allowed_cidrs = ["203.0.113.7/32"]
+
+# Who may view the UI without signing in. Leave unset to keep it home-only;
+# everyone is ["0.0.0.0/0"]. Viewers cannot sign in or change anything.
+# public_cidrs = ["0.0.0.0/0"]
+
+# Gigabytes of images visitors may be sent in a day (default 20, about $1.80
+# of transfer). 0 sends them pages without pictures.
+# public_image_gb_per_day = 20
+
+# Google Analytics 4 measurement ID for visitors' pages (Admin > Data streams
+# in GA). Unset, it is lechuza's own stream (G-7PREXY6S71, in the Perdido
+# Institute account); "" loads nothing from Google.
+# ga_measurement_id = ""
+
+# Public IP of every edge site, with /32. Only these reach the agent API
+# (/v1/agent/*), and each agent still needs its key. Leave unset while the
+# only edge is at home: it then defaults to allowed_cidrs.
+# agent_cidrs = ["203.0.113.7/32", "198.51.100.20/32"]
+
+# Edge sites that ship their log to CloudWatch (/lechuza/edge), by site id.
+# Each gets its own write-only IAM user; see infra/edge/README.md, "Logs in
+# AWS".
+# edge_log_sites = ["front-gate", "back-lot"]
+
+# Leave empty until the Cloudflare A record exists (DNS only, grey cloud:
+# Caddy must see each client's real IP, not Cloudflare's).
+domain = ""
+# domain = "lechuza.perdidoinstitute.com"
+
+budget_monthly_usd = 50
+budget_email       = ""

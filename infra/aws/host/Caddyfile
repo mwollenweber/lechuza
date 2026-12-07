@@ -1,0 +1,147 @@
+# LECHUZA_SITE is the domain once DNS exists, else the Elastic IP.
+# LECHUZA_TLS_ISSUER is acme (Let's Encrypt, for the domain) or internal
+# (Caddy's own CA for the bare IP; edges then trust its root, docs/DEPLOY.md).
+# LECHUZA_ALLOWED_CIDRS (space-separated) may use the UI in full: view it,
+# sign in, and change things. The home IP.
+# LECHUZA_PUBLIC_CIDRS (space-separated, may be empty) may view the UI and
+# nothing else: GET and HEAD only, and no sign-in page. Empty keeps the UI
+# home-only; 0.0.0.0/0 opens it to everyone.
+# LECHUZA_AGENT_CIDRS (space-separated) may reach the agent API, /v1/agent/*:
+# the public IPs of the edge sites. Agents still authenticate with their own
+# keys; the address check means a leaked key is useless from anywhere else.
+{
+	# Clients send no SNI when they connect to a bare IP; without a default
+	# Caddy cannot pick a certificate and aborts the handshake.
+	default_sni {$LECHUZA_SITE}
+
+	# Error logs carry the request's headers, and Caddy redacts only the
+	# standard credential headers. Edge keys must never reach the logs.
+	log default {
+		exclude http.handlers.rate_limit
+		format filter {
+			wrap json
+			request>headers>X-Agent-Key delete
+		}
+	}
+	# The limiter logs every 429 at INFO. Keep its warnings and errors, but
+	# don't turn a flood of rejected requests into a flood of CloudWatch logs.
+	log rate_limit_warnings {
+		include http.handlers.rate_limit
+		level WARN
+		format filter {
+			wrap json
+			request>headers>X-Agent-Key delete
+		}
+	}
+}
+
+{$LECHUZA_SITE} {
+	tls {
+		issuer {$LECHUZA_TLS_ISSUER}
+	}
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+		-Server
+	}
+	request_body {
+		max_size 25MB
+	}
+
+	@outside_ui {
+		not path /v1/agent/*
+		not remote_ip {$LECHUZA_ALLOWED_CIDRS} {$LECHUZA_PUBLIC_CIDRS}
+	}
+
+	# Everything below runs in this order, as written: route keeps Caddy from
+	# sorting the directives, which rate_limit needs (it has no place in
+	# Caddy's default order).
+	route {
+		respond @outside_ui 403
+
+		# Visitors read; they do not write. Every form in the UI posts, and every
+		# post needs an admin, so a write from anywhere but home is refused here,
+		# before the API reads its body or looks anything up.
+		@visitor_write {
+			not path /v1/agent/*
+			not method GET HEAD
+			not remote_ip {$LECHUZA_ALLOWED_CIDRS}
+		}
+		respond @visitor_write 403
+
+		# Nor do they sign in: with no sign-in page there is no password to
+		# guess and no account to lock out by guessing.
+		@visitor_signin {
+			path /login /login/* /account /account/* /users /users/*
+			not remote_ip {$LECHUZA_ALLOWED_CIDRS}
+		}
+		respond @visitor_signin 403
+
+		@outside_agents {
+			path /v1/agent/*
+			not remote_ip {$LECHUZA_AGENT_CIDRS}
+		}
+		respond @outside_agents 403
+
+		# Tell the API which requests come from an address that may only view,
+		# whatever the client sent in that header, and drop their cookies. A
+		# session started at home is then nobody's anywhere else: its holder
+		# sees what a visitor sees, with no sign-in link and no controls that
+		# the rules above would refuse (api/users.py, view_only).
+		@view_only not remote_ip {$LECHUZA_ALLOWED_CIDRS}
+		request_header @view_only X-Lechuza-View-Only 1
+		request_header @view_only -Cookie
+		@home remote_ip {$LECHUZA_ALLOWED_CIDRS}
+		request_header @home -X-Lechuza-View-Only
+
+		# A coarse cap comes first to bound new per-address limiter state. It
+		# counts rejected pages too; enough traffic from one address can fill it.
+		# Agent requests remain separate. None of the 403s above count here.
+		rate_limit {
+			zone page_ingress {
+				match {
+					not path /v1/agent/*
+				}
+				key all
+				events 3000
+				window 10s
+			}
+		}
+
+		# Keep these handlers separate: the module sorts zones inside a handler,
+		# so a shared zone there could count requests already over an IP's limit.
+		# 450 pages permits the API's 300-request burst plus its 15/s refill.
+		rate_limit {
+			sweep_interval 10s
+			zone pages {
+				match {
+					not path /v1/agent/*
+				}
+				key {remote_host}
+				events 450
+				window 10s
+			}
+			zone agents {
+				match {
+					path /v1/agent/*
+				}
+				key {remote_host}
+				events 500
+				window 10s
+			}
+		}
+		rate_limit {
+			zone all_pages {
+				match {
+					not path /v1/agent/*
+				}
+				key all
+				events 1000
+				window 10s
+			}
+		}
+		reverse_proxy api:8000
+	}
+}

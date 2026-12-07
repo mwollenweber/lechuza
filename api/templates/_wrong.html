@@ -1,0 +1,8 @@
+{# The Wrong button of a plate label form: opens an editor prefilled with the read, Save records it. #}
+{% macro wrong(label, plate) %}
+<details class="wrong">
+  <summary class="bad" title="the OCR misread this plate; type what it should be">Wrong</summary>
+  <input type="text" name="true_text" value="{{ label.true_text if label and label.true_text else (plate.text if plate else '') }}" maxlength="16" placeholder="true plate" autocomplete="off" spellcheck="false" aria-label="true plate" data-enter-clicks>
+  <button class="bad" name="verdict" value="wrong">Save</button>
+</details>
+{% endmacro %}

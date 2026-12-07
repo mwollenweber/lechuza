@@ -1,0 +1,248 @@
+"""Tests for the edge API client, spool and uplink against a mocked API."""
+
+# pylint: disable=redefined-outer-name,too-many-return-statements
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+
+from edge.api_client import ApiClient, ApiError, EventSpool, Uplink
+
+
+def _event_dir(root: Path, camera: str, event_id: str) -> Path:
+    directory = root / camera / event_id
+    directory.mkdir(parents=True)
+    record = {
+        "event_id": event_id,
+        "camera_id": camera,
+        "started_at": "2026-11-05T14:00:00.000+00:00",
+        "ended_at": "2026-11-05T14:00:03.000+00:00",
+        "plate": {"text": "995GXB", "normalized": "995GX8", "ocr_confidence": 0.9},
+    }
+    (directory / "event.json").write_text(json.dumps(record))
+    for name in ("plate.jpg", "frame.jpg", "annotated.jpg"):
+        (directory / name).write_bytes(b"\xff\xd8" + name.encode() + b"\xff\xd9")
+    return directory
+
+
+class FakeApi:
+    """Records what the edge sends; can be told to fail."""
+
+    def __init__(self) -> None:
+        self.heartbeats: list[dict[str, object]] = []
+        self.events: list[dict[str, object]] = []
+        self.puts: dict[str, bytes] = {}
+        self.plates: dict[str, object] = {"hotlists": [], "ignore": []}
+        self.registry: list[dict[str, object]] = []
+        self.heartbeat_status = 200
+        self.fail = False
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        if self.fail:
+            return httpx.Response(503)
+        if request.headers.get("X-Agent-Key") != "k" and request.url.host == "api":
+            return httpx.Response(401)
+        path = request.url.path
+        if path == "/v1/agent/heartbeat":
+            if self.heartbeat_status != 200:
+                return httpx.Response(self.heartbeat_status)
+            self.heartbeats.append(json.loads(request.content))
+            return httpx.Response(200, json={"agent_id": "default", "cameras": 1})
+        if path == "/v1/agent/plates":
+            return httpx.Response(200, json=self.plates)
+        if path == "/v1/agent/cameras":
+            return httpx.Response(200, json={"cameras": self.registry})
+        if path == "/v1/agent/uploads":
+            body = json.loads(request.content)
+            files = body["files"]
+            return httpx.Response(
+                200,
+                json={
+                    "urls": {f: f"http://s3/{body['event_id']}/{f}?sig=1" for f in files},
+                    "keys": {f: f"crops/{body['camera_id']}/{body['event_id']}/{f}" for f in files},
+                    "expires_in": 300,
+                },
+            )
+        if path == "/v1/agent/events":
+            self.events.append(json.loads(request.content))
+            return httpx.Response(201, json={"event_id": "x", "created": True})
+        if request.url.host == "s3" and request.method == "PUT":
+            assert request.headers["content-type"] == "image/jpeg"
+            self.puts[path] = request.content
+            return httpx.Response(200)
+        return httpx.Response(404)
+
+
+@pytest.fixture
+def api(monkeypatch: pytest.MonkeyPatch) -> tuple[FakeApi, ApiClient]:
+    monkeypatch.setenv("LECHUZA_AGENT_KEY", "k")
+    fake = FakeApi()
+    client = ApiClient(
+        "http://api", client=httpx.Client(transport=httpx.MockTransport(fake.handler))
+    )
+    return fake, client
+
+
+def test_key_must_come_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LECHUZA_AGENT_KEY", raising=False)
+    with pytest.raises(ValueError, match="LECHUZA_AGENT_KEY"):
+        ApiClient("http://api")
+
+
+def test_send_event_uploads_images_then_posts_record(
+    tmp_path: Path, api: tuple[FakeApi, ApiClient]
+) -> None:
+    fake, client = api
+    directory = _event_dir(tmp_path, "front", "01a1a83b-512b-7635-a7f7-ff282a5c8a15")
+    assert client.send_event(directory) == "01a1a83b-512b-7635-a7f7-ff282a5c8a15"
+    assert len(fake.puts) == 3
+    record = fake.events[0]
+    assert (
+        record["keys"]["plate.jpg"] == "crops/front/01a1a83b-512b-7635-a7f7-ff282a5c8a15/plate.jpg"
+    )
+    assert record["plate"]["text"] == "995GXB"
+
+
+def test_failures_raise_api_error(tmp_path: Path, api: tuple[FakeApi, ApiClient]) -> None:
+    fake, client = api
+    fake.fail = True
+    with pytest.raises(ApiError, match="503"):
+        client.send_event(_event_dir(tmp_path, "front", "01a1a83b-512b-7635-a7f7-ff282a5c8a16"))
+    with pytest.raises(ApiError, match="503"):
+        client.heartbeat({"name": "x"}, [])
+
+
+def test_spool_scan_skips_sent(tmp_path: Path) -> None:
+    root = tmp_path / "alpr"
+    a = _event_dir(root, "front", "01a1a83b-512b-7635-a7f7-ff282a5c8a11")
+    b = _event_dir(root, "front", "01a1a83b-512b-7635-a7f7-ff282a5c8a12")
+    spool = EventSpool(root)
+    spool.enqueue(a)
+    spool.done(a)
+    assert (a / ".sent").exists()
+    assert spool.scan() == 1
+    assert spool.next() == b
+    spool.enqueue(b)  # duplicates are ignored
+    assert spool.pending() == 1
+    spool.defer(b)
+    assert spool.next() == b
+
+
+def test_spool_scan_covers_faces_and_police_too(tmp_path: Path) -> None:
+    # A face or police event left unsent at shutdown must be found again on restart.
+    plate = _event_dir(tmp_path / "alpr", "front", "01a1a83b-512b-7635-a7f7-ff282a5c8a12")
+    face = _event_dir(tmp_path / "faces", "front", "01a1a83b-512b-7635-a7f7-ff282a5c8a11")
+    police = _event_dir(tmp_path / "police", "front", "01a1a83b-512b-7635-a7f7-ff282a5c8a13")
+    spool = EventSpool(tmp_path / "alpr", tmp_path / "faces", tmp_path / "police")
+    assert spool.scan() == 3
+    assert spool.next() == face  # oldest first, whichever root it is in
+    spool.done(face)
+    assert spool.next() == plate
+    spool.done(plate)
+    assert spool.next() == police
+
+
+def test_uplink_drains_spool_and_retries(tmp_path: Path, api: tuple[FakeApi, ApiClient]) -> None:
+    fake, client = api
+    root = tmp_path / "alpr"
+    spool = EventSpool(root)
+    spool.enqueue(_event_dir(root, "front", "01a1a83b-512b-7635-a7f7-ff282a5c8a21"))
+    spool.enqueue(_event_dir(root, "front", "01a1a83b-512b-7635-a7f7-ff282a5c8a22"))
+    fake.fail = True
+    uplink = Uplink(
+        client,
+        spool,
+        {"name": "t"},
+        lambda: [{"id": "front"}],
+        heartbeat_s=0.05,
+        backoff_max_s=0.05,
+    )
+    uplink.start()
+    time.sleep(0.3)
+    assert uplink.stats().failed >= 1
+    assert uplink.stats().sent == 0
+    fake.fail = False
+    deadline = time.monotonic() + 5
+    while uplink.stats().sent < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    uplink.stop()
+    stats = uplink.stats()
+    assert stats.sent == 2
+    assert stats.pending == 0
+    assert stats.heartbeats >= 1
+    assert len(fake.events) == 2
+    assert fake.heartbeats[-1]["cameras"] == [{"id": "front"}]
+
+
+def test_uplink_applies_plate_rules(tmp_path: Path, api: tuple[FakeApi, ApiClient]) -> None:
+    fake, client = api
+    fake.plates = {
+        "hotlists": [{"name": "w", "plates": ["ABC1234"], "note": ""}],
+        "ignore": ["995GXB"],
+    }
+    received: list[dict[str, object]] = []
+    uplink = Uplink(
+        client,
+        EventSpool(tmp_path),
+        {"name": "t"},
+        list,
+        on_plates=received.append,
+        heartbeat_s=0.05,
+    )
+    uplink.start()
+    deadline = time.monotonic() + 5
+    while not received and time.monotonic() < deadline:
+        time.sleep(0.02)
+    uplink.stop()
+    assert received[0] == fake.plates
+
+
+def test_uplink_applies_registry_after_a_rejected_heartbeat(
+    tmp_path: Path, api: tuple[FakeApi, ApiClient]
+) -> None:
+    fake, client = api
+    # One camera onboarded in the UI makes the API refuse the heartbeat. The
+    # registry is still read, so disabling that camera there takes effect.
+    fake.heartbeat_status = 422
+    fake.registry = [{"id": "side", "enabled": False, "source": "ui", "config": {}}]
+    received: list[list[dict[str, object]]] = []
+    uplink = Uplink(
+        client,
+        EventSpool(tmp_path),
+        {"name": "t"},
+        list,
+        on_registry=received.append,
+        heartbeat_s=0.05,
+    )
+    uplink.start()
+    deadline = time.monotonic() + 5
+    while not received and time.monotonic() < deadline:
+        time.sleep(0.02)
+    uplink.stop()
+    assert received[0] == fake.registry
+    stats = uplink.stats()
+    assert stats.heartbeats == 0
+    assert "HTTP 422" in stats.last_error
+
+
+def test_uplink_skips_registry_when_the_api_is_unreachable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LECHUZA_AGENT_KEY", "k")
+
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    client = ApiClient(
+        "http://api", client=httpx.Client(transport=httpx.MockTransport(unreachable))
+    )
+    received: list[list[dict[str, object]]] = []
+    uplink = Uplink(client, EventSpool(tmp_path), {"name": "t"}, list, on_registry=received.append)
+    uplink._heartbeat()  # pylint: disable=protected-access
+    assert not received
+    assert "ConnectError" in uplink.stats().last_error

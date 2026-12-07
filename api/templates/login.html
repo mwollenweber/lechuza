@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block main %}
+<h2>Sign in</h2>
+{% if error %}<div class="card" style="border-color:var(--bad)">{{ error }}</div>{% endif %}
+<form class="card onboard" method="post" action="/login" style="max-width:420px">
+  <input type="hidden" name="next" value="{{ next }}">
+  <label>Username <input type="text" name="username" value="{{ username or '' }}" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus></label>
+  <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+  <div class="row"><button class="ok" type="submit">Sign in</button></div>
+  <p class="stat">Anyone can view. Signing in as an admin lets you label sightings, manage plates, identities and cameras, and delete data.</p>
+</form>
+{% endblock %}

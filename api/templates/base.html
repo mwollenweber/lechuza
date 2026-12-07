@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }} · lechuza</title>
+{# What a search result or a shared link shows under the title. #}
+{% set site_description = "A public demonstration of what a camera with license plate reading and facial recognition logs about the people who pass it in New Orleans." %}
+<meta name="description" content="{{ site_description }}">
+<meta property="og:site_name" content="lechuza">
+<meta property="og:type" content="website">
+<meta property="og:title" content="{{ title }} · lechuza">
+<meta property="og:description" content="{{ site_description }}">
+<meta name="twitter:card" content="summary">
+<script src="/static/lechuza.js" defer></script>
+{% if ga_id %}
+<script async src="https://www.googletagmanager.com/gtag/js?id={{ ga_id }}"></script>
+<script src="/static/analytics.js" data-ga-id="{{ ga_id }}" data-ga-path="{{ ga_path }}" data-ga-title="{{ ga_title }}" defer></script>
+{% endif %}
+<style>
+  :root { color-scheme: dark; --bg:#121417; --card:#1c2026; --line:#2c323b; --fg:#e7e9ee; --muted:#9aa3b2; --ok:#3fb950; --bad:#f85149; --warn:#d29922; --accent:#58a6ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+  header { padding:14px 20px; border-bottom:1px solid var(--line); display:flex; flex-wrap:wrap; gap:14px 22px; align-items:center; }
+  header h1 { font-size:18px; margin:0; } header h1 a { color:var(--fg); text-decoration:none; }
+  nav a { color:var(--accent); margin-right:12px; text-decoration:none; } nav a.on { text-decoration:underline; }
+  nav .menu { position:relative; display:inline-block; }
+  nav .menu .dropdown { display:none; position:absolute; top:100%; left:0; z-index:10; min-width:220px; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:6px 0; box-shadow:0 8px 24px rgba(0,0,0,.4); }
+  nav .menu:hover .dropdown, nav .menu:focus-within .dropdown { display:block; }
+  nav .menu .dropdown a { display:block; padding:7px 14px; margin:0; white-space:nowrap; } nav .menu .dropdown a:hover { background:#262c35; }
+  nav .menu .dropdown a.sep { border-top:1px solid var(--line); margin-top:6px; padding-top:9px; }
+  nav .menu .dropdown .stat { display:block; padding:7px 14px; }
+  td.thumb { width:180px; } td.thumb img { display:block; width:170px; max-height:70px; object-fit:contain; border-radius:4px; background:#000; }
+  .subnav { display:flex; gap:14px; align-items:baseline; flex-wrap:wrap; }
+  .subnav h2 { margin-right:6px; } .subnav a { color:var(--accent); text-decoration:none; padding:4px 10px; border-radius:999px; border:1px solid var(--line); font-size:14px; }
+  .subnav a.on { background:#262c35; color:var(--fg); }
+  form.search { display:flex; gap:6px; margin-left:auto; }
+  form.search input { padding:7px 10px; border-radius:8px; border:1px solid var(--line); background:#0f1216; color:var(--fg); font: 600 15px ui-monospace, Menlo, monospace; letter-spacing:1px; text-transform:uppercase; width:180px; }
+  .stat { color:var(--muted); } .stat b { color:var(--fg); } .acc { font-size:17px; } .acc b { color:var(--ok); }
+  main { padding:16px 20px; display:grid; gap:16px; }
+  h2 { margin:0; font-size:17px; }
+  h3.day { margin:22px 0 4px; font-size:15px; color:var(--muted); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .card a { color:var(--accent); text-decoration:none; }
+  .tiles { display:grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap:14px; }
+  .tile { display:block; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px; color:var(--fg); text-decoration:none; }
+  .tile:hover { border-color:var(--accent); }
+  .tile h3 { margin:0 0 6px; font-size:17px; } .tile p { margin:0; color:var(--muted); font-size:14px; }
+  .event { display:grid; grid-template-columns: minmax(260px, 440px) minmax(260px, 1fr) 280px; gap:16px; }
+  .card img { max-width:100%; border-radius:6px; background:#000; }
+  .card.person .plate img.face { max-width:260px; }
+  .card select.plain { padding:8px 10px; border-radius:8px; border:1px solid var(--line); background:#0f1216; color:var(--fg); font-size:14px; }
+  .text { font: 700 34px/1.1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing:2px; margin:8px 0 2px; }
+  .text a { color:var(--fg); text-decoration:none; border-bottom:2px dotted var(--accent); }
+  .norm { color:var(--muted); font-family: ui-monospace, Menlo, monospace; }
+  .meta { color:var(--muted); font-size:13px; margin-top:8px; } .meta b { color:var(--fg); font-weight:600; }
+  table { border-collapse:collapse; width:100%; }
+  table td, table th { padding:6px 8px; border-bottom:1px solid var(--line); text-align:left; }
+  table th { color:var(--muted); font-weight:500; font-size:13px; }
+  .mono { font-family: ui-monospace, Menlo, monospace; letter-spacing:1px; }
+  details.reads { margin-top:8px; font-size:13px; color:var(--muted); }
+  details.reads summary { cursor:pointer; color:var(--accent); }
+  details.reads table { font-size:12px; margin-top:6px; } details.reads td, details.reads th { padding:2px 6px; font-family: ui-monospace, Menlo, monospace; }
+  .label { display:flex; flex-direction:column; gap:8px; }
+  .tags { display:inline-flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  .tag { display:inline-flex; align-items:center; gap:4px; padding:2px 9px; border-radius:999px; font-size:12px; font-weight:600; background:#1f2a3a; color:var(--accent); }
+  .tag a { color:inherit; } .tag form { display:inline; margin:0; }
+  .tag button { padding:0 2px; border:0; background:none; color:var(--muted); font-size:14px; line-height:1; cursor:pointer; }
+  .tag-add { display:inline-flex; gap:6px; } .tag-add input { width:200px; font-size:13px; letter-spacing:0; text-transform:none; }
+  .badge { display:inline-block; padding:3px 9px; border-radius:999px; font-size:12px; font-weight:600; }
+  .badge.correct { background:#163b22; color:var(--ok); } .badge.wrong { background:#3f1a1c; color:var(--bad); } .badge.not_a_plate { background:#3a2e12; color:var(--warn); } .badge.none { background:#2a2f37; color:var(--muted); } .badge.hit { background:#3f1a1c; color:var(--bad); }
+  .badge.police { background:#1b2a4a; color:#7fb3ff; } .badge.not_police { background:#3f1a1c; color:var(--bad); }
+  .badge.passing { background:#1f2a3a; color:var(--accent); } .badge.parked { background:#2a2f37; color:var(--muted); } .badge.departing { background:#163b22; color:var(--ok); }
+  button { cursor:pointer; border:1px solid var(--line); border-radius:8px; padding:9px 12px; font-size:14px; font-weight:600; background:#262c35; color:var(--fg); }
+  button.ok { background:#163b22; border-color:#1f5a33; } button.bad { background:#3f1a1c; border-color:#6a2a2e; } button.np { background:#3a2e12; border-color:#5c4a1f; }
+  details.wrong { display:inline-flex; align-items:center; gap:8px; } details.wrong[open] summary { opacity:.6; }
+  details.wrong > summary { list-style:none; cursor:pointer; border:1px solid #6a2a2e; border-radius:8px; padding:9px 12px; font-size:14px; font-weight:600; background:#3f1a1c; }
+  details.wrong > summary::-webkit-details-marker { display:none; }
+  input[type=text] { width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--line); background:#0f1216; color:var(--fg); font: 600 18px ui-monospace, Menlo, monospace; letter-spacing:2px; text-transform:uppercase; }
+  .empty { color:var(--muted); padding:40px; text-align:center; }
+  .pages { display:flex; justify-content:center; gap:24px; padding:8px 0 24px; }
+  form.sizes { display:inline-flex; gap:6px; align-items:center; } form.sizes button { padding:4px 10px; font-weight:400; } form.sizes button.on { border-color:var(--accent); color:var(--accent); }
+  .actions .rules { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-bottom:12px; }
+  .actions form.rule { display:inline-flex; gap:8px; align-items:center; }
+  .actions form.rule button { padding:3px 8px; font-size:12px; }
+  .actions .row.three { display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:14px; }
+  .actions .row.three form { display:grid; gap:8px; align-content:start; border:1px solid var(--line); border-radius:8px; padding:12px; }
+  .actions h3 { margin:0; font-size:15px; }
+  .actions input.plain { font: 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; letter-spacing:0; text-transform:none; }
+  .tile-link { color:var(--accent); font-size:14px; font-weight:500; margin-left:12px; text-decoration:none; }
+  form.onboard { display:grid; gap:14px; max-width:760px; }
+  form.onboard fieldset { border:1px solid var(--line); border-radius:8px; padding:10px 14px 14px; display:grid; gap:10px; }
+  form.onboard legend { color:var(--muted); padding:0 6px; }
+  form.onboard label { display:grid; gap:4px; font-size:14px; }
+  form.onboard label.check { grid-template-columns:auto 1fr; align-items:center; }
+  form.onboard input[type=text], form.onboard input[type=password], form.onboard select, input[type=password] { padding:8px 10px; border-radius:8px; border:1px solid var(--line); background:#0f1216; color:var(--fg); font:15px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; letter-spacing:0; text-transform:none; }
+  form.onboard small { color:var(--muted); }
+  form.onboard [hidden] { display:none !important; }
+  form.onboard .nest-guide { border-left:3px solid var(--accent); padding:4px 12px; font-size:14px; }
+  ol.steps { margin:6px 0; padding-left:20px; display:grid; gap:6px; font-size:14px; }
+  form.onboard .row { display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap:10px; align-items:end; }
+  .who { display:flex; gap:10px; align-items:center; font-size:14px; } .who a { color:var(--accent); text-decoration:none; } .who form { display:inline; }
+  @media (max-width: 900px) { .event { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1><a href="/">lechuza</a></h1>
+  <nav>
+    <a href="/about">about</a>
+    <a href="/timeline">timeline</a>
+    <a href="/timeline?kind=vehicle">plates</a>
+    <a href="/timeline?kind=person&show=all">faces</a>
+    {% if signed_in %}<a href="/hits">hot list hits</a>{% endif %}
+    <a href="/stats">stats</a>
+    {% if signed_in %}
+    <a href="/plates">plate rules</a>
+    <a href="/identities">identities</a>
+    {% if is_admin %}<a href="/faces/excluded" title="faces kept off the timeline for quality, and the limits that decide">excluded faces</a>{% endif %}
+    <a href="/tags">tags</a>
+    <span class="menu">
+      <a href="/cameras">cameras ▾</a>
+      <div class="dropdown">
+        {% for cam in cameras %}
+        <a href="/camera/{{ cam.id }}" title="{{ place(cam) }}">{{ cam.name or cam.id }}{% if not cam.enabled %} <span class="stat">(disabled)</span>{% endif %}</a>
+        {% else %}
+        <span class="stat">no cameras yet</span>
+        {% endfor %}
+        <a class="sep" href="/cameras">all cameras</a>
+        {% if is_admin %}<a href="/cameras/new">+ onboard a camera</a>{% endif %}
+      </div>
+    </span>
+    {% endif %}
+  </nav>
+  {% block header %}{% endblock %}
+  <form class="search" method="get" action="/search">
+    <input type="text" name="q" value="{{ query or '' }}" placeholder="plate, name or tag" title="part of a plate (? one character, * any run), or a name or tag" autocomplete="off" spellcheck="false">
+    <button type="submit">Search</button>
+  </form>
+  <div class="who">
+    {% if user %}
+    <a href="/account" title="your account">{{ user.username }}</a>{% if is_admin %} <span class="badge hit">admin</span> <a href="/users">users</a>{% endif %}
+    <form method="post" action="/logout"><button type="submit">Sign out</button></form>
+    {% else %}
+    <span class="stat">viewing only</span>{% if can_sign_in %} <a href="/login?next={{ path | urlencode }}">Sign in</a>{% endif %}
+    {% endif %}
+  </div>
+</header>
+<main>
+{% if camera_obj %}
+<div class="subnav">
+  <h2>{{ camera_obj.name or camera_obj.id }}</h2>
+  <a href="/camera/{{ camera_obj.id }}" class="{{ 'on' if section == 'timeline' else '' }}">timeline</a>
+  <a href="/camera/{{ camera_obj.id }}/plates" class="{{ 'on' if section == 'plates' else '' }}">plates seen</a>
+  <a href="/camera/{{ camera_obj.id }}/config" class="{{ 'on' if section == 'config' else '' }}">configuration</a>
+  <span class="stat">{{ place(camera_obj) }}{% if not camera_obj.enabled %} · <span class="badge wrong">disabled</span>{% endif %}</span>
+</div>
+{% endif %}
+{% block main %}{% endblock %}
+</main>
+</body>
+</html>

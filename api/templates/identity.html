@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% from "_camera.html" import seen_by %}
+{% from "_tags.html" import chips, editor %}
+{% from "_pick.html" import same_person %}
+{% block main %}
+<h2>{{ identity.label }}{% if identity.nicknames %} <span class="stat">“{{ identity.nicknames }}”</span>{% endif %} <span class="stat">{% if signed_in and identity.hidden %}· <span class="badge wrong">hidden</span> {% endif %}· {{ identity.kind }} · {{ sightings | length }} sighting{{ '' if sightings | length == 1 else 's' }} · {{ identity.embeddings | length }} exemplar{{ '' if identity.embeddings | length == 1 else 's' }}{% if identity.expires_at %} · expires {{ identity.expires_at | local('%Y-%m-%d') }} unless named{% endif %}</span></h2>
+<section class="card">
+  {# The profile (job, phone, email, consent note, notes) is for accounts. A
+     visitor gets the name and nicknames in the heading above and nothing else
+     about the person: the fields are left out of the page, not just disabled. #}
+  {% if signed_in %}
+  <form method="post" action="/identity/{{ identity.id }}" enctype="multipart/form-data" class="onboard" style="max-width:none">
+    <fieldset {{ '' if is_admin else 'disabled' }} style="display:contents">
+    <fieldset>
+      <legend>Profile</legend>
+      <div class="row">
+        <label>First name <input type="text" name="first_name" value="{{ identity.first_name }}" placeholder="attach a name"></label>
+        <label>Last name <input type="text" name="last_name" value="{{ identity.last_name }}"></label>
+        <label>Nicknames <input type="text" name="nicknames" value="{{ identity.nicknames }}" placeholder="comma separated"></label>
+        <label>Job <input type="text" name="job" value="{{ identity.job }}" placeholder="what they do"></label>
+      </div>
+      <div class="row">
+        <label>Phone <input type="text" name="phone" value="{{ identity.phone }}" placeholder="optional"></label>
+        <label>Email <input type="text" name="email" value="{{ identity.email }}" placeholder="optional"></label>
+      </div>
+      <label>Consent note <input type="text" name="consent_note" value="{{ identity.consent_note }}" placeholder="how consent was given"></label>
+    </fieldset>
+    <fieldset>
+      <legend>Notes</legend>
+      <textarea name="notes" rows="5" style="width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--line); background:#0f1216; color:var(--fg); font:15px -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" placeholder="anything useful about this person">{{ identity.notes }}</textarea>
+    </fieldset>
+    {% if is_admin %}
+    <div class="row">
+      <label>Add photos <input type="file" name="photos" accept="image/jpeg" multiple><small>become exemplars once the worker embeds them</small></label>
+      <button class="ok" type="submit">Save</button>
+    </div>
+    {% endif %}
+    </fieldset>
+  </form>
+  {% endif %}
+  <div style="margin-top:12px"><span class="stat">Tags</span> {{ editor(identity.tags, 'identity', identity.id, '/identity/' ~ identity.id, is_admin) }}</div>
+  {% if is_admin %}
+  <div class="row" style="display:flex; gap:14px; align-items:center; flex-wrap:wrap; margin-top:12px">
+    {% if others or faces %}
+    <form method="post" action="/identity/{{ identity.id }}/merge" style="display:flex; gap:6px; align-items:center">
+      <span class="stat">same person as</span>
+      <select name="into">{{ same_person(others, faces) }}</select>
+      <button type="submit">Merge</button>
+    </form>
+    {% endif %}
+    <form method="post" action="/identity/{{ identity.id }}/hidden">
+      {% if identity.hidden %}<button type="submit" name="hidden" value="false" title="show their sightings on the timelines again">Unhide</button>
+      {% else %}<button type="submit" name="hidden" value="true" title="keep every sighting of them, now and later, off the timelines" data-confirm="Hide {{ identity.label }} and every sighting of them?">Hide</button>{% endif %}
+    </form>
+    <form method="post" action="/identity/{{ identity.id }}/delete" data-confirm="Delete this identity and its embeddings? Past sightings stay but lose the link.">
+      <button class="bad" type="submit">Delete identity</button>
+    </form>
+  </div>
+  {% endif %}
+</section>
+{% if identity.embeddings %}
+<section class="card">
+  <h3 style="margin:0 0 8px">Exemplars</h3>
+  <table>
+    <tr><th>source</th><th>model</th><th>added</th><th>expires</th><th></th></tr>
+    {% for e in identity.embeddings %}
+    <tr><td>{{ e.source }}{% if e.source_key %} <span class="stat">{{ e.source_key.rsplit('/', 1)[-1] }}</span>{% endif %}</td><td>{{ e.model_version }}</td><td>{{ e.created_at | local('%Y-%m-%d %H:%M %Z') }}</td><td>{{ e.expires_at | local('%Y-%m-%d') if e.expires_at else 'never' }}</td>
+    <td>{% if is_admin %}<form method="post" action="/embedding/{{ e.id }}/delete" style="display:inline" data-confirm="Remove this exemplar?"><button class="bad" type="submit" title="bad example">Delete</button></form>{% endif %}</td></tr>
+    {% endfor %}
+  </table>
+</section>
+{% endif %}
+<h3 style="margin:0">Timeline</h3>
+{% if not sightings %}<div class="empty">No sightings yet.</div>{% else %}
+<section class="card">
+<table>
+  <tr><th>face</th><th>when</th><th>camera</th><th>location</th><th>similarity</th><th>status</th><th></th></tr>
+  {% for ev in sightings %}
+  <tr>
+    <td class="thumb"><a href="/event/{{ ev.id }}" title="open this sighting"><img src="/img/{{ ev.id }}/plate.jpg" alt="face" loading="lazy" style="width:90px;max-height:90px"></a></td>
+    <td>{{ ev.started_at | local }} {{ chips(ev.tags) }}</td>
+    <td>{{ seen_by(ev.camera) }}</td>
+    <td>{{ place(ev.camera) }}</td>
+    <td>{% if ev.face and ev.face.similarity is not none %}{{ "%.2f" | format(ev.face.similarity) }} <span class="stat">(≥ {{ ev.face.threshold_used }})</span>{% endif %}</td>
+    <td><span class="badge none">{{ ev.face.status if ev.face else '' }}</span></td>
+    <td style="white-space:nowrap">
+      {% if is_admin %}
+      <form method="post" action="/face/{{ ev.id }}/assign" style="display:inline">
+        <input type="hidden" name="back" value="/identity/{{ identity.id }}">
+        <input type="hidden" name="identity_id" value="">
+        <button type="submit" title="this is not them">not them</button>
+      </form>
+      <form method="post" action="/event/{{ ev.id }}/delete" style="display:inline" data-confirm="Delete this sighting and its images?">
+        <input type="hidden" name="back" value="/identity/{{ identity.id }}">
+        <button type="submit" class="bad" title="bad picture: remove the sighting and its images">delete</button>
+      </form>
+      · {% endif %}<a href="/img/{{ ev.id }}/annotated.jpg" target="_blank">frame</a>
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+</section>
+{% endif %}
+{% endblock %}

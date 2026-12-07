@@ -1,0 +1,12 @@
+{# The police vehicle verdict on a sighting: what was read on it, what its roof showed, or that its plate is tagged police. #}
+{% macro police_block(p) %}
+{% set why = {'markings': 'a configured marking was read on the vehicle', 'lights': 'blue lights on the roof swung between bright and dark across the frames: a strobe', 'plate': 'no lettering or lights were seen: the plate is tagged police', 'appearance': 'no lettering or lights: the appearance encoder scored the crop as a police look-alike (the weakest signal)'} %}
+<div class="text"><span class="badge police" title="{{ why.get(p.reason, '') }}">{{ 'police look-alike' if p.reason == 'appearance' else 'police vehicle' }}</span>{% if p.markings %} {{ p.markings | join(' · ') }}{% endif %}</div>
+<div class="meta" title="{{ p.reads | map(attribute='text') | join(', ') }}">
+  {{ {'markings': 'lettering', 'lights': 'lights only', 'plate': 'plate tagged police', 'appearance': 'looks only'}.get(p.reason, p.reason) }} <b>{{ "%.2f" | format(p.score) }}</b>
+  {% if p.lights.flashing %} · <span class="badge police">flashing blue</span>{% elif p.lights.lit %} · blue on roof{% endif %}
+  {% if p.appearance %} · looks police {{ "%.2f" | format(p.appearance.score) }}{% if p.appearance.matched and p.reason != 'appearance' %} <span class="badge police">look-alike</span>{% endif %}{% endif %}
+  {% if p.vehicle.label %} · {{ p.vehicle.label }}{% endif %}
+  {% if p.reads %} · {{ p.reads | length }} line{{ '' if p.reads | length == 1 else 's' }} read{% endif %}
+</div>
+{% endmacro %}

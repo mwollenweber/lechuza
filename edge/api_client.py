@@ -1,0 +1,418 @@
+"""Edge to cloud: heartbeat, presigned uploads, event posts, and a disk spool.
+
+Everything the edge sends is small: JSON and three JPEGs per event. If the
+API is unreachable the event stays in the spool and is retried with
+backoff, so a Wi-Fi outage delays sightings rather than losing them. The
+API key is read from an environment variable named in the config.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+
+log = logging.getLogger(__name__)
+
+EVENT_IMAGES = ("plate.jpg", "face.jpg", "vehicle.jpg", "frame.jpg", "annotated.jpg")
+SENT_MARKER = ".sent"
+
+
+NEST_TIMEOUT_S = 90.0
+"""Nest calls wait on Google and on the API's per-device command quota (up to a minute)."""
+
+
+class ApiError(RuntimeError):
+    """The API refused or failed a request."""
+
+
+class ApiRejectedError(ApiError):
+    """The API answered a request with an error status, so it is reachable.
+
+    Attributes:
+        status: HTTP status from the API.
+    """
+
+    def __init__(self, path: str, status: int) -> None:
+        super().__init__(f"{path}: HTTP {status}")
+        self.status = status
+
+
+class NestApiError(ApiError):
+    """The API refused a Nest call; ``reason`` mirrors Google's error status.
+
+    Attributes:
+        status: HTTP status from the API.
+        reason: ``FAILED_PRECONDITION``, ``RESOURCE_EXHAUSTED``, ``NOT_ONBOARDED`` and so on.
+        message: The API's explanation.
+    """
+
+    def __init__(self, path: str, status: int, reason: str, message: str) -> None:
+        super().__init__(f"{path}: HTTP {status} {reason}: {message}".strip())
+        self.status = status
+        self.reason = reason
+        self.message = message
+
+
+class ApiClient:
+    """Synchronous client for the agent endpoints.
+
+    Args:
+        base_url: API root, for example ``http://127.0.0.1:8000``.
+        key_env: Environment variable holding the agent key.
+        client: Injected HTTP client for tests.
+        timeout_s: Per-request timeout.
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        key_env: str = "LECHUZA_AGENT_KEY",
+        *,
+        client: httpx.Client | None = None,
+        timeout_s: float = 20.0,
+    ) -> None:
+        key = os.environ.get(key_env, "")
+        if not key:
+            msg = f"agent API key missing from environment: {key_env}"
+            raise ValueError(msg)
+        self.base_url = base_url.rstrip("/")
+        self._headers = {"X-Agent-Key": key}
+        self._client = client or httpx.Client(timeout=timeout_s)
+        self._uploader = client or httpx.Client(timeout=timeout_s * 3)
+
+    def _post(self, path: str, body: dict[str, object]) -> dict[str, object]:
+        try:
+            response = self._client.post(f"{self.base_url}{path}", json=body, headers=self._headers)
+        except httpx.HTTPError as exc:
+            msg = f"{path}: {type(exc).__name__}"
+            raise ApiError(msg) from exc
+        if response.status_code >= 300:
+            raise ApiRejectedError(path, response.status_code)
+        data: dict[str, object] = response.json()
+        return data
+
+    def nest(
+        self, camera_id: str, action: str, body: dict[str, object] | None = None
+    ) -> dict[str, object]:
+        """Call one of the Nest proxy endpoints for a camera.
+
+        ``action`` is ``device`` (a GET) or ``webrtc/generate``, ``webrtc/extend``,
+        ``webrtc/stop`` (POSTs). The API makes the call to Google; the edge never
+        holds a Google token.
+
+        Raises:
+            NestApiError: If the API answers with an error.
+            ApiError: If the API cannot be reached.
+        """
+        path = f"/v1/agent/nest/{camera_id}/{action}"
+        url = f"{self.base_url}{path}"
+        try:
+            if body is None:
+                response = self._client.get(url, headers=self._headers, timeout=NEST_TIMEOUT_S)
+            else:
+                response = self._client.post(
+                    url, json=body, headers=self._headers, timeout=NEST_TIMEOUT_S
+                )
+        except httpx.HTTPError as exc:
+            msg = f"{path}: {type(exc).__name__}"
+            raise ApiError(msg) from exc
+        if response.status_code >= 300:
+            reason, message = "", ""
+            try:
+                detail = response.json().get("detail")
+            except ValueError:
+                detail = None
+            if isinstance(detail, dict):
+                reason, message = str(detail.get("reason", "")), str(detail.get("message", ""))
+            elif detail is not None:
+                message = str(detail)
+            raise NestApiError(path, response.status_code, reason, message)
+        if response.status_code == 204 or not response.content:
+            return {}
+        data = response.json()
+        return data if isinstance(data, dict) else {}
+
+    def heartbeat(self, agent: dict[str, str], cameras: list[dict[str, object]]) -> None:
+        """Register cameras and mark the agent seen."""
+        self._post("/v1/agent/heartbeat", {"agent": agent, "cameras": cameras})
+
+    def plates(self) -> dict[str, object]:
+        """Hot lists and ignore entries decided in the UI."""
+        try:
+            response = self._client.get(f"{self.base_url}/v1/agent/plates", headers=self._headers)
+        except httpx.HTTPError as exc:
+            msg = f"/v1/agent/plates: {type(exc).__name__}"
+            raise ApiError(msg) from exc
+        if response.status_code >= 300:
+            msg = f"/v1/agent/plates: HTTP {response.status_code}"
+            raise ApiError(msg)
+        data = response.json()
+        return data if isinstance(data, dict) else {}
+
+    def cameras(self) -> list[dict[str, object]]:
+        """The registry's view of this agent's cameras: id, enabled, source, config."""
+        try:
+            response = self._client.get(f"{self.base_url}/v1/agent/cameras", headers=self._headers)
+        except httpx.HTTPError as exc:
+            msg = f"/v1/agent/cameras: {type(exc).__name__}"
+            raise ApiError(msg) from exc
+        if response.status_code >= 300:
+            msg = f"/v1/agent/cameras: HTTP {response.status_code}"
+            raise ApiError(msg)
+        data = response.json()
+        rows = data.get("cameras", []) if isinstance(data, dict) else []
+        return [row for row in rows if isinstance(row, dict)]
+
+    def send_event(self, directory: Path) -> str:
+        """Upload an event directory's images, then post its record.
+
+        Args:
+            directory: Holds ``event.json`` and the three JPEGs.
+
+        Returns:
+            The event id.
+
+        Raises:
+            ApiError: If any step fails; the caller retries later.
+        """
+        record = json.loads((directory / "event.json").read_text(encoding="utf-8"))
+        present = [name for name in EVENT_IMAGES if (directory / name).is_file()]
+        upload = self._post(
+            "/v1/agent/uploads",
+            {
+                "camera_id": record["camera_id"],
+                "event_id": record["event_id"],
+                "started_at": record["started_at"],
+                "files": present,
+            },
+        )
+        urls = upload["urls"]
+        assert isinstance(urls, dict)  # noqa: S101 - shape is set by the API contract
+        for name in present:
+            try:
+                put = self._uploader.put(
+                    str(urls[name]),
+                    content=(directory / name).read_bytes(),
+                    headers={"Content-Type": "image/jpeg"},
+                )
+            except httpx.HTTPError as exc:
+                msg = f"upload {name}: {type(exc).__name__}"
+                raise ApiError(msg) from exc
+            if put.status_code >= 300:
+                msg = f"upload {name}: HTTP {put.status_code}"
+                raise ApiError(msg)
+        record["keys"] = upload["keys"]
+        self._post("/v1/agent/events", record)
+        return str(record["event_id"])
+
+
+class EventSpool:
+    """Queue of event directories waiting to be sent, kept on disk.
+
+    An event is pending until a ``.sent`` marker exists in its directory, so
+    a restart resumes where it left off and ``edge backfill`` can enqueue
+    older events.
+
+    Args:
+        roots: The directories holding ``<camera>/<event>/``: ``alpr`` for
+            plates, ``faces`` for faces, ``police`` for police vehicles. A
+            scan covers all of them, so no kind of event is stranded by a
+            restart.
+    """
+
+    def __init__(self, *roots: Path) -> None:
+        self.roots = roots
+        self._lock = threading.Lock()
+        self._queue: list[Path] = []
+        self._known: set[Path] = set()
+
+    def enqueue(self, directory: Path) -> None:
+        """Add an event directory unless it was already sent or queued."""
+        if (directory / SENT_MARKER).exists():
+            return
+        with self._lock:
+            if directory not in self._known:
+                self._known.add(directory)
+                self._queue.append(directory)
+
+    def scan(self) -> int:
+        """Enqueue every unsent event directory under the roots, oldest first; returns how many."""
+        records = [
+            record
+            for root in self.roots
+            if root.is_dir()
+            for record in root.glob("*/*/event.json")
+            if not (record.parent / SENT_MARKER).exists()
+        ]
+        # Event ids are UUIDv7, so their names sort by time across roots.
+        for record in sorted(records, key=lambda r: r.parent.name):
+            self.enqueue(record.parent)
+        return len(records)
+
+    def pending(self) -> int:
+        """Events waiting to be sent."""
+        with self._lock:
+            return len(self._queue)
+
+    def next(self) -> Path | None:
+        """The oldest pending directory, without removing it."""
+        with self._lock:
+            return self._queue[0] if self._queue else None
+
+    def done(self, directory: Path) -> None:
+        """Mark a directory sent and drop it from the queue."""
+        (directory / SENT_MARKER).write_text(time.strftime("%Y-%m-%dT%H:%M:%S"))
+        with self._lock:
+            self._known.discard(directory)
+            if directory in self._queue:
+                self._queue.remove(directory)
+
+    def defer(self, directory: Path) -> None:
+        """Move a failed directory to the back of the queue."""
+        with self._lock:
+            if directory in self._queue:
+                self._queue.remove(directory)
+                self._queue.append(directory)
+
+
+@dataclass(frozen=True)
+class UplinkStats:
+    """Counters for the metrics endpoint."""
+
+    pending: int
+    sent: int
+    failed: int
+    heartbeats: int
+    last_error: str
+
+
+class Uplink(threading.Thread):
+    """Background thread that drains the spool and sends heartbeats.
+
+    Args:
+        client: API client.
+        spool: Event queue.
+        agent: Agent identity for heartbeats.
+        cameras: Callable returning the camera list to register.
+        on_registry: Called after each heartbeat with the registry's camera
+            list so the agent can start, stop or add cameras.
+        on_plates: Called after each heartbeat with the UI's hot lists and
+            ignore entries.
+        heartbeat_s: Seconds between heartbeats.
+        backoff_max_s: Longest wait after repeated failures.
+    """
+
+    def __init__(
+        self,
+        client: ApiClient,
+        spool: EventSpool,
+        agent: dict[str, str],
+        cameras: Callable[[], list[dict[str, object]]],
+        *,
+        on_registry: Callable[[list[dict[str, object]]], None] | None = None,
+        on_plates: Callable[[dict[str, object]], None] | None = None,
+        heartbeat_s: float = 60.0,
+        backoff_max_s: float = 60.0,
+    ) -> None:
+        super().__init__(name="uplink", daemon=True)
+        self.client = client
+        self.spool = spool
+        self._agent = agent
+        self._cameras = cameras
+        self._on_registry = on_registry
+        self._on_plates = on_plates
+        self._heartbeat_s = heartbeat_s
+        self._backoff_max = backoff_max_s
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._sent = self._failed = self._heartbeats = 0
+        self._last_error = ""
+        self._next_heartbeat = 0.0
+
+    def stats(self) -> UplinkStats:
+        """Counters."""
+        with self._lock:
+            return UplinkStats(
+                self.spool.pending(), self._sent, self._failed, self._heartbeats, self._last_error
+            )
+
+    def stop(self, timeout: float | None = 10.0) -> None:
+        """Stop after the current send."""
+        self._stop.set()
+        if self.is_alive() and threading.current_thread() is not self:
+            self.join(timeout)
+
+    def run(self) -> None:
+        """Heartbeat on schedule and send pending events, backing off on failure."""
+        delay = 1.0
+        while not self._stop.is_set():
+            now = time.monotonic()
+            if now >= self._next_heartbeat:
+                self._next_heartbeat = now + self._heartbeat_s
+                self._heartbeat()
+            directory = self.spool.next()
+            if directory is None:
+                self._stop.wait(0.5)
+                continue
+            try:
+                event_id = self.client.send_event(directory)
+            except (ApiError, OSError, ValueError, KeyError) as exc:
+                with self._lock:
+                    self._failed += 1
+                    self._last_error = str(exc)
+                log.warning(
+                    "event send failed, will retry",
+                    extra={"dir": directory.name, "error": str(exc), "retry_in_s": delay},
+                )
+                self.spool.defer(directory)
+                self._stop.wait(delay)
+                delay = min(self._backoff_max, delay * 2)
+                continue
+            self.spool.done(directory)
+            delay = 1.0
+            with self._lock:
+                self._sent += 1
+            log.info("event sent", extra={"event_id": event_id, "pending": self.spool.pending()})
+
+    def _heartbeat(self) -> None:
+        try:
+            self.client.heartbeat(self._agent, self._cameras())
+        except ApiRejectedError as exc:
+            # The API is up but refused the heartbeat, perhaps over one camera
+            # onboarded in the UI. Still read the registry: disabling that
+            # camera there is how it leaves the heartbeat.
+            with self._lock:
+                self._last_error = str(exc)
+            log.warning("heartbeat rejected", extra={"error": str(exc)})
+        except ApiError as exc:
+            with self._lock:
+                self._last_error = str(exc)
+            log.warning("heartbeat failed", extra={"error": str(exc)})
+            return
+        else:
+            with self._lock:
+                self._heartbeats += 1
+            log.debug("heartbeat sent")
+        if self._on_registry is not None:
+            try:
+                self._on_registry(self.client.cameras())
+            except ApiError as exc:
+                log.warning("camera registry fetch failed", extra={"error": str(exc)})
+            except Exception:  # pylint: disable=broad-exception-caught
+                # A bad registry entry must not kill the uplink thread.
+                log.exception("applying camera registry failed")
+        if self._on_plates is not None:
+            try:
+                self._on_plates(self.client.plates())
+            except ApiError as exc:
+                log.warning("plate rules fetch failed", extra={"error": str(exc)})
+            except Exception:  # pylint: disable=broad-exception-caught
+                log.exception("applying plate rules failed")

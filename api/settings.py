@@ -1,0 +1,109 @@
+"""Runtime settings from environment variables.
+
+Secrets (the database password inside ``DATABASE_URL``, the agent key, SMTP
+and webhook credentials) live in one Secrets Manager secret named by
+``LECHUZA_SECRETS_ID``; its keys are loaded into the environment first.
+Locally the same secret can live in LocalStack, or ``.env`` supplies the
+variables and no secret is named. Nothing is read from files here.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+
+from api.localtime import DEFAULT_ZONE
+from common.secrets import load_secrets_into_env
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Everything the API needs to know about its environment."""
+
+    database_url: str
+    s3_bucket: str
+    aws_endpoint_url: str | None
+    s3_endpoint_url: str | None
+    """S3 endpoint when it differs from ``aws_endpoint_url`` (Compose serves S3 separately)."""
+    s3_public_endpoint_url: str | None
+    agent_key: str | None
+    agent_id: str
+    presign_ttl_s: int
+    face_queue: str
+    """SQS queue name for face jobs; empty disables dispatch (tests)."""
+    face_threshold: float
+    """Cosine similarity a face must reach to match an identity."""
+    unknown_retention_days: int
+    """How long auto identities and their embeddings live without a new sighting."""
+    admin_username: str = "admin"
+    admin_password: str | None = None
+    """Creates the first admin at startup when no user by that name exists; never overwrites."""
+    cookie_secure: bool = False
+    """Mark the session cookie Secure; true wherever the UI is served over HTTPS."""
+    session_ttl_hours: int = 168
+    nest_secret_id: str = "lechuza/nest"  # noqa: S105 - a secret's name, not a value
+    """Secrets Manager secret holding the Google Nest account, written from the UI."""
+    face_merge_threshold: float = 0.5
+    """Cosine similarity of two identities' mean embeddings at which the worker merges them."""
+    face_merge_interval_s: int = 600
+    """Seconds between the worker's passes over unmatched faces and identities; 0 turns it off."""
+    public_image_gb_per_day: float = 20.0
+    """Gigabytes of images visitors may be sent in a UTC day; 0 sends none (``api.images``)."""
+    timezone: str = DEFAULT_ZONE
+    """IANA name of the zone the pages show times in and the stats count days in."""
+    ga_measurement_id: str | None = None
+    """GA4 measurement ID (``G-...``) for visitors' pages; unset sends Google nothing."""
+
+    @classmethod
+    def from_env(cls) -> Settings:
+        """Read settings, after loading the component's Secrets Manager secret if one is named.
+
+        Local Compose defaults apply when a value is unset. ``DATABASE_URL``
+        on AWS should carry ``?sslmode=require`` for RDS.
+        """
+        load_secrets_into_env()
+        return cls(
+            database_url=os.environ.get(
+                "DATABASE_URL", "postgresql+psycopg://lechuza:lechuza@127.0.0.1:5433/lechuza"
+            ),
+            s3_bucket=os.environ.get("S3_BUCKET", "lechuza-crops"),
+            aws_endpoint_url=os.environ.get("AWS_ENDPOINT_URL") or None,
+            s3_endpoint_url=os.environ.get("S3_ENDPOINT_URL")
+            or os.environ.get("AWS_ENDPOINT_URL")
+            or None,
+            s3_public_endpoint_url=os.environ.get("S3_PUBLIC_ENDPOINT_URL") or None,
+            agent_key=os.environ.get("LECHUZA_AGENT_KEY") or None,
+            agent_id=os.environ.get("LECHUZA_AGENT_ID", "default"),
+            presign_ttl_s=int(os.environ.get("PRESIGN_TTL_S", "900")),
+            face_queue=os.environ.get("FACE_QUEUE", "face-match"),
+            face_threshold=float(os.environ.get("FACE_THRESHOLD", "0.45")),
+            unknown_retention_days=int(os.environ.get("UNKNOWN_RETENTION_DAYS", "7")),
+            admin_username=os.environ.get("LECHUZA_ADMIN_USER", "admin"),
+            admin_password=os.environ.get("LECHUZA_ADMIN_PASSWORD") or None,
+            cookie_secure=os.environ.get("LECHUZA_COOKIE_SECURE", "") == "1",
+            session_ttl_hours=int(os.environ.get("LECHUZA_SESSION_TTL_HOURS", "168")),
+            nest_secret_id=os.environ.get("NEST_SECRET_ID", "lechuza/nest"),
+            face_merge_threshold=float(os.environ.get("FACE_MERGE_THRESHOLD", "0.5")),
+            face_merge_interval_s=int(os.environ.get("FACE_MERGE_INTERVAL_S", "600")),
+            public_image_gb_per_day=float(os.environ.get("PUBLIC_IMAGE_GB_PER_DAY", "20")),
+            timezone=os.environ.get("LECHUZA_TIMEZONE") or DEFAULT_ZONE,
+            ga_measurement_id=ga_measurement_id(os.environ.get("LECHUZA_GA_ID", "")),
+        )
+
+
+_GA_ID = re.compile(r"^G-[A-Z0-9]{4,20}$")
+
+
+def ga_measurement_id(value: str) -> str | None:
+    """A GA4 measurement ID, or None when unset; anything else is refused at startup.
+
+    The ID is written into the pages and a script URL, so only the
+    ``G-`` form Google issues is accepted.
+    """
+    value = value.strip()
+    if not value:
+        return None
+    if not _GA_ID.match(value):
+        raise ValueError(f"LECHUZA_GA_ID must look like G-XXXXXXXXXX, not {value!r}")
+    return value

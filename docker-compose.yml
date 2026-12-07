@@ -1,0 +1,142 @@
+# Local stack: Postgres with pgvector, versitygw for S3, LocalStack for SQS
+# and Secrets Manager, the API and the face worker.
+# The edge agent runs on the host (see README) so it can reach the camera.
+# Host ports default to 8001 (api), 5433 (db), 9000 (s3) and 4566
+# (localstack) so they do not collide with other projects; override with
+# LECHUZA_API_PORT, LECHUZA_DB_PORT, LECHUZA_S3_PORT and
+# LECHUZA_LOCALSTACK_PORT in .env.
+# One value for the worker, which enforces it, and the API, which states it on the about page.
+x-unknown-retention-days: &unknown_retention_days ${UNKNOWN_RETENTION_DAYS:-7}
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: lechuza
+      POSTGRES_PASSWORD: lechuza
+      POSTGRES_DB: lechuza
+    ports:
+      - "127.0.0.1:${LECHUZA_DB_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lechuza"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # S3 on a named volume. LocalStack's free edition loses objects when its
+  # container is recreated, which left the UI with broken crop images; here
+  # each bucket is a plain directory that survives restarts.
+  s3:
+    image: versity/versitygw:v1.10.0
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        mkdir -p /s3/data/lechuza-crops /s3/data/lechuza-enroll /s3/meta &&
+        exec versitygw --port :7070 --health /health posix --sidecar /s3/meta /s3/data
+    environment:
+      ROOT_ACCESS_KEY_ID: test
+      ROOT_SECRET_ACCESS_KEY: test
+    ports:
+      - "127.0.0.1:${LECHUZA_S3_PORT:-9000}:7070"
+    volumes:
+      - s3data:/s3
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:7070/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  localstack:
+    image: localstack/localstack:3
+    environment:
+      SERVICES: sqs,secretsmanager
+      DEFAULT_REGION: us-east-1
+      # The init script writes these into the dev secret, the same shape the
+      # AWS secrets have, so the Secrets Manager path runs locally too.
+      LECHUZA_AGENT_KEY: ${LECHUZA_AGENT_KEY:?set LECHUZA_AGENT_KEY in .env}
+      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      # Creates the UI's first admin (LECHUZA_ADMIN_USER, default admin) if missing.
+      LECHUZA_ADMIN_PASSWORD: ${LECHUZA_ADMIN_PASSWORD:-}
+    ports:
+      - "127.0.0.1:${LECHUZA_LOCALSTACK_PORT:-4566}:4566"
+    volumes:
+      - ./infra/localstack/init.sh:/etc/localstack/init/ready.d/init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal sqs get-queue-url --queue-name face-match >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://lechuza:lechuza@db:5432/lechuza
+      AWS_ENDPOINT_URL: http://localstack:4566
+      S3_ENDPOINT_URL: http://s3:7070
+      # Presigned URLs are opened by the edge agent and the browser on the host.
+      S3_PUBLIC_ENDPOINT_URL: http://127.0.0.1:${LECHUZA_S3_PORT:-9000}
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: us-east-1
+      S3_BUCKET: lechuza-crops
+      PUBLIC_IMAGE_GB_PER_DAY: ${PUBLIC_IMAGE_GB_PER_DAY:-20}
+      LECHUZA_GA_ID: ${LECHUZA_GA_ID:-}
+      # Secrets come from Secrets Manager (LocalStack here, AWS in production).
+      LECHUZA_SECRETS_ID: lechuza/api
+      LECHUZA_ADMIN_USER: ${LECHUZA_ADMIN_USER:-admin}
+      # Timezone the pages show times in; storage stays UTC. Unset, the API's own default.
+      LECHUZA_TIMEZONE: ${LECHUZA_TIMEZONE:-}
+      # The about page states this figure, so it is the worker's own value.
+      UNKNOWN_RETENTION_DAYS: *unknown_retention_days
+      RUN_MIGRATIONS: "1"
+    ports:
+      - "127.0.0.1:${LECHUZA_API_PORT:-8001}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://lechuza:lechuza@db:5432/lechuza
+      AWS_ENDPOINT_URL: http://localstack:4566
+      S3_ENDPOINT_URL: http://s3:7070
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: us-east-1
+      S3_BUCKET: lechuza-crops
+      LECHUZA_SECRETS_ID: lechuza/worker
+      FACE_QUEUE: face-match
+      FACE_THRESHOLD: ${FACE_THRESHOLD:-0.45}
+      UNKNOWN_RETENTION_DAYS: *unknown_retention_days
+      FACE_MERGE_THRESHOLD: ${FACE_MERGE_THRESHOLD:-0.5}
+      FACE_MERGE_INTERVAL_S: ${FACE_MERGE_INTERVAL_S:-600}
+    volumes:
+      - models:/models
+    depends_on:
+      db:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  s3data:
+  models:

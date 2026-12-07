@@ -1,0 +1,23 @@
+{# Tag chips. ``chips`` only shows them; ``editor`` also lets an admin add and remove. #}
+{% macro chips(tags) %}
+{% if tags %}<span class="tags">{% for t in tags %}<a class="tag" href="/tag/{{ t.name | urlencode }}">{{ t.name }}</a>{% endfor %}</span>{% endif %}
+{% endmacro %}
+
+{% macro editor(tags, kind, target, back, is_admin) %}
+<div class="tags">
+  {% for t in tags %}
+  <span class="tag"><a href="/tag/{{ t.name | urlencode }}">{{ t.name }}</a>{% if is_admin %}<form method="post" action="/tags/{{ t.id }}/remove"><input type="hidden" name="back" value="{{ back }}"><button type="submit" title="remove this tag">×</button></form>{% endif %}</span>
+  {% else %}
+  {% if not is_admin %}<span class="stat">no tags</span>{% endif %}
+  {% endfor %}
+  {% if is_admin %}
+  <form method="post" action="/tags/add" class="tag-add">
+    <input type="hidden" name="kind" value="{{ kind }}">
+    <input type="hidden" name="target" value="{{ target }}">
+    <input type="hidden" name="back" value="{{ back }}">
+    <input type="text" name="names" placeholder="add tags, comma separated" class="plain" autocomplete="off" required>
+    <button type="submit">Tag</button>
+  </form>
+  {% endif %}
+</div>
+{% endmacro %}

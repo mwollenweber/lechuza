@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% from "_camera.html" import seen_by %}
+{% from "_tags.html" import chips, editor %}
+{% from "_pick.html" import same_person, hide_face %}
+{% from "_wrong.html" import wrong %}
+{% from "_police.html" import police_block %}
+{% block main %}
+{% set is_face = event.kind == 'person' %}
+{% set is_police = event.police is not none and not event.plate %}
+<h2>{{ title }} <span class="stat">· {{ event.started_at | local }} · {{ seen_by(event.camera) }}{% if place(event.camera) %} · {{ place(event.camera) }}{% endif %}</span></h2>
+<section class="card event">
+  <div class="plate">
+    <img src="/img/{{ event.id }}/plate.jpg" alt="crop" style="max-width:420px">
+    {% if is_face %}
+    <div class="text" style="font-size:24px">{% if event.face and event.face.identity %}<a href="/identity/{{ event.face.identity.id }}">{{ event.face.identity.label }}</a>{% else %}<span class="stat">unknown face</span>{% endif %}</div>
+    <div class="meta">
+      <span class="badge {{ 'correct' if event.face and event.face.status == 'matched' else ('passing' if event.face and event.face.status == 'new' else 'none') }}">{{ event.face.status if event.face else 'no face record' }}</span>
+      {% if event.face %} · face {{ event.face.bbox.get('x2', 0) - event.face.bbox.get('x1', 0) }} px{% if event.face.similarity is not none %} · similarity <b>{{ "%.2f" | format(event.face.similarity) }}</b> (≥ {{ event.face.threshold_used }}){% endif %} · {{ event.face.model_version }}{% endif %}
+    </div>
+    {% elif event.plate %}
+    <div class="text"><a href="/plate/{{ event.plate.normalized }}">{{ event.plate.text }}</a></div>
+    <div class="norm">{% if event.plate.normalized != event.plate.text | tidy %}<span title="O and 0, I and 1, and B and 8 look alike to the reader, so they are filed as the same character and a misread still lands on the same plate">filed as {{ event.plate.normalized }}</span> · {% endif %}OCR {{ "%.2f" | format(event.plate.confidence) }} · <span class="badge {{ event.model_versions.get('motion', 'passing') }}">{{ event.model_versions.get('motion', 'passing') }}</span></div>
+    {% for r in rules %}<div class="meta">{% if r.kind == 'ignore' %}<span class="badge wrong">hidden</span>{% elif r.kind == 'error' %}<span class="badge not_a_plate">marked as error</span>{% else %}<span class="badge hit">hot list: {{ r.hotlist }}</span>{% endif %}</div>{% endfor %}
+    {% endif %}
+    {% if event.police %}{{ police_block(event.police) }}
+    {% if event.police.reads %}<details class="reads"><summary>{{ event.police.reads | length }} line{{ '' if event.police.reads | length == 1 else 's' }} read on the vehicle</summary>
+      <table><tr><th>text</th><th>confidence</th></tr>{% for r in event.police.reads %}<tr><td>{{ r.text }}</td><td>{{ "%.2f" | format(r.confidence) }}</td></tr>{% endfor %}</table>
+    </details>{% endif %}
+    {% endif %}
+    <div class="meta">track {{ event.track_id }} · {{ event.hits }} reads · {{ event.stream }} stream, frame {{ event.frame_seq }} · expires {{ event.expires_at | local('%Y-%m-%d') }}</div>
+    {% set detector = event.model_versions.get('face_detector') or event.model_versions.get('plate_detector') or (event.model_versions.get('text_reader') if is_police else none) %}
+    {% if detector or event.thresholds %}<div class="meta" title="{{ event.model_versions }}">{{ detector or '' }}{% if detector and event.thresholds %} · {% endif %}{% if event.thresholds %}thresholds {{ event.thresholds }}{% endif %}</div>{% endif %}
+    {% if signed_in and event.face and (event.face.hidden or (event.face.identity and event.face.identity.hidden)) %}<div class="meta"><span class="badge wrong">hidden</span> <span class="stat">{{ 'everyone matched to ' ~ event.face.identity.label ~ ' is hidden' if event.face.identity and event.face.identity.hidden else 'this face is hidden' }}</span></div>{% endif %}
+    {% if signed_in and event.face and event.face.quality_reason %}<div class="meta"><span class="badge wrong">excluded</span> <span class="stat">kept off the timeline: {{ event.face.quality_reason | replace('_', ' ') }}{% if is_admin %} · <a href="/faces/excluded">review</a>{% endif %}</span></div>{% endif %}
+    <div class="meta"><span class="stat">Tags</span> {{ editor(event.tags, 'event', event.id, '/event/' ~ event.id, is_admin) }}</div>
+  </div>
+  <div class="frame">
+    <a href="/img/{{ event.id }}/frame.jpg" target="_blank" title="open the full frame"><img src="/img/{{ event.id }}/annotated.jpg" alt="annotated frame"></a>
+    <div class="meta"><a href="/img/{{ event.id }}/frame.jpg" target="_blank">full frame</a> · <a href="/img/{{ event.id }}/annotated.jpg" target="_blank">annotated</a> · <a href="/img/{{ event.id }}/plate.jpg" target="_blank">crop file</a></div>
+  </div>
+  {% if not is_admin %}
+  <div class="label">
+    {% if is_face %}
+    <div>{% if event.face and event.face.identity %}<span class="badge correct">{{ event.face.identity.label }}</span>{% else %}<span class="badge none">nobody attached</span>{% endif %}</div>
+    {% elif is_police %}
+    <div>{% if event.label %}<span class="badge {{ event.label.verdict }}">{{ event.label.verdict | replace('_', ' ') }}</span>{% else %}<span class="badge none">unlabeled</span>{% endif %}</div>
+    {% else %}
+    <div>{% if event.label %}<span class="badge {{ event.label.verdict }}">{{ event.label.verdict | replace('_', ' ') }}{% if event.label.true_text %}: {{ event.label.true_text }}{% endif %}</span>{% else %}<span class="badge none">unlabeled</span>{% endif %}</div>
+    {% endif %}
+    {% if can_sign_in %}<span class="stat"><a href="/login?next={{ path | urlencode }}">Sign in</a> as an admin to label, attach or delete.</span>{% endif %}
+  </div>
+  {% else %}
+  <div class="label">
+    <h3 style="margin:0">Manage</h3>
+    {% if is_face %}
+    <form method="post" action="/face/{{ event.id }}/assign" class="label">
+      <input type="hidden" name="back" value="/event/{{ event.id }}">
+      <select name="identity_id" class="plain"><option value="">same person as…</option>{{ same_person(identities, faces, event.id | string) }}</select>
+      <input type="text" name="new_name" placeholder="or a new first and last name" class="plain" autocomplete="off" style="font-size:15px; letter-spacing:0; text-transform:none">
+      <button class="ok" type="submit">Attach</button>
+      {% if event.face and event.face.identity %}<button type="submit" name="identity_id" value="" title="this is not them">Detach from {{ event.face.identity.label }}</button>{% endif %}
+      {{ hide_face(event) }}
+      {% if event.face and event.face.quality_reason %}<button type="submit" formaction="/face/{{ event.id }}/include" formnovalidate title="the quality filter excluded this picture; show it on the timeline as an unknown face">Show on timeline</button>{% endif %}
+    </form>
+    {% if event.face and event.face.identity %}
+    <form method="post" action="/event/{{ event.id }}/exemplar">
+      <button type="submit" class="np" title="a clear picture: add it to the gallery for {{ event.face.identity.label }}">Use as exemplar</button>
+    </form>
+    {% endif %}
+    {% elif is_police %}
+    <form method="post" action="/label" class="label">
+      <input type="hidden" name="event_id" value="{{ event.id }}">
+      <input type="hidden" name="back" value="/event/{{ event.id }}">
+      <div>{% if event.label %}<span class="badge {{ event.label.verdict }}">{{ event.label.verdict | replace('_', ' ') }}</span>{% else %}<span class="badge none">unlabeled</span>{% endif %}</div>
+      <button class="ok" name="verdict" value="police" title="this is a police vehicle">Police</button>
+      <button class="bad" name="verdict" value="not_police" title="this is not a police vehicle">Not police</button>
+    </form>
+    {% else %}
+    <form method="post" action="/label" class="label">
+      <input type="hidden" name="event_id" value="{{ event.id }}">
+      <input type="hidden" name="back" value="/event/{{ event.id }}">
+      <div>{% if event.label %}<span class="badge {{ event.label.verdict }}">{{ event.label.verdict | replace('_', ' ') }}{% if event.label.true_text %}: {{ event.label.true_text }}{% endif %}</span>{% else %}<span class="badge none">unlabeled</span>{% endif %}</div>
+      <button class="ok" name="verdict" value="correct">Correct</button>
+      {{ wrong(event.label, event.plate) }}
+      <button class="np" name="verdict" value="not_a_plate">Not a plate</button>
+    </form>
+    {% if event.plate %}<a href="/plate/{{ event.plate.normalized }}">hide, hot-list or mark this plate as an error →</a>{% endif %}
+    {% endif %}
+    <form method="post" action="/event/{{ event.id }}/delete" data-confirm="Delete this sighting and its images?">
+      <input type="hidden" name="back" value="{{ '/timeline?kind=person&show=all' if is_face else '/timeline?show=all' }}">
+      <button type="submit" class="bad">Delete this sighting</button>
+    </form>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

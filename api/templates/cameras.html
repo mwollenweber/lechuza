@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block main %}
+<h2>Cameras <span class="stat">· {{ cameras | length }}</span> {% if is_admin %}<a class="tile-link" href="/cameras/new">+ onboard a camera</a> <a class="tile-link" href="/cameras/nest">+ Google Nest camera</a>{% endif %}</h2>
+{% if error %}<div class="card" style="border-color:var(--bad)">{{ error }}</div>{% endif %}
+{% if not cameras %}<div class="empty">No cameras yet. {% if is_admin %}<a href="/cameras/new">Onboard one</a>, or{% else %}An admin can onboard one, or{% endif %} start an edge agent whose config lists cameras.</div>{% else %}
+<section class="card">
+<table>
+  <tr><th>camera</th><th>location</th><th>adapter</th><th>source</th>{% if signed_in %}<th>agent</th>{% endif %}<th>analytics</th><th>retention</th><th>last heartbeat</th><th>status</th><th></th></tr>
+  {% for cam in cameras %}
+  <tr>
+    <td><a href="/camera/{{ cam.id }}">{{ cam.name or cam.id }}</a> <a class="tile-link" href="/camera/{{ cam.id }}/config">configure</a><div class="stat mono" style="font-size:12px">{{ cam.id }}{% if signed_in and cam.host %} · {{ cam.host }}{% endif %}</div></td>
+    <td>{{ place(cam) }}{% if signed_in and cam.lat is not none %}<div class="stat" style="font-size:12px">{{ cam.lat }}, {{ cam.lon }}</div>{% endif %}</td>
+    <td>{{ cam.adapter }}</td>
+    <td>{{ 'onboarded here' if cam.source == 'ui' else 'edge config' }}</td>
+    {% if signed_in %}<td>{{ cam.agent_id or 'any' }}</td>{% endif %}
+    <td>{% if cam.analytics_alpr %}<span class="badge passing">alpr</span>{% endif %} {% if cam.analytics_face %}<span class="badge passing">face</span>{% endif %} {% if cam.analytics_police %}<span class="badge police">police</span>{% endif %}</td>
+    <td>{{ cam.retention_days }} d</td>
+    <td>{% if cam.last_seen_at %}{{ cam.last_seen_at | local('%Y-%m-%d %H:%M %Z') }}{% else %}never{% endif %}</td>
+    <td>{% if cam.enabled %}<span class="badge correct">enabled</span>{% else %}<span class="badge wrong">disabled</span>{% endif %}</td>
+    <td>
+      {% if is_admin %}<form method="post" action="/cameras/{{ cam.id }}/enabled" style="display:inline">
+        {% if cam.enabled %}<input type="hidden" name="enabled" value="0"><button class="bad">Disable</button>{% else %}<input type="hidden" name="enabled" value="1"><button class="ok">Enable</button>{% endif %}
+      </form>
+      {% if not cam.enabled %}<form method="post" action="/cameras/{{ cam.id }}/delete" style="display:inline" data-confirm="Delete {{ cam.name or cam.id }}? Its configuration is removed and it is no longer listed; its sightings stay until they expire.">
+        <button class="bad" type="submit">Delete</button>
+      </form>{% endif %}{% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+</section>
+<p class="stat">Disabling a camera closes its streams on the edge within one heartbeat (60 s) and stops thumbnails, detection and plate reads; its history stays. Cameras from an edge config file can be disabled here too.{% if is_admin %} A disabled camera can be deleted, which removes its configuration and takes it off this list; its sightings stay until they expire. A deleted camera stays deleted even if an edge config file still lists it: the edge is told to stop it and anything it still sends is discarded. Onboarding a camera with the same id brings it back.{% endif %}</p>
+{% endif %}
+{% endblock %}

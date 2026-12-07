@@ -1,0 +1,178 @@
+# Copy to edge.local.yaml (git-ignored). No secrets belong in this file:
+# the loader rejects user/password/rtsp_url keys. Credentials come from
+# DAHUA_USER / DAHUA_PASS (or another prefix named in credentials_env).
+agent:
+  name: laptop
+  data_dir: var/edge
+  thumbnails: on_detection  # on_detection | always | off
+  thumbnail_triggers: [vehicle, person]
+  thumbnail_interval_s: 10   # minimum seconds between thumbnails
+  thumbnail_width: 320
+  health_interval_s: 60
+  stale_after_s: 30         # a reader silent this long is replaced; also the limit to open and get a first frame
+  nest_connect_after_s: 180  # Nest only: its limit to open and get a first frame; must be above 150
+  # The agent exits (code 3) when it stops doing its job, so Docker's restart
+  # policy starts it fresh; see edge/watchdog.py. Defaults shown.
+  watchdog:
+    enabled: true
+    startup_grace_s: 180    # no frame checks while models load
+    no_frames_s: 300        # a kept-open stream silent this long, across reader replacements (Nest: plus 150)
+    stall_s: 120            # a camera's supervision loop not ticking
+    wedge_limit: 6          # readers replaced per camera within window_s
+    error_limit: 30         # ERROR log records within window_s
+    window_s: 600
+    exit_grace_s: 30        # clean shutdown deadline before a hard exit
+  metrics_bind: 127.0.0.1   # set to 0.0.0.0 to reach :9100/metrics from the LAN
+  metrics_port: 9100
+  log_level: INFO
+  log_json: true
+
+# Plates to alert on live in a separate file so they can change without a
+# restart; see hotlist.example.yaml. Entries are matched on the normalized
+# form (upper case, O/0 I/1 B/8 folded); max_distance 1 also accepts one
+# differing character.
+# The API the edge posts events to (docker compose up). Set api: null to run
+# disconnected; events still land under var/edge/alpr and `edge backfill`
+# sends them later. The key is read from the named environment variable.
+api:
+  url: http://127.0.0.1:8001
+  key_env: LECHUZA_AGENT_KEY
+  heartbeat_s: 60
+  # public_url: https://lechuza.example.com   # where you open the pages; alerts link to
+                                              # <public_url>/event/<id>. Defaults to url.
+
+hotlist:
+  file: hotlist.yaml
+  max_distance: 0
+
+# Where hot list hits, and police vehicles from cameras with police.alert on,
+# are sent. URLs and passwords are named by environment variable, never
+# written here. Remove the channels you do not use.
+alerts:
+  - type: slack
+    url_env: SLACK_WEBHOOK_URL         # Slack incoming webhook URL
+  - type: webhook
+    url_env: ALERT_WEBHOOK_URL         # any HTTPS endpoint; JSON POST with X-Lechuza-Event:
+                                       # hotlist.hit or police.vehicle
+  # - type: email
+  #   smtp_host: smtp.example.com
+  #   smtp_port: 587
+  #   from_addr: lechuza@example.com
+  #   to: [you@example.com]
+  #   username_env: SMTP_USER
+  #   password_env: SMTP_PASS
+
+cameras:
+  - id: front-gate
+    name: Front gate (Dahua SD3C405DB)
+    location:
+      description: Eleonore St at Camp St, facing the intersection
+      lat: null                        # optional decimal degrees
+      lon: null
+    retention_days: 30                 # events and files are deleted after this
+    adapter: dahua
+    host: 192.168.86.52
+    rtsp_port: 554
+    http_port: 80
+    channel: 1
+    credentials_env: DAHUA     # reads DAHUA_USER and DAHUA_PASS
+    main_stream: always        # required while alpr.stream is main
+    # Zones are (x, y) fractions of the frame, so they fit both streams, and
+    # apply to vehicle/person detection and to plate reads alike. Detections
+    # centred inside an exclude polygon are ignored.
+    zones:
+      exclude:
+        - [[0.17, 0.18], [0.27, 0.18], [0.27, 0.27], [0.17, 0.27]]   # ONE WAY sign, left, above the stop sign
+        - [[0.45, 0.15], [0.53, 0.15], [0.53, 0.21], [0.45, 0.21]]   # ONE WAY sign on the pole
+      # include: [[0, 0.3], [1, 0.3], [1, 1], [0, 1]]                 # optional: only the street
+    detection:                   # vehicles and people on the sub stream; drives thumbnails
+      enabled: true
+      stream: sub
+      every_nth_frame: 5
+      onnx_threads: 2            # per model session; 0 = one per core, which oversubscribes
+      model: rf-detr-nano-384-coco
+      min_confidence: 0.5
+      presence_s: 2              # seconds a sighting keeps the category "present"
+      parked_after_s: 20         # an object still for this long is parked, not "present"
+    analytics:
+      alpr: true               # plate recognition on this camera; off by default
+      face: true               # on by default (owner's direction, 2026-11-05)
+      police: true             # police vehicles: lettering and lights on vehicle boxes; on by default (2026-12-07)
+    face:                      # used only when analytics.face is true
+      stream: main             # faces are cut from person boxes on this stream
+      every_nth_frame: 5
+      min_score: 0.5
+      min_size: 40             # shorter side of the face box in main-stream pixels
+      person_padding: 0.2
+      max_missed_frames: 10
+      min_hits: 2
+      max_jump_fraction: 0.15
+    alpr:
+      stream: main             # plates are too small to read in the sub stream
+      every_nth_frame: 5       # analyse one frame in five; check the camera's real fps
+      onnx_threads: 2          # as for detection; face takes the same key
+      detector_model: yolo-v9-t-640-license-plate-end2end
+      ocr_model: cct-xs-v2-global-model
+      min_detection_confidence: 0.4
+      min_ocr_confidence: 0.5  # weakest character must clear this
+      plate_rules:             # US plates: 6-7 chars standard, up to 8 personalized, always a digit
+        min_chars: 4
+        max_chars: 8
+        require_digit: true    # set false if you expect all-letter vanity plates
+        require_letter: false
+      parking:                 # report a parked car once when it stops and once when it leaves
+        min_move: 0.03         # displacement (fraction of frame width) below which a car is stationary;
+                               # a still plate this close to a parked car is that car, whatever it reads
+        radius: 0.06           # same parking spot if within this distance
+        memory_s: 28800        # forget a parked car not seen for 8 hours
+      max_missed_frames: 10    # ~2 s without a match ends the track
+      min_hits: 2              # single-frame detections are dropped
+      max_jump_fraction: 0.25  # largest plate move between analysed frames
+      log_plate_text: true     # plate text in the edge log; false logs only character counts
+    police:                    # used only when analytics.police is true
+      stream: main             # vehicles are cut from this stream; door lettering needs the resolution
+      every_nth_frame: 5
+      onnx_threads: 2
+      markings: [NOPD, POLICE, SHERIFF, OPSO]   # a read matches a whole word, case and 0/O folded; at most 16
+      min_text_confidence: 0.5
+      min_marking_frames: 2    # a marking must be read in this many frames of the pass to decide
+      vehicle_padding: 0.1     # context around the vehicle box; only lines centred on the vehicle count
+      min_vehicle_px: 120      # smaller vehicle boxes (far away) are not read
+      max_crop_width: 640      # wider crops are shrunk before reading
+      lights:                  # blue and red in the top 40% of the vehicle box; see vision/police.py
+        band: 0.4
+        min_value: 200         # HSV brightness a pixel needs to count as lit; a lamp, not paint
+        min_saturation: 110    # pale sky reflections fall below this
+        min_fraction: 0.004    # share of the band one solid blue patch must cover to count as on
+        flash_ratio: 0.6       # how far below its peak the share must drop to count as off
+        min_samples: 4         # frames of the vehicle needed before lights can count as flashing
+        min_swings: 3          # changes between on and off that mean strobing (shade to sun is one)
+        flash_window: 12       # consecutive analysed frames those changes must fall within
+      appearance:              # evidence only: recorded on a police vehicle, never makes one; see vision/appearance.py
+        enabled: false         # needs the encoder on disk first: `edge fetch-models --config edge.yaml`
+        model: tinyclip-vit-39m-16   # pinned in vision/appearance.py and docs/MODELS.md (MIT, 155 MB)
+        models_dir: models     # where fetch-models writes the encoder; relative to the working dir
+        head: null             # a head from scripts/police_head.py; null is the shipped zero-shot head
+        threshold: 0.9         # median crop probability at which a pass looks like a police unit
+        min_samples: 2         # scored crops needed before a pass can be said to look like one
+      max_missed_frames: 8     # analysed frames without the vehicle before its verdict is made
+      min_hits: 2
+      alert: false             # send each police vehicle to the channels under alerts:; off by default
+      alert_cooldown_s: 600    # after an alert, further police vehicles on this camera are held, not
+                               # sent, for this long; then the newest goes out with the count. 0 sends all
+      max_jump_fraction: 0.25
+
+  # A Google Nest camera must be onboarded in the UI (/cameras/nest), which
+  # also connects the Google account; the edge then gets it from the
+  # registry. The API makes every SDM call and picks the device from the
+  # registry, so an entry here alone is refused (NOT_ONBOARDED). Shown for
+  # the shape only. Video comes over WebRTC from Google's servers, so there
+  # is no host and the edge holds no Nest credentials; api: must be set.
+  # Nest has one stream, read for both sub and main.
+  # - id: front-door
+  #   name: Front door (Nest Doorbell)
+  #   adapter: nest
+  #   device_id: AVPHwEu...
+  #   analytics:
+  #     alpr: false
+  #     face: true

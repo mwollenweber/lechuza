@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% from "_camera.html" import seen_by %}
+{# Signed-in accounts only: a visitor's / is about.html. #}
+{% block main %}
+<section class="tiles">
+  <a class="tile" href="/timeline"><h3>Timeline</h3><p>Every plate event, newest first, with Correct / Wrong verdicts. The default working view.</p></a>
+  <a class="tile" href="/search"><h3>Search</h3><p>Find a plate by any part of its text; spacing and O/0, I/1, B/8 confusions are ignored.</p></a>
+  <a class="tile" href="/hits"><h3>Hot list hits</h3><p>Plates that matched a hot list and where the alert went.</p></a>
+  <a class="tile" href="/identities"><h3>Identities</h3><p>People the gallery knows, their timelines, and faces that matched nobody.</p></a>
+  <a class="tile" href="/stats"><h3>Stats</h3><p>Unique faces and plates per day, and how often the same ones come back. Public.</p></a>
+  <a class="tile" href="/plates"><h3>Plate rules</h3><p>Plates you have hidden, put on a hot list, or marked as OCR errors.</p></a>
+  <a class="tile" href="/cameras"><h3>Cameras</h3><p>Onboard a camera, see which agent runs it, and enable or disable it.</p></a>
+  {% for cam in cameras %}
+  <a class="tile" href="/camera/{{ cam.id }}"><h3>{{ cam.name or cam.id }}</h3><p>{{ place(cam) or 'no location set' }}{% if cam.last_seen_at %} · last heartbeat {{ cam.last_seen_at | local('%Y-%m-%d %H:%M %Z') }}{% endif %}</p></a>
+  {% endfor %}
+</section>
+<section class="card">
+  <h2>Latest events</h2>
+  {% if not recent %}<div class="empty">Nothing yet. Start the edge agent and events appear here.</div>{% else %}
+  <table>
+    <tr><th>when</th><th>camera</th><th>plate or face</th><th>motion</th><th></th></tr>
+    {% for ev in recent %}
+    <tr>
+      <td>{{ ev.started_at | local }}</td>
+      <td>{{ seen_by(ev.camera) }}</td>
+      <td class="mono">{% if ev.plate %}<a href="/plate/{{ ev.plate.normalized }}">{{ ev.plate.text }}</a>{% elif ev.kind == 'person' %}<a href="/event/{{ ev.id }}"><img src="/img/{{ ev.id }}/plate.jpg" alt="face" style="height:36px;border-radius:4px;vertical-align:middle"></a> {% if ev.face and ev.face.identity %}<a href="/identity/{{ ev.face.identity.id }}">{{ ev.face.identity.label }}</a>{% else %}<span class="stat">unknown face</span>{% endif %}{% endif %}</td>
+      <td><span class="badge {{ ev.model_versions.get('motion', 'passing') }}">{{ ev.model_versions.get('motion', 'passing') }}</span></td>
+      <td><a href="/event/{{ ev.id }}">open</a></td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+</section>
+{% if hits %}
+<section class="card">
+  <h2>Latest hot list hits</h2>
+  <table>
+    <tr><th>when</th><th>list</th><th>plate</th><th>camera</th></tr>
+    {% for h in hits %}
+    <tr><td>{{ h.event.started_at | local }}</td><td><span class="badge hit">{{ h.hotlist }}</span></td><td class="mono">{{ h.plate }}</td><td>{{ h.event.camera.name or h.event.camera_id }}</td></tr>
+    {% endfor %}
+  </table>
+</section>
+{% endif %}
+{% endblock %}
