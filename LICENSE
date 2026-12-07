@@ -1,0 +1,350 @@
+Lechuza Community License
+Version 1.1
+
+Required Notice: Copyright (c) 2026 Matthew Wollenweber. Lechuza:
+https://github.com/mwollenweber/lechuza
+
+Contact: Matthew Wollenweber <mjw@insomniac.tech>
+
+-----------------------------------------------------------------------
+
+Summary (not part of the license)
+
+You may use, copy, change and share this software for free, for
+noncommercial purposes, as long as you credit its author and pass on
+these same terms. You may not use it to make money, and no police
+department, sheriff's office, immigration agency or other law
+enforcement agency may use it, nor anyone working for one or supplying
+one with it or with what it produces. Nor may Project NOLA, Flock
+Safety, LA-SAFE or the Department of Homeland Security, nor any person
+who works for one of them as an employee, agent or contractor. The
+author may revoke this license at any time, for anyone or for everyone.
+
+The numbered sections below are the license. Where this summary and the
+sections disagree, the sections govern.
+
+-----------------------------------------------------------------------
+
+1. Definitions
+
+1.1 "Licensor" means Matthew Wollenweber.
+
+1.2 "Software" means the software, documentation and other material
+    that this license accompanies, in source or compiled form, and any
+    part of it. It does not include third-party components, which
+    section 9 covers.
+
+1.3 "You" means the individual or organization exercising rights under
+    this license, and "Your" has the matching meaning. If You act for
+    an organization, "You" also means that organization.
+
+1.4 "Use" means to run, operate, host, copy, modify, study, test,
+    distribute, or make available to others over a network, the
+    Software, or to rely on its Output.
+
+1.5 "Output" means any data, image, video, recording, license plate
+    reading, vehicle or person record, alert, notification, report,
+    analysis or other information that the Software produces, stores
+    or makes available.
+
+1.6 "Modified Version" means any work that contains the Software, or
+    is derived from it, with changes or additions.
+
+1.7 "Commercial Purpose" means a purpose that is primarily intended
+    for, or directed toward, commercial advantage or monetary
+    compensation. It includes, without limitation:
+    (a) selling, renting, licensing or charging for the Software, a
+        Modified Version, or access to either;
+    (b) offering a product or service, for a fee or for other
+        commercial gain, that includes, is built on, or relies on the
+        Software or its Output;
+    (c) selling, licensing or otherwise commercially exploiting
+        Output; and
+    (d) using the Software in the operations of a business that is
+        organized for profit, except as the next paragraph provides.
+
+    Gathering, reporting and publishing news is not a Commercial
+    Purpose only because the journalist or news organization doing it
+    is organized for profit, is paid, carries advertising or charges
+    for its publications. Selling, renting or licensing the Software,
+    a Modified Version, access to either, or Output as such, remains a
+    Commercial Purpose whoever does it.
+
+1.8 "Law Enforcement Agency" means any of the following, at any level
+    of government (federal, state, parish, county, municipal, tribal or
+    foreign):
+    (a) any government agency, department, office, division, unit,
+        task force or other body whose functions include policing,
+        patrol, enforcing criminal, traffic or immigration law,
+        criminal investigation, criminal intelligence, arrest,
+        detention, incarceration, supervision of probation or parole,
+        deportation or removal of people, or prosecution;
+    (b) any real-time crime center, fusion center, or similar body
+        that collects, monitors or shares surveillance information
+        for any of the functions listed in (a);
+    (c) any private or quasi-public body that carries out any of the
+        functions listed in (a) under government authority or
+        commission, including commissioned campus, port, levee
+        district, transit and housing police; and
+    (d) any successor of, or renamed, reorganized or merged form of,
+        a body described above or named in section 1.9.
+
+    A government, or another parent body such as a city, parish,
+    county, state or university, is not a Law Enforcement Agency only
+    because a Law Enforcement Agency is part of it or answers to it.
+    The Law Enforcement Agency is then the agency, department, office,
+    division or unit that carries out the functions listed in (a), and
+    the other parts of the parent body are not Law Enforcement
+    Agencies for that reason alone. This paragraph does not narrow
+    section 1.9.
+
+1.9 Without limiting section 1.8, each of the following is a Law
+    Enforcement Agency:
+    (a) the United States Department of Homeland Security, and every
+        component, office and agency within it, including U.S.
+        Immigration and Customs Enforcement and U.S. Customs and
+        Border Protection;
+    (b) every police department, in any jurisdiction;
+    (c) every sheriff's office, in any jurisdiction;
+    (d) the New Orleans Police Department;
+    (e) the Orleans Parish Sheriff's Office;
+    (f) the Louisiana State Police, and any intelligence unit it
+        operates;
+    (g) the Louisiana State Analytical and Fusion Exchange (LA-SAFE);
+    (h) every state fusion center, and every other fusion center, in
+        any jurisdiction, including every member of the National
+        Network of Fusion Centers, and any agency or office while
+        operating or staffing one; and
+    (i) the City of New Orleans Real-Time Crime Center, and any
+        office of the City of New Orleans while operating it.
+
+1.10 "Named Party" means each of the following, whether or not it is
+    also a Law Enforcement Agency:
+    (a) Project NOLA, the camera network operated in and around New
+        Orleans under that name, and every organization that owns,
+        operates or manages it;
+    (b) Flock Group Inc., doing business as Flock Safety, and every
+        parent, subsidiary and affiliate of it;
+    (c) the Louisiana State Analytical and Fusion Exchange (LA-SAFE);
+    (d) the United States Department of Homeland Security, and every
+        component, office and agency within it; and
+    (e) any successor of, or renamed, reorganized or merged form of,
+        a body described above.
+
+1.11 "Acting For" a Law Enforcement Agency or a Named Party means doing
+    any of the following:
+    (a) acting as its officer, director, member, deputy, agent,
+        employee, reserve or auxiliary member, task force member,
+        detailee, liaison officer or volunteer, in that capacity;
+    (b) acting as its contractor, subcontractor, vendor, consultant
+        or grantee, in connection with that relationship;
+    (c) operating the Software, or providing Output, on its behalf, at
+        its request, or for its benefit; or
+    (d) knowingly providing it, directly or through another person,
+        with the Software, a Modified Version, access to either, or
+        any Output, whether for payment or not.
+
+1.12 "Prohibited Party" means a Law Enforcement Agency, a Named Party,
+    or any individual or organization while Acting For a Law
+    Enforcement Agency or a Named Party. Every individual who is an
+    employee, agent or contractor of a Named Party is a Prohibited
+    Party, whether or not acting in that capacity at the time. An
+    organization that is a contractor of a Named Party is a Prohibited
+    Party only while Acting For it.
+
+1.13 "Including" means "including without limitation".
+
+2. License grant
+
+2.1 Subject to every condition of this license, the Licensor grants
+    You a worldwide, royalty-free, non-exclusive license to Use the
+    Software, and to create, Use and distribute Modified Versions, for
+    any purpose other than a Commercial Purpose. The license lasts
+    until it ends under section 6, and the Licensor may revoke it at
+    any time under section 6.6.
+
+2.2 The Licensor also grants You a license, on the same terms, under
+    any patent claims the Licensor can license that the Software, as
+    the Licensor provided it, would otherwise infringe.
+
+2.3 Noncommercial use by individuals, nonprofit organizations,
+    educational institutions, public research organizations, community
+    groups, journalists, news organizations, and government bodies
+    that are not Law Enforcement Agencies is within section 2.1,
+    unless it is for a Commercial Purpose or You are a Prohibited
+    Party.
+
+2.4 By Using the Software, a Modified Version or Output, You accept
+    this license and agree to keep to its conditions. You do not have
+    to accept it, but nothing else gives You permission to Use the
+    Software or a Modified Version.
+
+3. Prohibited Parties
+
+3.1 This license grants nothing to a Prohibited Party. A Prohibited
+    Party may not Use the Software, any Modified Version, or any
+    Output, under this license or under any license or permission
+    granted by anyone else under this license.
+
+3.2 You may not Use the Software, a Modified Version or Output while
+    Acting For a Law Enforcement Agency or a Named Party, and You may
+    not knowingly give, sell, share or make available the Software, a
+    Modified Version, access to either, or Output, to a Prohibited
+    Party.
+
+3.3 Nothing in this license requires You to disobey a court order,
+    subpoena, warrant or other legal process that You cannot lawfully
+    refuse. Producing Output to the extent that such process compels
+    You to is not a breach of section 3.2 and does not by itself make
+    You a Prohibited Party. Producing anything beyond what is
+    compelled, or volunteering it, is a breach.
+
+3.4 A body is not a Law Enforcement Agency only because it oversees,
+    audits, investigates or monitors one, even if it has power to
+    investigate crimes or misconduct by the agencies or officials it
+    oversees. Civilian police review boards, independent police
+    monitors, inspectors general, public defenders, civil rights
+    organizations and journalists may Use the Software, including to
+    watch or report on Law Enforcement Agencies, as long as they are
+    not otherwise Prohibited Parties and do not breach section 3.2.
+
+3.5 Making the Software, a Modified Version or Output available to
+    the general public, on the same terms for everyone, is not by
+    itself a breach of section 3.2 and does not by itself make You a
+    Prohibited Party, even if a Prohibited Party is among the public.
+    This section does not let You give a Prohibited Party any access,
+    data, feature, notice or help that the general public does not
+    get, and it does not let a Prohibited Party Use anything it
+    obtains this way.
+
+4. Attribution
+
+4.1 Every copy of the Software or of a Modified Version that You
+    distribute must include a complete copy of this license, including
+    the Required Notice line above, and every copyright and attribution
+    notice the Software contains. You may not remove or alter those
+    notices.
+
+4.2 Every Modified Version must carry a prominent notice stating that
+    You changed it, and roughly when.
+
+4.3 If You make the Software or a Modified Version available to other
+    people through a user interface, including a website or app, that
+    interface must show a credit that is easy to see and reads, or
+    carries the same meaning as:
+
+        Built on Lechuza by Matthew Wollenweber
+        https://github.com/mwollenweber/lechuza
+
+    Documentation You publish for the Software or a Modified Version
+    must carry the same credit.
+
+4.4 You may not use the Licensor's name, or the name "Lechuza", to
+    suggest that the Licensor endorses You, a Modified Version, or
+    anything You do with the Software, beyond the credit this section
+    requires.
+
+5. Distribution and Modified Versions
+
+5.1 You may distribute the Software and Modified Versions only under
+    this license. You may not offer or impose any terms that restrict
+    or change the rights or conditions of this license, and You must
+    make sure each recipient receives a copy of this license.
+
+5.2 Your changes in a Modified Version are licensed to every recipient
+    under this license. Section 8 separately covers changes You submit
+    to the Licensor.
+
+5.3 Each recipient of the Software or of a Modified Version receives
+    its license directly from the Licensor, on these terms. You may not
+    sublicense the Software.
+
+6. Termination
+
+6.1 If You breach this license, Your license ends automatically.
+
+6.2 If Your breach was not a breach of section 3 and was the first
+    breach of this license by You, Your license is reinstated if You
+    fully cure the breach within 30 days after the Licensor notifies
+    You of it.
+
+6.3 A breach of section 3 is not curable. A license that ends because
+    of a breach of section 3 is not reinstated except in writing by
+    the Licensor.
+
+6.4 Any patent license this license grants You ends immediately if You
+    bring a claim alleging that the Software infringes a patent.
+
+6.5 The end of Your license does not end the license of anyone who
+    received the Software or a Modified Version from You in accordance
+    with section 5, as long as they comply with this license and their
+    own license has not been revoked under section 6.6.
+
+6.6 The Licensor may revoke this license at any time, for any reason
+    or for none, as to You, any group of licensees, or everyone. A
+    revocation takes effect when the Licensor gives You notice of it,
+    or publishes it at the address in the Required Notice, whichever
+    comes first. From then on You must stop Using and distributing the
+    Software, every Modified Version and all Output. A revocation is
+    not a breach by You, and sections 6.2 and 6.3 do not apply to it.
+
+7. Other licenses
+
+7.1 The Licensor may offer the Software under different terms,
+    including for Commercial Purposes, by separate written agreement.
+    Any such agreement is separate from this license and does not
+    change it.
+
+7.2 To ask about other terms, including commercial use, write to
+    the Licensor at mjw@insomniac.tech.
+
+8. Contributions
+
+8.1 If You submit a change, addition or other contribution to the
+    Licensor for inclusion in the Software, You grant the Licensor a
+    perpetual, worldwide, irrevocable, royalty-free license to use,
+    copy, modify, distribute, sublicense and relicense that
+    contribution under any terms, including this license and any
+    license under section 7. You confirm that You have the right to
+    grant that license.
+
+9. Third-party components
+
+9.1 The Software may include or download components, libraries and
+    model weights made by others. Those remain under their own
+    licenses, which govern them. This license covers only the
+    Licensor's own work.
+
+10. No warranty
+
+10.1 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+     EXPRESS OR IMPLIED, INCLUDING WARRANTIES OF MERCHANTABILITY,
+     FITNESS FOR A PARTICULAR PURPOSE, ACCURACY AND NON-INFRINGEMENT.
+     OUTPUT, INCLUDING LICENSE PLATE READINGS AND VEHICLE
+     IDENTIFICATIONS, MAY BE WRONG.
+
+11. Limitation of liability
+
+11.1 TO THE EXTENT THE LAW ALLOWS, THE LICENSOR IS NOT LIABLE TO YOU OR
+     ANYONE ELSE FOR ANY DAMAGES OF ANY KIND ARISING FROM THE SOFTWARE,
+     ITS OUTPUT OR THIS LICENSE, INCLUDING DIRECT, INDIRECT, SPECIAL,
+     INCIDENTAL AND CONSEQUENTIAL DAMAGES, EVEN IF ADVISED OF THEIR
+     POSSIBILITY.
+
+12. General
+
+12.1 This license is governed by the laws of the State of Louisiana
+     and, where they apply, the laws of the United States. Courts
+     located in Orleans Parish, Louisiana have jurisdiction over any
+     dispute arising from it.
+
+12.2 If any provision of this license is held unenforceable, it is
+     limited to the minimum extent needed and the rest of this license
+     remains in effect. Section 3 is to be read as broadly as the law
+     allows.
+
+12.3 The Licensor's failure or delay in enforcing any provision is not
+     a waiver of it.
+
+12.4 Section headings and the summary above are for convenience only
+     and do not affect how this license is read.
