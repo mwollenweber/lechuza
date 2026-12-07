@@ -427,3 +427,12 @@ def test_with_no_figures_to_serve_a_request_does_not_wait_long_for_a_slow_count(
     assert cache.get(session) == _figures(1)
     assert refused == [1]
     assert cache.get(session) == _figures(1)
+
+
+def test_every_page_carries_the_license_credit(anon: httpx.Client) -> None:
+    # LICENSE section 4.3 requires the credit on any site running Lechuza.
+    for path in ("/", "/about", "/timeline", "/stats"):
+        page = anon.get(path)
+        assert page.status_code == 200, path
+        assert '<footer class="credit">Built on Lechuza by Matthew Wollenweber' in page.text, path
+        assert 'href="https://github.com/mwollenweber/lechuza"' in page.text, path

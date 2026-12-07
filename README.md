@@ -254,8 +254,10 @@ same terms. No law enforcement agency may use it (including police
 departments, sheriff's offices, fusion centers such as LA-SAFE, DHS and
 ICE), nor anyone working for one or knowingly passing it or its output
 to one. Running it as a site open to the general public is allowed, and
-so is news reporting by any news organization. For commercial use, ask
-the author.
+so is news reporting by any news organization, and using its output in a
+complaint or legal case against a law enforcement agency or its
+officers, or in a public records request to one. For commercial use,
+ask the author.
 
 The models it downloads at run time keep their own licenses, listed in
 `docs/MODELS.md`; some are for non-commercial use only.

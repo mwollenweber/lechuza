@@ -12,10 +12,16 @@ Summary (not part of the license)
 
 You may use, copy, change and share this software for free, for
 noncommercial purposes, as long as you credit its author and pass on
-these same terms. You may not use it to make money, and no police
-department, sheriff's office, immigration agency or other law
-enforcement agency may use it, nor anyone working for one or supplying
-one with it or with what it produces.
+these same terms. You may not sell it or what it produces, or use it
+in a for-profit business, though anyone may use it to report news.
+
+No police department, sheriff's office, immigration agency or other
+law enforcement agency may use it, nor anyone working for one or
+knowingly supplying one with it or with what it produces. You may
+still run it as a site open to the general public, use what it
+produces in a complaint or legal case against a law enforcement
+agency or its officers, and hand over what a court order or subpoena
+compels.
 
 The numbered sections below are the license. Where this summary and the
 sections disagree, the sections govern.
@@ -44,8 +50,14 @@ sections disagree, the sections govern.
     analysis or other information that the Software produces, stores
     or makes available.
 
-1.6 "Modified Version" means any work that contains the Software, or
-    is derived from it, with changes or additions.
+1.6 "Modified Version" means any work that is derived from the
+    Software, or that contains the Software with changes or additions
+    that form a single program with it. A collection that only places
+    the Software, unchanged, alongside separate programs, such as a
+    container image, software distribution, archive or storage medium,
+    is not for that reason a Modified Version. The Software in such a
+    collection stays under this license, and the separate programs
+    stay under their own terms.
 
 1.7 "Commercial Purpose" means a purpose that is primarily intended
     for, or directed toward, commercial advantage or monetary
@@ -173,10 +185,11 @@ sections disagree, the sections govern.
 
 3.3 Nothing in this license requires You to disobey a court order,
     subpoena, warrant or other legal process that You cannot lawfully
-    refuse. Producing Output to the extent that such process compels
-    You to is not a breach of section 3.2 and does not by itself make
-    You a Prohibited Party. Producing anything beyond what is
-    compelled, or volunteering it, is a breach.
+    refuse. Producing the Software, a Modified Version or Output to
+    the extent that such process compels You to is not a breach of
+    section 3.2 and does not by itself make You a Prohibited Party.
+    Producing anything beyond what is compelled, or volunteering it, is
+    a breach, except as section 3.6 provides.
 
 3.4 A body is not a Law Enforcement Agency only because it oversees,
     audits, investigates or monitors one, even if it has power to
@@ -195,6 +208,24 @@ sections disagree, the sections govern.
     data, feature, notice or help that the general public does not
     get, and it does not let a Prohibited Party Use anything it
     obtains this way.
+
+3.6 Giving a Law Enforcement Agency Output, or a copy of the Software
+    or a Modified Version, is not a breach of section 3.2 and does not
+    by itself make You a Prohibited Party, if You give it only:
+    (a) as part of a complaint about, or report of misconduct by, that
+        agency or any of its officers, employees or agents, made to
+        that agency or to a body that oversees it;
+    (b) in a lawsuit, administrative proceeding or other legal
+        proceeding to which that agency, or any of its officers,
+        employees or agents, is a party, including in discovery and
+        when serving papers on that party; or
+    (c) as part of a request to that agency for its public records.
+    Despite section 3.1, the agency may use what it receives this way,
+    but only to respond to the complaint, report, proceeding or
+    request. This section does not let You give a Law Enforcement
+    Agency anything to use in policing, investigating or prosecuting
+    anyone other than the agency itself or its officers, employees or
+    agents.
 
 4. Attribution
 
