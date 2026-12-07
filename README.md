@@ -174,8 +174,10 @@ with RapidOCR's PP-OCRv6 models and compares the words with
 `police.markings` (NOPD, POLICE, SHERIFF and OPSO by default), and
 measures the largest solid patch of bright blue in a lamp's colour along
 the roof of the crop: deep, saturated blue, not the paler blue of the sky
-mirrored in a windscreen or in silver paint. When the vehicle leaves frame
-the pass is judged: lettering
+mirrored in a windscreen or in silver paint. (Blue of any shade is measured
+beside it as evidence: a pass whose paler blue went on and off is logged,
+"outside a lamp's colour: not lights", and is not an event.) When the
+vehicle leaves frame the pass is judged: lettering
 on the vehicle read in at least two frames decides, and without it only a
 blue patch that went on and off at least three times within twelve
 analysed frames (a strobe, not paint or a reflection) does. Nothing else

@@ -386,7 +386,9 @@ def test_a_missing_encoder_fails_the_worker_loudly(
     assert any("edge fetch-models" in r.getMessage() for r in caplog.records)
 
 
-def test_sky_flickering_in_a_windscreen_is_not_flashing_blue(tmp_path: Path) -> None:
+def test_sky_flickering_in_a_windscreen_is_not_flashing_blue(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     # What the vehicles wrongly called police on 2026-12-07 had: the sky mirrored in
     # glass and paint, coming and going as the car or the leaves over it moved.
     def flicker(worker: PoliceWorker, detector: DetectionWorker) -> list[PoliceEvent]:
@@ -398,21 +400,71 @@ def test_sky_flickering_in_a_windscreen_is_not_flashing_blue(tmp_path: Path) -> 
             now[0] += 0.2
         return events + worker.finish()
 
+    def turned_away() -> list[logging.LogRecord]:
+        return [r for r in caplog.records if "outside a lamp's colour" in r.getMessage()]
+
     now = [100.0]
     detector = _detector(CarBackend(frames=6), lambda: now[0])
-    worker, spool = _worker(tmp_path, ScriptedReader([[]]), detector, lambda: now[0])
-    assert not flicker(worker, detector)
+    with caplog.at_level(logging.INFO, logger="edge.police"):
+        worker, spool = _worker(tmp_path, ScriptedReader([[]]), detector, lambda: now[0])
+        assert not flicker(worker, detector)
     assert spool.pending() == 0
     assert worker.stats().events == 0
+    # No event, but a log line says the colour limits are what turned it away, so a
+    # light bar the camera rendered as cyan can be found the same way.
+    (line,) = turned_away()
+    assert line.levelno == logging.INFO
+    assert line.lights["any_blue_flashing"] is True  # type: ignore[attr-defined]
+    assert line.lights["flashing"] is False  # type: ignore[attr-defined]
+    assert line.lights["blue_peak"] == 0.0  # type: ignore[attr-defined]
+    assert line.lights["any_blue_peak"] > 0.004  # type: ignore[attr-defined]
 
     # With the colour limits this replaced, the same pass was a police vehicle.
+    caplog.clear()
     loose = LightsConfig(min_blue_hue=95, min_saturation=110)
     detector2 = _detector(CarBackend(frames=6), lambda: now[0])
-    worker2, _ = _worker(
-        tmp_path / "loose", ScriptedReader([[]]), detector2, lambda: now[0], lights=loose
-    )
-    events = flicker(worker2, detector2)
+    with caplog.at_level(logging.INFO, logger="edge.police"):
+        worker2, _ = _worker(
+            tmp_path / "loose", ScriptedReader([[]]), detector2, lambda: now[0], lights=loose
+        )
+        events = flicker(worker2, detector2)
     assert [e.record["police"]["reason"] for e in events] == ["lights"]
+    assert events[0].record["police"]["lights"]["any_blue_flashing"] is True
+    assert not turned_away()
+
+
+def test_a_site_file_with_looser_colour_limits_is_told_so_at_start(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A site file copied from edge.example.yaml before 2026-12-07 sets
+    # min_saturation: 110, and the file wins over the new default.
+    def warned(name: str, **limits: int) -> list[object]:
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="edge.police"):
+            _worker(
+                tmp_path / name, ScriptedReader([[]]), None, time.monotonic, **limits_as(limits)
+            )
+        return [
+            r.limits  # type: ignore[attr-defined]
+            for r in caplog.records
+            if r.levelno == logging.WARNING and "looser than a lamp's blue" in r.getMessage()
+        ]
+
+    def limits_as(limits: dict[str, int]) -> dict[str, object]:
+        return {"lights": LightsConfig(**limits)} if limits else {}
+
+    assert not warned("defaults")
+    assert warned("pinned", min_saturation=110) == [
+        {"min_saturation": {"set": 110, "default": 150}}
+    ]
+    assert warned("old", min_saturation=110, min_blue_hue=95) == [
+        {
+            "min_saturation": {"set": 110, "default": 150},
+            "min_blue_hue": {"set": 95, "default": 108},
+        }
+    ]
+    # Stricter than a lamp's is the site's choice, and violet is not the sky.
+    assert not warned("strict", min_saturation=200, min_blue_hue=112, max_blue_hue=140)
 
 
 def _strobe(
