@@ -70,6 +70,13 @@ LAMP_SATURATION: Final = 150
 A lamp is close to a pure colour; a reflection of the sky is washed out
 (median saturation 137 over the same 47 vehicles, 182 at the 99th
 percentile, at hues below a lamp's)."""
+ANY_BLUE_HUE: Final = (95, 135)
+"""OpenCV hues of any bright blue, a lamp's or the sky's: the colour test before 2026-12-07.
+
+Measured beside the lamp's blue and never part of a verdict
+(:attr:`LightSample.any_blue`): it shows what the lamp test turned away."""
+ANY_BLUE_SATURATION: Final = 110
+"""HSV saturation of any bright blue; with :data:`ANY_BLUE_HUE`, the test before 2026-12-07."""
 
 
 def fold(text: str) -> str:
@@ -138,6 +145,10 @@ class LightSample:
 
     blue: float
     red: float
+    any_blue: float = 0.0
+    """The same for bright blue of any shade (:data:`ANY_BLUE_HUE`); as
+    :func:`light_sample` measures it, never less than ``blue``. Evidence only: a lamp
+    overexposed to cyan and the sky in a windscreen both show here and not in ``blue``."""
 
 
 def _largest_patch(mask: np.ndarray) -> int:
@@ -148,7 +159,11 @@ def _largest_patch(mask: np.ndarray) -> int:
     return int(stats[1:, cv2.CC_STAT_AREA].max()) if count > 1 else 0
 
 
-def light_sample(  # pylint: disable=too-many-arguments  # one limit per property of a lamp
+def _patch_share(mask: np.ndarray) -> float:
+    return _largest_patch(mask) / float(mask.size)
+
+
+def light_sample(
     image: Frame,
     *,
     band: float = 0.4,
@@ -170,6 +185,11 @@ def light_sample(  # pylint: disable=too-many-arguments  # one limit per propert
     solid patch, while the scattered bluish pixels of compression noise, a
     windscreen or the traffic behind a distant car add up to as much
     without being a light.
+
+    The sample also carries ``any_blue``, the same patch measured with the
+    wider colour test this one replaced (:data:`ANY_BLUE_HUE`,
+    :data:`ANY_BLUE_SATURATION`, or the limits given when they are wider
+    still). It decides nothing; it records what the lamp test turned away.
     """
     if image.size == 0:
         return LightSample(0.0, 0.0)
@@ -179,8 +199,15 @@ def light_sample(  # pylint: disable=too-many-arguments  # one limit per propert
     lit = (val >= min_value) & (sat >= min_saturation)
     blue = lit & (hue >= min_blue_hue) & (hue <= max_blue_hue)
     red = lit & ((hue <= 8) | (hue >= 172))
-    total = float(lit.size)
-    return LightSample(blue=_largest_patch(blue) / total, red=_largest_patch(red) / total)
+    any_blue = (
+        (val >= min_value)
+        & (sat >= min(min_saturation, ANY_BLUE_SATURATION))
+        & (hue >= min(min_blue_hue, ANY_BLUE_HUE[0]))
+        & (hue <= max(max_blue_hue, ANY_BLUE_HUE[1]))
+    )
+    return LightSample(
+        blue=_patch_share(blue), red=_patch_share(red), any_blue=_patch_share(any_blue)
+    )
 
 
 @dataclass(frozen=True)
@@ -198,6 +225,12 @@ class Lights:
     """Times the blue changed between on and off across the samples."""
     burst: int = 0
     """Most of those changes that fell within one window of consecutive samples."""
+    any_blue_peak: float = 0.0
+    """Peak of bright blue of any shade (:attr:`LightSample.any_blue`); evidence only."""
+    any_blue_flashing: bool = False
+    """Bright blue of any shade passed the same on and off test. With ``flashing``
+    false, the lamp's colour limits are what turned the vehicle away: the sky
+    flickering in its glass, or a lamp the camera did not render as deep blue."""
 
     def to_dict(self) -> dict[str, object]:
         """Plain mapping for JSON records."""
@@ -209,6 +242,8 @@ class Lights:
             "flashing": self.flashing,
             "swings": self.swings,
             "burst": self.burst,
+            "any_blue_peak": round(self.any_blue_peak, 4),
+            "any_blue_flashing": self.any_blue_flashing,
         }
 
 
@@ -259,6 +294,10 @@ def summarize_lights(
     samples: three spread over a minute-long pass are a car moving through
     shade and past other traffic, not a strobe.
 
+    The same test is run on each sample's ``any_blue`` and reported as
+    ``any_blue_peak`` and ``any_blue_flashing``. Those two are evidence
+    and no part of ``lit`` or ``flashing``.
+
     Args:
         samples: One per analysed frame of the vehicle.
         min_fraction: Blue fraction of the band that counts as a light.
@@ -270,20 +309,26 @@ def summarize_lights(
     """
     if not samples:
         return Lights(0.0, 0.0, 0, lit=False, flashing=False)
-    blues = [s.blue for s in samples]
-    peak = max(blues)
+    enough = len(samples) >= min_samples
+
+    def measure(blues: Sequence[float]) -> tuple[float, list[int], int]:
+        peak = max(blues)
+        changed = _changes(blues, (1.0 - flash_ratio) * peak, min_fraction)
+        return peak, changed, _burst(changed, window)
+
+    peak, changed, burst = measure([s.blue for s in samples])
+    any_peak, _, any_burst = measure([s.any_blue for s in samples])
     lit = peak >= min_fraction
-    changed = _changes(blues, (1.0 - flash_ratio) * peak, min_fraction)
-    burst = _burst(changed, window)
-    flashing = lit and len(samples) >= min_samples and burst >= min_swings
     return Lights(
         blue_peak=peak,
         red_peak=max(s.red for s in samples),
         samples=len(samples),
         lit=lit,
-        flashing=flashing,
+        flashing=lit and enough and burst >= min_swings,
         swings=len(changed),
         burst=burst,
+        any_blue_peak=any_peak,
+        any_blue_flashing=any_peak >= min_fraction and enough and any_burst >= min_swings,
     )
 
 

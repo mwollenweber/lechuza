@@ -46,6 +46,8 @@ from vision.crops import crop, draw_box
 from vision.image import Frame, encode_jpeg, resize_to_width
 from vision.objects import ObjectDetection
 from vision.police import (
+    LAMP_BLUE_HUE,
+    LAMP_SATURATION,
     MAX_READ_CHARS,
     LightSample,
     Observation,
@@ -467,7 +469,32 @@ class PoliceWorker(threading.Thread):
                 "appearance": appearance is not None,
             },
         )
+        self._warn_of_loose_lights()
         return True
+
+    def _warn_of_loose_lights(self) -> None:
+        """Say so when the site's colour limits let through more than a lamp's blue.
+
+        A site file copied from ``edge.example.yaml`` before 2026-12-07 sets
+        ``min_saturation: 110``, and a value in the file wins over the default.
+        """
+        lights = self.config.lights
+        floors = (
+            ("min_saturation", lights.min_saturation, LAMP_SATURATION),
+            ("min_blue_hue", lights.min_blue_hue, LAMP_BLUE_HUE[0]),
+        )
+        loose = {
+            name: {"set": value, "default": default}
+            for name, value, default in floors
+            if value < default
+        }
+        if loose:
+            log.warning(
+                "police.lights colour limits are looser than a lamp's blue: the sky mirrored "
+                "in glass can count as lights; take the settings out of the site's edge.yaml "
+                "to get the defaults",
+                extra={"camera": self.camera_id, "limits": loose},
+            )
 
     def vehicle_regions(self, width: int, height: int) -> list[ObjectDetection]:
         """Vehicle boxes from the detector, scaled to the analysed frame and inside the zones."""
@@ -632,6 +659,20 @@ class PoliceWorker(threading.Thread):
         events: list[PoliceEvent] = []
         for track in finished:
             verdict = self.verdict(track)
+            if verdict.lights.any_blue_flashing and not verdict.lights.flashing:
+                # The colour limits alone turned this away as lights. Mostly the sky in
+                # a windscreen; a real light bar the camera rendered as cyan lands here
+                # too, and this line is where it can be found.
+                log.info(
+                    "blue went on and off on a vehicle, outside a lamp's colour: not lights",
+                    extra={
+                        "camera": self.camera_id,
+                        "track_id": track.track_id,
+                        "hits": track.hits,
+                        "police": verdict.police,
+                        "lights": verdict.lights.to_dict(),
+                    },
+                )
             if not verdict.police:
                 log.debug(
                     "vehicle left frame, not police",

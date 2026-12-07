@@ -9,6 +9,8 @@ from numpy.typing import NDArray
 from vision.alpr import Box
 from vision.objects import ObjectDetection
 from vision.police import (
+    ANY_BLUE_HUE,
+    ANY_BLUE_SATURATION,
     FLASH_WINDOW,
     LAMP_BLUE_HUE,
     LAMP_SATURATION,
@@ -118,7 +120,8 @@ def _hsv(hue: int, saturation: int, value: int) -> tuple[int, int, int]:
 
 # Bright bluish pixels on the vehicles wrongly called police on 2026-12-07: the sky
 # mirrored in a windscreen, in side glass and on a silver roof. Median, 99th
-# percentile, and the bluest and most saturated the crops held.
+# percentile, the hue at the 99.9th percentile (docs/DECISIONS.md), and the most
+# saturated. scripts/blue_pixels.py measures the same on a directory of crops.
 MIRRORED_SKY = ((99, 137, 240), (105, 182, 250), (107, 149, 255), (104, 211, 230))
 
 
@@ -147,6 +150,56 @@ def test_light_sample_does_not_take_the_mirrored_sky_for_a_lamp() -> None:
     assert LAMP_SATURATION == 150
 
 
+def test_light_sample_holds_each_colour_limit_at_its_edge() -> None:
+    def blue(colour: tuple[int, int, int], **limits: int) -> float:
+        image = _crop()
+        image[4:14, 150:250] = _hsv(*colour)
+        return light_sample(image, **limits).blue
+
+    low, high = LAMP_BLUE_HUE
+    # One step outside each limit is not a lamp, however pure and bright the colour.
+    outside = (
+        (low - 1, 255, 255),
+        (high + 1, 255, 255),
+        (116, LAMP_SATURATION - 1, 255),
+        (116, 255, 199),
+    )
+    for colour in outside:
+        assert blue(colour) == 0.0, colour
+    for colour in ((low, 255, 255), (high, 255, 255), (116, LAMP_SATURATION, 255), (116, 255, 200)):
+        assert blue(colour) > 0.0, colour
+    # The limits a caller passes are held the same way.
+    assert blue((100, 255, 255), min_blue_hue=100) > 0.0
+    assert blue((99, 255, 255), min_blue_hue=100) == 0.0
+    assert blue((121, 255, 255), max_blue_hue=120) == 0.0
+    assert blue((116, 120, 255), min_saturation=120) > 0.0
+
+
+def test_light_sample_also_measures_blue_of_any_shade_as_evidence() -> None:
+    # What the lamp test turns away is still measured, with the test it replaced.
+    for colour in MIRRORED_SKY:
+        glass = _crop()
+        glass[10:60, 40:360] = _hsv(*colour)
+        sample = light_sample(glass)
+        assert sample.blue == 0.0, colour
+        assert abs(sample.any_blue - (50 * 320) / (80 * 400)) < 1e-9, colour
+    # A lamp overexposed to cyan (hue 105, still saturated) is the other thing it holds.
+    washed = _crop()
+    washed[4:14, 150:250] = _hsv(105, 175, 255)
+    assert light_sample(washed).blue == 0.0
+    assert light_sample(washed).any_blue > 0.004
+    # A lamp counts in both; limits wider than the old test widen the evidence with them.
+    lamp = light_sample(_crop(blue_rows=8))
+    assert lamp.any_blue == lamp.blue > 0.0
+    faint = _crop()
+    faint[4:14, 150:250] = _hsv(92, 100, 255)
+    assert light_sample(faint).any_blue == 0.0
+    wide = light_sample(faint, min_blue_hue=90, min_saturation=100)
+    assert wide.any_blue == wide.blue > 0.0
+    assert ANY_BLUE_HUE == (95, 135)
+    assert ANY_BLUE_SATURATION == 110
+
+
 def test_sky_flickering_on_a_roof_is_not_a_strobe_but_a_lamp_is() -> None:
     def roof(colour: tuple[int, int, int] | None) -> NDArray[np.uint8]:
         image = _crop()
@@ -154,17 +207,29 @@ def test_sky_flickering_on_a_roof_is_not_a_strobe_but_a_lamp_is() -> None:
             image[6:16, 120:280] = _hsv(*colour)
         return image
 
-    # Leaves moving over a parked car: the mirrored sky comes and goes every frame.
-    dappled = [light_sample(roof(MIRRORED_SKY[i % 2] if i % 2 else None)) for i in range(12)]
+    # Leaves moving over a parked car: the mirrored sky comes and goes every frame,
+    # in each of the colours measured in turn.
+    shades = [MIRRORED_SKY[(i // 2) % len(MIRRORED_SKY)] for i in range(12)]
+    assert set(shades) == set(MIRRORED_SKY)
+    dappled = [light_sample(roof(shades[i] if i % 2 else None)) for i in range(12)]
     summary = summarize_lights(dappled)
     assert not summary.lit
     assert summary.swings == 0
     assert not summary.flashing
     assert not judge([], summary).police
+    # The record shows the colour limits are what turned it away.
+    assert summary.any_blue_flashing
+    assert summary.any_blue_peak > 0.004
+    assert summary.to_dict()["any_blue_flashing"] is True
+    assert summary.to_dict()["any_blue_peak"] == round(summary.any_blue_peak, 4)
     # A light bar doing the same is flashing blue, and police.
     strobe = [light_sample(roof((116, 240, 255) if i % 2 else None)) for i in range(12)]
     assert summarize_lights(strobe).flashing
+    assert summarize_lights(strobe).any_blue_flashing
     assert judge([], summarize_lights(strobe)).reason == "lights"
+    # Too few samples to flash is too few for the evidence too, and it never decides.
+    assert not summarize_lights(dappled[:3]).any_blue_flashing
+    assert not judge([], summarize_lights(dappled)).lights.flashing
 
 
 def test_light_sample_counts_red_too() -> None:
