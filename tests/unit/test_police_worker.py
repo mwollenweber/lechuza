@@ -14,7 +14,7 @@ from numpy.typing import NDArray
 from edge.alerts import AlertDispatcher, Notification, PoliceAlert
 from edge.api_client import EventSpool
 from edge.capture import CapturedFrame
-from edge.config import DetectionConfig, PoliceConfig, ZonesConfig, load_config
+from edge.config import DetectionConfig, LightsConfig, PoliceConfig, ZonesConfig, load_config
 from edge.detect import DetectionWorker
 from edge.police import AlertCooldown, PoliceEvent, PoliceEventStore, PoliceWorker
 from vision.alpr import Box
@@ -31,9 +31,14 @@ def _frame(
     *,
     blue_roof: bool = False,
     blue_above: bool = False,
+    sky_roof: bool = False,
 ) -> NDArray[np.uint8]:
     image = np.full(shape, 60, dtype=np.uint8)
     image[0, 0] = (seq % 256, 0, 0)
+    if sky_roof:
+        # The sky mirrored in the windscreen: as bright, but paler and nearer cyan
+        # (OpenCV hue 100, saturation 150) than a lamp.
+        image[505:620, 500:1800] = (240, 193, 99)
     if blue_roof:
         # A bright saturated blue strip where the vehicle's roof will be (see CarBackend).
         image[505:535, 500:1800] = (255, 40, 0)  # the box is y 500-800 on the main stream
@@ -237,6 +242,10 @@ def test_flashing_blue_lights_alone_are_enough_but_a_plain_car_leaves_nothing(
     assert police["lights"]["blue_peak"] > 0.004
     assert police["vehicle"]["label"] == "truck"
     assert spool.pending() == 1
+    limits = events[0].record["thresholds"]
+    assert limits["lights_min_saturation"] == 150.0
+    assert (limits["lights_min_blue_hue"], limits["lights_max_blue_hue"]) == (108.0, 135.0)
+    assert limits["lights_min_value"] == 200.0
 
     # Steady blue on the roof (paint) and no lettering: no event.
     detector2 = _detector(CarBackend(frames=6), lambda: now[0])
@@ -375,6 +384,87 @@ def test_a_missing_encoder_fails_the_worker_loudly(
     assert worker.stats().failed
     assert not worker.stats().ready
     assert any("edge fetch-models" in r.getMessage() for r in caplog.records)
+
+
+def test_sky_flickering_in_a_windscreen_is_not_flashing_blue(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # What the vehicles wrongly called police on 2026-12-07 had: the sky mirrored in
+    # glass and paint, coming and going as the car or the leaves over it moved.
+    def flicker(worker: PoliceWorker, detector: DetectionWorker) -> list[PoliceEvent]:
+        events = []
+        for seq in range(1, 10):
+            detector.process(CapturedFrame(_frame(seq, SUB), 1000.0 + seq, now[0], seq))
+            image = _frame(seq, sky_roof=seq % 2 == 1)
+            events += worker.process(CapturedFrame(image, 1000.0 + seq, now[0], seq))
+            now[0] += 0.2
+        return events + worker.finish()
+
+    def turned_away() -> list[logging.LogRecord]:
+        return [r for r in caplog.records if "outside a lamp's colour" in r.getMessage()]
+
+    now = [100.0]
+    detector = _detector(CarBackend(frames=6), lambda: now[0])
+    with caplog.at_level(logging.INFO, logger="edge.police"):
+        worker, spool = _worker(tmp_path, ScriptedReader([[]]), detector, lambda: now[0])
+        assert not flicker(worker, detector)
+    assert spool.pending() == 0
+    assert worker.stats().events == 0
+    # No event, but a log line says the colour limits are what turned it away, so a
+    # light bar the camera rendered as cyan can be found the same way.
+    (line,) = turned_away()
+    assert line.levelno == logging.INFO
+    assert line.lights["any_blue_flashing"] is True  # type: ignore[attr-defined]
+    assert line.lights["flashing"] is False  # type: ignore[attr-defined]
+    assert line.lights["blue_peak"] == 0.0  # type: ignore[attr-defined]
+    assert line.lights["any_blue_peak"] > 0.004  # type: ignore[attr-defined]
+
+    # With the colour limits this replaced, the same pass was a police vehicle.
+    caplog.clear()
+    loose = LightsConfig(min_blue_hue=95, min_saturation=110)
+    detector2 = _detector(CarBackend(frames=6), lambda: now[0])
+    with caplog.at_level(logging.INFO, logger="edge.police"):
+        worker2, _ = _worker(
+            tmp_path / "loose", ScriptedReader([[]]), detector2, lambda: now[0], lights=loose
+        )
+        events = flicker(worker2, detector2)
+    assert [e.record["police"]["reason"] for e in events] == ["lights"]
+    assert events[0].record["police"]["lights"]["any_blue_flashing"] is True
+    assert not turned_away()
+
+
+def test_a_site_file_with_looser_colour_limits_is_told_so_at_start(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A site file copied from edge.example.yaml before 2026-12-07 sets
+    # min_saturation: 110, and the file wins over the new default.
+    def warned(name: str, **limits: int) -> list[object]:
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="edge.police"):
+            _worker(
+                tmp_path / name, ScriptedReader([[]]), None, time.monotonic, **limits_as(limits)
+            )
+        return [
+            r.limits  # type: ignore[attr-defined]
+            for r in caplog.records
+            if r.levelno == logging.WARNING and "looser than a lamp's blue" in r.getMessage()
+        ]
+
+    def limits_as(limits: dict[str, int]) -> dict[str, object]:
+        return {"lights": LightsConfig(**limits)} if limits else {}
+
+    assert not warned("defaults")
+    assert warned("pinned", min_saturation=110) == [
+        {"min_saturation": {"set": 110, "default": 150}}
+    ]
+    assert warned("old", min_saturation=110, min_blue_hue=95) == [
+        {
+            "min_saturation": {"set": 110, "default": 150},
+            "min_blue_hue": {"set": 95, "default": 108},
+        }
+    ]
+    # Stricter than a lamp's is the site's choice, and violet is not the sky.
+    assert not warned("strict", min_saturation=200, min_blue_hue=112, max_blue_hue=140)
 
 
 def _strobe(

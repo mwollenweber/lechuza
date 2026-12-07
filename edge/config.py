@@ -240,8 +240,14 @@ class LightsConfig(BaseModel):
     """Top fraction of the unpadded vehicle box searched: the roof and the light bar."""
     min_value: int = Field(default=200, ge=0, le=255)
     """HSV value (brightness) a pixel needs to count as lit; a lamp is brighter than paint."""
-    min_saturation: int = Field(default=110, ge=0, le=255)
-    """HSV saturation a pixel needs; pale sky reflections fall below it."""
+    min_saturation: int = Field(default=150, ge=0, le=255)
+    """HSV saturation a pixel needs; a lamp is near a pure colour, the sky mirrored in
+    glass or paint is washed out."""
+    min_blue_hue: int = Field(default=108, ge=0, le=179)
+    """Lowest OpenCV hue (half of degrees) that is a lamp's blue; the sky, and its
+    reflection in a windscreen, sits just below (around 100)."""
+    max_blue_hue: int = Field(default=135, ge=0, le=179)
+    """Highest OpenCV hue that is a lamp's blue; above it is violet."""
     min_fraction: float = Field(default=0.004, gt=0, le=1)
     """Fraction of the band one solid blue patch must cover for the lights to count as on."""
     flash_ratio: float = Field(default=0.6, ge=0, le=1)
@@ -255,11 +261,14 @@ class LightsConfig(BaseModel):
     few frames, a long pass through shade and past traffic a few times a minute."""
 
     @model_validator(mode="after")
-    def _window_holds_the_swings(self) -> Self:
+    def _limits_can_be_met(self) -> Self:
         # ``min_swings`` changes on consecutive frames span ``min_swings`` frames,
         # so a window that short can still hold them; a shorter one never can.
         if self.flash_window < self.min_swings:
             msg = "lights: flash_window must be at least min_swings, or nothing can flash"
+            raise ValueError(msg)
+        if self.max_blue_hue < self.min_blue_hue:
+            msg = "lights: max_blue_hue must be at least min_blue_hue, or no pixel is blue"
             raise ValueError(msg)
         return self
 

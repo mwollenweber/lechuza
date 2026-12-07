@@ -142,7 +142,9 @@ cameras:
       lights:                  # blue and red in the top 40% of the vehicle box; see vision/police.py
         band: 0.4
         min_value: 200         # HSV brightness a pixel needs to count as lit; a lamp, not paint
-        min_saturation: 110    # pale sky reflections fall below this
+        min_saturation: 150    # a lamp is near a pure colour; the sky mirrored in glass or paint is washed out
+        min_blue_hue: 108      # OpenCV hue (half of degrees): a blue lamp is 112 to 120, the sky and its reflections about 100
+        max_blue_hue: 135      # above this is violet
         min_fraction: 0.004    # share of the band one solid blue patch must cover to count as on
         flash_ratio: 0.6       # how far below its peak the share must drop to count as off
         min_samples: 4         # frames of the vehicle needed before lights can count as flashing

@@ -1221,3 +1221,81 @@ commands on the production host, so a moved tag on any action it uses
 would reach production. Every `uses:` in `ci.yml` and `deploy.yml` now
 names a full commit SHA, with the release it was in a comment beside it.
 To update one, replace the SHA and the comment together.
+
+## 2026-12-07 Police lights: the blue of a lamp, not of the sky in a windscreen
+
+The same morning's stricter flashing rule (largest patch, brighter pixels,
+changes within twelve frames) still called 47 vehicles police in under
+five hours on one camera, every one "lights only, flashing blue" and none
+of them police: cars parked under trees, flagged again each time the
+tracker started a new pass on them, and cars driving close by. Their
+saved crops were measured where they are stored, with the limits then in
+force (hue 95 to 135, saturation 110, value 200):
+
+- What counted as lit blue was the sky, mirrored in windscreens, side
+  glass and silver or grey paint, plus sun through leaves on a pale roof.
+  It comes and goes as a car moves or as the leaves over a parked one do,
+  which is on and off again within a few frames.
+- Its colour is narrow and is not a lamp's. Over the 47 crops the bright
+  bluish pixels had hue 99 at the median, 105 at the 99th percentile and
+  107 at the 99.9th (OpenCV scale: 198, 210 and 214 degrees), and
+  saturation 137 at the median and 182 at the 99th percentile. A blue
+  emergency LED is deep blue, about 225 to 240 degrees (hue 112 to 120),
+  and close to a pure colour.
+
+So the colour test is now a lamp's: `police.lights.min_blue_hue` 108 and
+`max_blue_hue` 135 (216 to 270 degrees; was 95 to 135, fixed in code) and
+`min_saturation` 150 (was 110). With those limits no pixel in any of the
+47 crops counts, against a largest patch of up to a fifth of the roof
+band before. The temporal rule is unchanged: with nothing lit there is
+nothing to flash. Each event records the four colour limits in
+`thresholds`, so a later false positive shows which limits made it.
+
+- Not measured against a real light bar on this camera: none has passed
+  it yet, as before. The limits come from what a blue LED looks like and
+  from what the sky's reflection measurably is. A lamp so overexposed that
+  it washes out to pale cyan across its whole patch, with no deep blue
+  rim, would be missed; a miss is the side the owner chose.
+- The crops hold one frame of each pass, the sharpest, not the frames in
+  which the blue was counted. The conclusion rests on the colour being
+  the sky's in all 47, not on replaying the passes.
+- A site whose `edge.yaml` sets `police.lights.min_saturation` keeps its
+  own value; take the line out, or set 150, to get the new limit. That is
+  every site set up from `edge.example.yaml` before this change
+  (`infra/edge/edge.sh setup`, or the copy the README describes): the
+  example set `min_saturation: 110`, and setup never overwrites a site's
+  file. Such a site runs hue 108 to 135 at saturation 110, which the 47
+  crops were not measured against. The worker now logs a warning when it
+  starts with `min_saturation` or `min_blue_hue` below the default, naming
+  each and both values.
+
+Added in review of the same change:
+
+- Each light sample also measures bright blue of any shade, with the test
+  this replaced (hue 95 to 135, saturation 110, or the configured limits
+  where they are wider), and a pass's summary carries `any_blue_peak` and
+  `any_blue_flashing` beside the lamp's figures. They decide nothing. When
+  the wider blue went on and off like a strobe and the lamp's blue did
+  not, the worker logs one line at info, "blue went on and off on a
+  vehicle, outside a lamp's colour: not lights", with the figures. That
+  line is every sky reflection the limits turned away, and also where a
+  real light bar would show if the camera rendered it as cyan: a blue LED
+  that clips the sensor shifts toward cyan as green rises under a clipped
+  blue. Modelled, not measured: a 470 nm lamp reads hue 115 exposed
+  correctly and 105 at eight times that, and with a tenth of the blue's
+  response in the green channel it is below 108 at four times. The two
+  figures stay in the edge's `event.json` and its logs; the API does not
+  store them.
+- `scripts/blue_pixels.py` measures the same quantities on a directory of
+  saved crops: hue and saturation of the bright blue pixels at the median,
+  the 99th and 99.9th percentiles and the highest, how many a lamp's limits
+  count, and the saturation of those at hue 108 and above. The figures
+  above were taken before it existed and have not been taken again with
+  it; the highest hue in the 47 crops, and the saturation of what sat at
+  108 and above, are not on record.
+- Still open: the limits were fitted and checked on the same 47 crops,
+  with one step of hue between the 99.9th percentile (107) and the limit
+  (108), and the on and off rule a moving reflection passes is unchanged.
+  A deeper sky than that morning's could cross the limit. The info line
+  and the script are the means to check on another day, in afternoon light
+  and on the other cameras; no rule was added without that footage.
