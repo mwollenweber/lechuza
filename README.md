@@ -252,8 +252,10 @@ source-available, not open source: you may use, change and share it for
 free for noncommercial purposes, as long as you credit it and keep the
 same terms. No law enforcement agency may use it (including police
 departments, sheriff's offices, fusion centers such as LA-SAFE, DHS and
-ICE), nor anyone working for one or passing it or its output to one.
-For commercial use, ask the author.
+ICE), nor anyone working for one or knowingly passing it or its output
+to one. Running it as a site open to the general public is allowed, and
+so is news reporting by any news organization. For commercial use, ask
+the author.
 
 The models it downloads at run time keep their own licenses, listed in
 `docs/MODELS.md`; some are for non-commercial use only.

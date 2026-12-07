@@ -58,7 +58,14 @@ sections disagree, the sections govern.
     (c) selling, licensing or otherwise commercially exploiting
         Output; and
     (d) using the Software in the operations of a business that is
-        organized for profit.
+        organized for profit, except as the next paragraph provides.
+
+    Gathering, reporting and publishing news is not a Commercial
+    Purpose only because the journalist or news organization doing it
+    is organized for profit, is paid, carries advertising or charges
+    for its publications. Selling, renting or licensing the Software,
+    a Modified Version, access to either, or Output as such, remains a
+    Commercial Purpose whoever does it.
 
 1.8 "Law Enforcement Agency" means any of the following, at any level
     of government (federal, state, parish, county, municipal, tribal or
@@ -78,6 +85,15 @@ sections disagree, the sections govern.
         district, transit and housing police; and
     (d) any successor of, or renamed, reorganized or merged form of,
         a body described above or named in section 1.9.
+
+    A government, or another parent body such as a city, parish,
+    county, state or university, is not a Law Enforcement Agency only
+    because a Law Enforcement Agency is part of it or answers to it.
+    The Law Enforcement Agency is then the agency, department, office,
+    division or unit that carries out the functions listed in (a), and
+    the other parts of the parent body are not Law Enforcement
+    Agencies for that reason alone. This paragraph does not narrow
+    section 1.9.
 
 1.9 Without limiting section 1.8, each of the following is a Law
     Enforcement Agency:
@@ -108,9 +124,9 @@ sections disagree, the sections govern.
         or grantee, in connection with that relationship;
     (c) operating the Software, or providing Output, on its behalf, at
         its request, or for its benefit; or
-    (d) providing it, directly or through another person, with the
-        Software, a Modified Version, access to either, or any Output,
-        whether for payment or not.
+    (d) knowingly providing it, directly or through another person,
+        with the Software, a Modified Version, access to either, or
+        any Output, whether for payment or not.
 
 1.11 "Prohibited Party" means a Law Enforcement Agency, or any
     individual or organization while Acting For a Law Enforcement
@@ -121,9 +137,11 @@ sections disagree, the sections govern.
 2. License grant
 
 2.1 Subject to every condition of this license, the Licensor grants
-    You a worldwide, royalty-free, non-exclusive license to Use the
-    Software, and to create, Use and distribute Modified Versions, for
-    any purpose other than a Commercial Purpose.
+    You a worldwide, royalty-free, non-exclusive, perpetual license to
+    Use the Software, and to create, Use and distribute Modified
+    Versions, for any purpose other than a Commercial Purpose. The
+    license ends only as section 6 provides, and the Licensor may not
+    otherwise revoke it.
 
 2.2 The Licensor also grants You a license, on the same terms, under
     any patent claims the Licensor can license that the Software, as
@@ -131,10 +149,15 @@ sections disagree, the sections govern.
 
 2.3 Noncommercial use by individuals, nonprofit organizations,
     educational institutions, public research organizations, community
-    groups, independent journalists, nonprofit news organizations, and
-    government bodies that are not Law Enforcement Agencies is within
-    section 2.1, unless it is for a Commercial Purpose or You are a
-    Prohibited Party.
+    groups, journalists, news organizations, and government bodies
+    that are not Law Enforcement Agencies is within section 2.1,
+    unless it is for a Commercial Purpose or You are a Prohibited
+    Party.
+
+2.4 By Using the Software, a Modified Version or Output, You accept
+    this license and agree to keep to its conditions. You do not have
+    to accept it, but nothing else gives You permission to Use the
+    Software or a Modified Version.
 
 3. Prohibited Parties
 
@@ -144,9 +167,9 @@ sections disagree, the sections govern.
     granted by anyone else under this license.
 
 3.2 You may not Use the Software, a Modified Version or Output while
-    Acting For a Law Enforcement Agency, and You may not give, sell,
-    share or make available the Software, a Modified Version, access
-    to either, or Output, to a Prohibited Party.
+    Acting For a Law Enforcement Agency, and You may not knowingly
+    give, sell, share or make available the Software, a Modified
+    Version, access to either, or Output, to a Prohibited Party.
 
 3.3 Nothing in this license requires You to disobey a court order,
     subpoena, warrant or other legal process that You cannot lawfully
@@ -156,12 +179,22 @@ sections disagree, the sections govern.
     compelled, or volunteering it, is a breach.
 
 3.4 A body is not a Law Enforcement Agency only because it oversees,
-    audits, investigates or monitors one. Civilian police review
-    boards, independent police monitors, inspectors general, public
-    defenders, civil rights organizations and journalists may Use the
-    Software, including to watch or report on Law Enforcement
-    Agencies, as long as they are not otherwise Prohibited Parties
-    and do not breach section 3.2.
+    audits, investigates or monitors one, even if it has power to
+    investigate crimes or misconduct by the agencies or officials it
+    oversees. Civilian police review boards, independent police
+    monitors, inspectors general, public defenders, civil rights
+    organizations and journalists may Use the Software, including to
+    watch or report on Law Enforcement Agencies, as long as they are
+    not otherwise Prohibited Parties and do not breach section 3.2.
+
+3.5 Making the Software, a Modified Version or Output available to
+    the general public, on the same terms for everyone, is not by
+    itself a breach of section 3.2 and does not by itself make You a
+    Prohibited Party, even if a Prohibited Party is among the public.
+    This section does not let You give a Prohibited Party any access,
+    data, feature, notice or help that the general public does not
+    get, and it does not let a Prohibited Party Use anything it
+    obtains this way.
 
 4. Attribution
 
@@ -221,9 +254,9 @@ sections disagree, the sections govern.
 6.4 Any patent license this license grants You ends immediately if You
     bring a claim alleging that the Software infringes a patent.
 
-6.5 Licenses You granted to others before Your license ended, in
-    accordance with section 5, are not affected, as long as those
-    recipients comply with this license.
+6.5 The end of Your license does not end the license of anyone who
+    received the Software or a Modified Version from You in accordance
+    with section 5, as long as they comply with this license.
 
 7. Other licenses
 
