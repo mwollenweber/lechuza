@@ -15,7 +15,9 @@ from edge.api_client import EventSpool
 from edge.capture import CapturedFrame
 from edge.config import (
     DEFAULT_NEGATIONS,
+    DEFAULT_NEGATIONS_BEFORE,
     DEFAULT_PERSON_MARKINGS,
+    DEFAULT_PERSON_PAIRED,
     DetectionConfig,
     FaceConfig,
     PersonnelConfig,
@@ -188,6 +190,8 @@ def test_lettering_on_a_person_writes_one_officer_event(tmp_path: Path) -> None:
         [["NIKE"], ["JUST DO IT"], [], []],  # nothing configured was read
         [["ICE"], [], [], []],  # one frame is one misread, not a marking
         [["ABOLISH", "ICE"], ["ABOLISH ICE"], ["ABOLISH", "ICE"], []],  # a slogan
+        [["ICE OUT"], ["ICE OUT"], ["ICE OUT"], []],  # a protest shirt, read in every frame
+        [["SECURITY POLICE"], ["SECURITY POLICE"], []],  # a private guard's jacket
         [["NICE"], ["OFFICE"], ["JUSTICE"], []],  # words that only contain a marking
     ],
 )
@@ -205,7 +209,7 @@ def test_a_person_without_police_lettering_leaves_no_record(
 def test_lettering_beside_the_person_and_small_people_are_not_read(tmp_path: Path) -> None:
     now = [100.0]
     detector = _detector(PersonBackend(frames=4), lambda: now[0])
-    beside = ScriptedReader([["POLICE"]], in_padding=True)
+    beside = ScriptedReader([["NOPD"]], in_padding=True)
     worker, _ = _worker(tmp_path, beside, detector, lambda: now[0], person_padding=0.5)
     assert not _drive(worker, detector, now)
     assert beside.crops  # the sign beside them was read, and dropped
@@ -213,7 +217,7 @@ def test_lettering_beside_the_person_and_small_people_are_not_read(tmp_path: Pat
     now = [100.0]
     # 12 px on the sub stream is 43 px on the main stream: too small to read.
     detector = _detector(PersonBackend(frames=4, width=12), lambda: now[0])
-    far = ScriptedReader([["POLICE"]])
+    far = ScriptedReader([["NOPD"]])
     worker, _ = _worker(tmp_path, far, detector, lambda: now[0])
     assert not _drive(worker, detector, now)
     assert not far.crops
@@ -481,8 +485,14 @@ def test_personnel_settings_load_from_the_config_file(tmp_path: Path) -> None:
     personnel = camera.police.personnel
     assert personnel.enabled
     assert personnel.markings == list(DEFAULT_PERSON_MARKINGS)
-    assert {"NOPD", "POLICE", "FBI", "AGENT", "ICE", "SHERIFF"} <= set(personnel.markings)
+    assert {"NOPD", "FBI", "HSI", "SHERIFF"} <= set(personnel.markings)
+    # Words common on shirts and civilian jackets count only beside another marking.
+    assert personnel.paired == list(DEFAULT_PERSON_PAIRED)
+    assert {"POLICE", "ICE", "AGENT"} <= set(personnel.paired)
+    assert not {"POLICE", "ICE", "AGENT"} & set(personnel.markings)
     assert personnel.unless == list(DEFAULT_NEGATIONS)
+    assert "NO" not in personnel.unless
+    assert personnel.unless_before == list(DEFAULT_NEGATIONS_BEFORE)
     assert not personnel.looks.enabled
     assert not needed_models([camera])  # lettering needs no encoder
 
@@ -587,7 +597,7 @@ def test_no_officer_alert_unless_asked_for(tmp_path: Path) -> None:
     dispatcher = AlertDispatcher([recorder])
     detector = _detector(PersonBackend(frames=4), lambda: now[0])
     worker, _ = _worker(
-        tmp_path, ScriptedReader([["POLICE"]]), detector, lambda: now[0], alerts=dispatcher
+        tmp_path, ScriptedReader([["NOPD"]]), detector, lambda: now[0], alerts=dispatcher
     )
     assert len(_drive(worker, detector, now)) == 1
     assert worker.stats().alerts == 0

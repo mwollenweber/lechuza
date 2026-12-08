@@ -4,12 +4,15 @@ The person counterpart of ``vision.police``. Two kinds of signal are
 gathered on a person box and judged over the person's whole pass.
 
 Lettering: the scene text reader (``vision.text``) reads the crop and the
-words are compared with a configured list
-(``edge.config.DEFAULT_PERSON_MARKINGS``: NOPD, POLICE, SHERIFF, FBI, ICE,
-AGENT and the like), with the same folding and whole-word rule as on
-vehicles. A frame in which a negating word is also read on the person
-(``ABOLISH ICE``, ``DEFUND POLICE``) gives no marking: that is a
-protester's shirt or sign, not a uniform.
+words are compared with configured lists (:func:`person_markings`), with
+the same folding and whole-word rule as on vehicles. Agency names that
+rarely appear on anything but a uniform (NOPD, SHERIFF, FBI, HSI) count
+alone. Words that also appear on slogans, costumes and civilian jobs
+(POLICE, ICE, AGENT, SWAT) count only beside another marking read on the
+person in the same frame: ``POLICE ICE`` is a vest, ``ICE OUT`` is a
+shirt. A frame in which a negating word is also read on the person
+(``ABOLISH ICE``, ``DEFUND POLICE``) gives no marking, and a word such as
+``NO`` cancels only the marking it stands right before.
 
 Looks (optional): the CLIP image encoder of ``vision.appearance`` with one
 linear head per look in :data:`LOOKS`. ``uniform`` and ``tactical`` (the
@@ -38,11 +41,13 @@ from vision.appearance import ImageEmbedder, LinearHead
 from vision.image import Frame
 from vision.police import (
     MAX_SAMPLES_KEPT,
+    PREFIX_MATCH_FROM,
     Appearance,
     Marking,
     Observation,
     TrackedVehicle,
     TrackKeeper,
+    find_markings,
     fold,
     summarize_appearance,
 )
@@ -56,8 +61,14 @@ TORSO: Final = (0.12, 0.62)
 the head, above the legs. The badge head is scored on this band."""
 PATH_KEPT: Final = 240
 """Positions kept on a person's track for matching faces to it; the latest."""
-FACE_MARGIN: Final = 0.25
-"""How far outside a person's box, as a fraction of its size, a face may still be theirs."""
+HEAD_BAND: Final = (-0.15, 0.35)
+"""Where a face may be on a person, as fractions of their box's height from its top:
+a little above it, where the detector cut through the head, down to the chest of
+someone bending. A face lower than that belongs to somebody else."""
+HEAD_SIDE: Final = 0.1
+"""How far beside a person's box, as a fraction of its width, their face may be."""
+HEAD_AT: Final = 0.1
+"""Where the head's centre usually is, as a fraction of the box's height from its top."""
 MATCH_TOLERANCE_S: Final = 2.0
 """How far apart in time a face and a person's position may be and still be compared."""
 
@@ -70,6 +81,58 @@ def negated(reads: Sequence[TextRead], negations: Sequence[str]) -> bool:
     """
     wanted = {fold(word) for word in negations} - {""}
     return any(word in wanted for read in reads for word in fold(read.text).split())
+
+
+def _matches(word: str, key: str) -> bool:
+    return word == key or (len(key) >= PREFIX_MATCH_FROM and word.startswith(key))
+
+
+def _cancelled(text: str, marking: str, before: set[str]) -> bool:
+    """True when ``marking`` is read in ``text`` only right after a word of ``before``."""
+    key = fold(marking)
+    words = fold(text).split()
+    places = [i for i, word in enumerate(words) if _matches(word, key)]
+    return bool(places) and all(i > 0 and words[i - 1] in before for i in places)
+
+
+def person_markings(
+    reads: Sequence[TextRead],
+    markings: Sequence[str],
+    *,
+    paired: Sequence[str] = (),
+    unless: Sequence[str] = (),
+    unless_before: Sequence[str] = (),
+) -> list[Marking]:
+    """The markings that make one frame's lettering on a person evidence of police.
+
+    Args:
+        reads: The lines read on the person in one frame.
+        markings: Words that count alone (NOPD, SHERIFF, FBI).
+        paired: Words that count only when at least two distinct configured
+            words, from either list, are read on the person in this frame
+            (``POLICE ICE``, ``FEDERAL AGENT``). Alone they are too common on
+            shirts, signs and civilian jackets.
+        unless: Words that, read anywhere on the person in this frame, mean a
+            slogan: no marking at all (:func:`negated`).
+        unless_before: Words that cancel a marking they stand right before in
+            the same line (``NO ICE``), and nothing else, so ``BADGE NO 4521``
+            on a vest that reads POLICE does not cancel it.
+
+    Returns:
+        One entry per read and marking, as :func:`vision.police.find_markings`.
+    """
+    if negated(reads, unless):
+        return []
+    before = {fold(word) for word in unless_before} - {""}
+    found = [
+        m
+        for m in find_markings(reads, [*markings, *paired])
+        if not _cancelled(m.text, m.marking, before)
+    ]
+    alone = {fold(word) for word in markings}
+    if len({fold(m.marking) for m in found}) >= 2:
+        return found
+    return [m for m in found if fold(m.marking) in alone]
 
 
 def torso(image: Frame) -> Frame:
@@ -216,27 +279,35 @@ class TrackedPerson(TrackedVehicle):
         self._best = None
 
     def covers(self, at: float, x: float, y: float) -> float | None:
-        """The area of this person's box if it held the point ``(x, y)`` at time ``at``.
+        """How far a face at ``(x, y)`` at time ``at`` is from this person's head, if theirs.
 
         The box compared is the one observed nearest to ``at``, when that is
-        within :data:`MATCH_TOLERANCE_S`, grown by :data:`FACE_MARGIN` on
-        every side: the detector's box often cuts through the head, which is
-        why the face worker looks for faces in a padded box too. Coordinates
-        are fractions of the frame, so a face found on one stream matches a
+        within :data:`MATCH_TOLERANCE_S`. The face must lie in the head band
+        of the box (:data:`HEAD_BAND`, :data:`HEAD_SIDE`): a little above
+        it, since the detector's box often cuts through the head, and never
+        on the body, where a face is somebody else's. Coordinates are
+        fractions of the frame, so a face found on one stream matches a
         person tracked on another.
 
         Returns:
-            The box's area as a fraction of the frame, or ``None`` when the
-            point was outside it or no position is near enough in time.
+            The distance from the face to where this person's head usually
+            is (:data:`HEAD_AT`), across in box widths and down in box
+            heights, so people near and far compare fairly; ``None`` when the face is outside
+            the head band or no position is near enough in time.
         """
         if not self.path:
             return None
         when, x1, y1, x2, y2 = min(self.path, key=lambda p: abs(p[0] - at))
-        dx, dy = (x2 - x1) * FACE_MARGIN, (y2 - y1) * FACE_MARGIN
-        inside = x1 - dx <= x <= x2 + dx and y1 - dy <= y <= y2 + dy
+        width, height = max(x2 - x1, 1e-9), max(y2 - y1, 1e-9)
+        side = width * HEAD_SIDE
+        inside = (
+            x1 - side <= x <= x2 + side
+            and y1 + height * HEAD_BAND[0] <= y <= y1 + height * HEAD_BAND[1]
+        )
         if abs(when - at) > MATCH_TOLERANCE_S or not inside:
             return None
-        return (x2 - x1) * (y2 - y1)
+        head_x, head_y = (x1 + x2) / 2, y1 + height * HEAD_AT
+        return float(np.hypot((x - head_x) / width, (y - head_y) / height))
 
 
 @dataclass(frozen=True)

@@ -31,27 +31,31 @@ MAX_MARKINGS: Final = 16
 """Most marking words a camera may list; the API keeps no more per event."""
 DEFAULT_PERSON_MARKINGS: Final = (
     "NOPD",
-    "POLICE",
     "SHERIFF",
     "OPSO",
     "FBI",
-    "ICE",
     "ERO",
     "HSI",
-    "AGENT",
-    "SWAT",
     "DEA",
     "ATF",
     "CBP",
-    "MARSHAL",
     "TROOPER",
 )
-"""Words on the vests, jackets and uniforms of local and federal officers: the
-vehicle words, the federal agencies seen in New Orleans (ERO and HSI are the two
-arms of ICE and are printed on its vests), and the generic AGENT and SWAT."""
-DEFAULT_NEGATIONS: Final = ("ABOLISH", "DEFUND", "MELT", "FUCK", "CHINGA", "NO", "STOP")
+"""Words that mark an officer or agent by themselves: the agency names printed on
+vests and jackets (ERO and HSI are the two arms of ICE). Each is rare on anything
+but a uniform."""
+DEFAULT_PERSON_PAIRED: Final = ("POLICE", "ICE", "AGENT", "SWAT", "MARSHAL", "FEDERAL", "DEPUTY")
+"""Words that mark an officer only beside another marking read on the person in the
+same frame (POLICE ICE, FEDERAL AGENT, DEPUTY MARSHAL). Alone they are on protest
+shirts (ICE OUT), private security jackets (SECURITY POLICE), job titles (REAL
+ESTATE AGENT) and names (MARSHALL, which MARSHAL matches as a prefix)."""
+DEFAULT_NEGATIONS: Final = ("ABOLISH", "DEFUND", "MELT", "FUCK", "CHINGA", "STOP")
 """Words that, read on the same person in the same frame as a marking, mean a
 slogan on a shirt or a sign (ABOLISH ICE, DEFUND POLICE), not a uniform."""
+DEFAULT_NEGATIONS_BEFORE: Final = ("NO", "NOT", "ANTI")
+"""Words that cancel a marking only when read right before it in the same line
+(NO ICE). Anywhere else on a person they mean nothing: a vest that reads POLICE
+may also read BADGE NO 4521."""
 
 FORBIDDEN_KEYS = frozenset(
     {
@@ -388,9 +392,13 @@ class PersonnelConfig(BaseModel):
 
     enabled: bool = True
     markings: list[str] = Field(default_factory=lambda: list(DEFAULT_PERSON_MARKINGS), min_length=1)
-    """Words that mark an officer or agent; a read matches a whole word, case and 0/O folded."""
+    """Words that mark an officer alone; a read matches a whole word, case and 0/O folded."""
+    paired: list[str] = Field(default_factory=lambda: list(DEFAULT_PERSON_PAIRED))
+    """Words that mark an officer only beside a second distinct marking read in the same frame."""
     unless: list[str] = Field(default_factory=lambda: list(DEFAULT_NEGATIONS))
     """A frame in which one of these is also read on the person gives no marking."""
+    unless_before: list[str] = Field(default_factory=lambda: list(DEFAULT_NEGATIONS_BEFORE))
+    """One of these read right before a marking in the same line cancels that marking."""
     min_marking_frames: int = Field(default=2, ge=1)
     """Analysed frames a marking must be read in before lettering decides the verdict."""
     person_padding: float = Field(default=0.05, ge=0, le=1)
@@ -417,10 +425,20 @@ class PersonnelConfig(BaseModel):
     def _tidy_markings(cls, value: list[str]) -> list[str]:
         return _tidy_words(value, "personnel.markings")
 
+    @field_validator("paired")
+    @classmethod
+    def _tidy_paired(cls, value: list[str]) -> list[str]:
+        return _tidy_words(value, "personnel.paired", required=False)
+
     @field_validator("unless")
     @classmethod
     def _tidy_unless(cls, value: list[str]) -> list[str]:
         return _tidy_words(value, "personnel.unless", required=False)
+
+    @field_validator("unless_before")
+    @classmethod
+    def _tidy_unless_before(cls, value: list[str]) -> list[str]:
+        return _tidy_words(value, "personnel.unless_before", required=False)
 
 
 class PoliceConfig(BaseModel):
