@@ -279,7 +279,19 @@ Known limits. Lettering is whatever the reader can read at that distance:
 a word on a costume, a security guard's "AGENT" or "SECURITY POLICE"
 jacket, or a sign held in front of a person counts the same as a duty
 vest. A plain-clothes officer with no visible lettering is not found.
-Nothing is sent about personnel: `police.alert` covers vehicles only.
+
+Nothing is sent about an officer unless the camera has
+`police: {personnel: {alert: true}}`. Then each officer event goes to the
+channels under `alerts:` with the camera, the words read (or the look
+that decided, "no lettering"), the score, the body crop and the link to
+its event page; the webhook's `X-Lechuza-Event` header is
+`police.officer`. `police.personnel.alert_cooldown_s` (10 minutes by
+default) works as it does for vehicles and is counted separately, so a
+unit parked in view does not hold back an alert about agents on foot.
+`lechuza_personnel_alerts_total` and
+`lechuza_personnel_alerts_suppressed_total` count what was sent and what
+the cooldown dropped. An alert carries the same false positive risk as
+the event behind it, sooner: it goes out before an admin can label it.
 
 ## Deploying
 

@@ -27,11 +27,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from edge.alerts import AlertDispatcher, PoliceAlert
 from edge.api_client import EventSpool
 from edge.capture import CapturedFrame, FrameSampler, StreamReader
 from edge.config import PoliceConfig, ZonesConfig
 from edge.detect import DetectionWorker
-from edge.police import TextBackendFactory, default_text_backend
+from edge.police import AlertCooldown, TextBackendFactory, default_text_backend
 from vision.alpr import Box
 from vision.appearance import MODELS, ClipImageEmbedder
 from vision.crops import crop, draw_box
@@ -186,6 +187,10 @@ class PersonnelStats:
     looks_scored: int
     """Crops run through the looks encoder."""
     events: int
+    alerts: int
+    """Alerts queued for the channels."""
+    alerts_suppressed: int
+    """Events the cooldown held and then dropped for a newer one."""
     inference_ms: float
     tracks_active: int
     ready: bool
@@ -223,6 +228,12 @@ class PersonnelWorker(threading.Thread):
         persons: The detection worker, for where people are.
         store: Where events are written.
         spool: Queue of events to send; ``None`` keeps events local.
+        alerts: Where personnel events are sent when ``personnel.alert`` is on.
+        camera_name: Human name for alerts.
+        location: Camera location for alerts.
+        event_url: Base of the event pages linked from alerts; empty for no link.
+        cooldown: The camera's personnel alert cooldown, kept by the agent
+            across rebuilt workers.
         backend_factory: Builds the text reader; tests inject a fake.
         looks_factory: Builds the looks scorer, or ``None`` when
             ``personnel.looks`` is off; tests inject a fake.
@@ -239,6 +250,11 @@ class PersonnelWorker(threading.Thread):
         persons: DetectionWorker | None,
         store: PersonnelEventStore,
         spool: EventSpool | None = None,
+        alerts: AlertDispatcher | None = None,
+        camera_name: str = "",
+        location: str = "",
+        event_url: str = "",
+        cooldown: AlertCooldown | None = None,
         backend_factory: TextBackendFactory = default_text_backend,
         looks_factory: LooksBackendFactory = default_looks_backend,
         clock: Callable[[], float] = time.monotonic,
@@ -255,6 +271,13 @@ class PersonnelWorker(threading.Thread):
         self._reader = reader
         self._persons = persons
         self._spool = spool
+        self._alerts = alerts if config.personnel.alert else None
+        self.camera_name = camera_name
+        self.location = location
+        self._event_url = event_url.rstrip("/")
+        self.cooldown = cooldown if cooldown is not None else AlertCooldown()
+        self._alerts_sent = 0
+        self._suppressed = 0
         self._backend_factory = backend_factory
         self._looks_factory = looks_factory
         self._clock = clock
@@ -318,6 +341,8 @@ class PersonnelWorker(threading.Thread):
                 markings=self._markings,
                 looks_scored=self._looks_scored,
                 events=self._events,
+                alerts=self._alerts_sent,
+                alerts_suppressed=self._suppressed,
                 inference_ms=self._inference_ms,
                 tracks_active=self._tracker.active,
                 ready=self._reader_backend is not None,
@@ -337,10 +362,13 @@ class PersonnelWorker(threading.Thread):
         while not self._stop.is_set():
             latest = self._sampler.next(self._reader())
             if latest is None:
+                self.send_held()
                 self._stop.wait(0.02)
                 continue
             self.process(latest)
         self.finish()
+        # Before the agent stops the dispatcher, so what was held is not lost to a restart.
+        self.send_held(force=True)
 
     def _load(self) -> bool:
         try:
@@ -476,7 +504,9 @@ class PersonnelWorker(threading.Thread):
                 elapsed_ms if self._frames == 1 else 0.9 * self._inference_ms + 0.1 * elapsed_ms
             )
             self._judging.extend(finished)
-        return self._write(finished)
+        events = self._write(finished)
+        self.send_held()
+        return events
 
     def finish(self) -> list[PersonnelEvent]:
         """End every open track and judge it."""
@@ -601,4 +631,77 @@ class PersonnelWorker(threading.Thread):
                     "dir": str(event.directory),
                 },
             )
+            self._alert(event, verdict)
         return events
+
+    def _alert(self, event: PersonnelEvent, verdict: PersonVerdict) -> None:
+        """Send the event to the alert channels unless the camera's cooldown is running.
+
+        As for vehicles: an event inside the cooldown is held in place of any
+        held before it, and :meth:`send_held` sends the newest, with the
+        count, once the cooldown ends. A line of officers walking past is so
+        one message an interval, not one per person.
+        """
+        if self._alerts is None:
+            return
+        alert = PoliceAlert(
+            camera_id=self.camera_id,
+            camera_name=self.camera_name,
+            location=self.location,
+            seen_at=str(event.record["started_at"]),
+            event_id=event.event_id,
+            score=round(verdict.score, 4),
+            reason=verdict.reason,
+            markings=verdict.markings,
+            label="person",
+            url=f"{self._event_url}/event/{event.event_id}" if self._event_url else "",
+            vehicle_image=event.directory / "person.jpg",
+            of="person",
+        )
+        ready, superseded = self.cooldown.offer(
+            alert, self._clock(), self.settings.alert_cooldown_s
+        )
+        if superseded:
+            with self._lock:
+                self._suppressed += 1
+        if ready is None:
+            log.info(
+                "police personnel alert held back by the cooldown",
+                extra={
+                    "camera": self.camera_id,
+                    "event_id": event.event_id,
+                    "held": self.cooldown.held_count,
+                },
+            )
+            return
+        self._send(ready)
+
+    def send_held(self, *, force: bool = False) -> bool:
+        """Send the newest held alert once the cooldown has ended, or now with ``force``.
+
+        Returns:
+            Whether an alert was queued.
+        """
+        if self._alerts is None:
+            return False
+        held = self.cooldown.release(self._clock(), self.settings.alert_cooldown_s, force=force)
+        if held is None:
+            return False
+        self._send(held)
+        return True
+
+    def _send(self, alert: PoliceAlert) -> None:
+        assert self._alerts is not None  # noqa: S101 - callers check
+        with self._lock:
+            self._alerts_sent += 1
+        self._alerts.enqueue(alert)
+        log.info(
+            "police personnel alert queued",
+            extra={
+                "camera": self.camera_id,
+                "event_id": alert.event_id,
+                "channels": self._alerts.channel_names,
+                "suppressed": alert.suppressed,
+                "delayed": alert.delayed,
+            },
+        )

@@ -405,6 +405,13 @@ class PersonnelConfig(BaseModel):
     written with what is known so far; a person still in view may yet turn and
     show lettering."""
 
+    alert: bool = False
+    """Send each police personnel event to the channels under ``alerts:``; off by default."""
+    alert_cooldown_s: int = Field(default=600, ge=0)
+    """Seconds after a personnel alert from this camera during which further
+    personnel events are held; the newest goes out when it ends, with the
+    count of the rest. Separate from the vehicle cooldown. 0 alerts on every event."""
+
     @field_validator("markings")
     @classmethod
     def _tidy_markings(cls, value: list[str]) -> list[str]:

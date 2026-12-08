@@ -290,3 +290,14 @@ def test_an_alert_after_the_dispatcher_stopped_is_logged_not_lost_silently(
     assert dispatcher.stats().queued == 0
     assert dispatcher.stats().failed == 1
     assert any("after the dispatcher stopped" in r.getMessage() for r in caplog.records)
+
+
+def test_an_officer_alert_names_the_person_and_what_gave_them_away(tmp_path: Path) -> None:
+    lettered = _police(tmp_path, of="person", label="person", markings=("ICE",))
+    assert lettered.event_type == "police.officer"
+    assert lettered.subject() == "police officer: ICE"
+    assert lettered.payload()["type"] == "police.officer"
+    looks = _police(tmp_path, of="person", label="person", markings=(), reason="tactical")
+    assert looks.subject() == "police officer: tactical gear, no lettering"
+    assert "Score" in looks.details()[0]
+    assert "tactical; person" in looks.details()[0]
