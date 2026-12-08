@@ -1310,7 +1310,8 @@ kit, and for the people and faces judged police to be tagged.
   read on the person crop in at least two analysed frames. Words under
   `police.personnel.unless` read in the same frame cancel it, because the
   shortest markings appear on protest signs and shirts ("ABOLISH ICE")
-  far more often than on agents.
+  far more often than on agents. Revised after review the same day; see
+  the end of this entry.
 - Uniform, tactical gear and badge are three zero-shot CLIP heads over the
   person crop (the torso for the badge). They ship, and are off by
   default, and when on they are evidence only unless `looks.decide` is
@@ -1326,11 +1327,11 @@ kit, and for the people and faces judged police to be tagged.
   crop. It is not a face sighting and is matched to nobody.
 - A face is tagged through the person it was on, never by its own
   appearance. The edge holds a finished face until the person track ends
-  (at most 60 s) and attaches the verdict; the API tags the sighting and,
-  after the face worker matches it, the identity. The identity's `police`
-  tag is derived: it exists while at least one kept sighting of that
-  person carries a verdict not labelled Not police, and goes when the
-  last one is relabelled, detached, deleted or expires. Tags a verdict
+  (at most 60 s) and attaches the verdict. Once an admin confirms it, the
+  API tags the sighting and the identity the face worker matched it to.
+  The identity's `police` tag is derived: it exists while at least one
+  kept sighting of that person is labelled Police, and goes when the last
+  one is relabelled, detached, deleted or expires. Tags a verdict
   put on are marked `auto` so one added by hand is left alone.
 - A face labelled Not police stays on every timeline it was on. Hiding it,
   as is done for vehicles and officer events, would let a wrong verdict
@@ -1344,11 +1345,44 @@ shown wherever tags are, including to visitors.
 - Not verified on real footage: no camera footage of an officer was
   available. The unit and API tests drive the workers with scripted
   detections, text reads and look scores.
-- A wrong verdict tags a person `police` on public pages until an admin
-  labels the sighting. Lettering makes that unlikely for long words and
-  plausible for AGENT, ICE and POLICE on costumes and private security.
+- A wrong verdict reaches the admin's police view and, if alerts are on,
+  the alert channels. It no longer reaches visitors' pages or tags; see
+  below.
 - Personnel alerts were added the same day at the owner's request:
   `police.personnel.alert`, off by default, with a cooldown of its own
   per camera so vehicles and people do not hold each other's alerts
   back. The webhook event is `police.officer`. `police.alert` still means
   vehicles only, so turning on one does not turn on the other.
+
+Revised after review, 2026-12-08. Run through the shipped rules, "ICE
+OUT", "ICE OUT OF NOLA", "RESIST / ICE" and "NOT MY POLICE" each made a
+marking; "REAL ESTATE AGENT" matched AGENT and "SECURITY POLICE" matched
+POLICE; and "BADGE NO 4521" on a POLICE vest cancelled the marking,
+because NO was a negating word anywhere on the person. A shirt reads the
+same in every frame, so the two-frame rule did not help. Labelling an
+officer event Not police also left the tags on the faces found on that
+person and on their identities.
+
+- Words split in two lists. `markings` (NOPD, SHERIFF, OPSO, FBI, ERO,
+  HSI, DEA, ATF, CBP, TROOPER) decide alone. `paired` (POLICE, ICE,
+  AGENT, SWAT, MARSHAL, FEDERAL, DEPUTY) count only when a second
+  distinct marking is read on the person in the same frame: POLICE ICE
+  and FEDERAL AGENT count, ICE OUT does not. MARSHAL is paired because it
+  matches MARSHALL as a prefix. A vest that reads POLICE and nothing else
+  is now missed; that is the price of not calling protesters agents.
+- NO, NOT and ANTI moved to `unless_before`: they cancel only the marking
+  they stand right before in the same line.
+- Nothing about police is published on the edge's word alone for a face.
+  A face's verdict, its tags, its person's `police` tag, and its place on
+  visitors' police view wait for an admin to label the face, or the
+  officer event it links to, Police. Officer and vehicle events are
+  tagged on arrival as before; they carry no face.
+- A label on an officer event is copied to the faces linked to it as
+  their own label, so a false positive is undone in one place. When an
+  officer event is deleted or expires, the faces linked to it that no
+  admin confirmed lose the copied verdict.
+- A face is matched to the person whose head it is at: it must lie in
+  the top band of the person's box, and among those the nearest head
+  wins. The earlier rule took the smallest box that held the face grown
+  by a quarter on every side, which favoured the person further away
+  and let a face on someone's body count as theirs.

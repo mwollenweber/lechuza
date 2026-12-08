@@ -334,7 +334,7 @@ def _attach_police(session: Session, event: Event, body: EventIn) -> None:
         else None,
         person_event_id=police.person_event,
     )
-    police_rules.tag_sighting(event)
+    police_rules.tag_on_arrival(event)
 
 
 CAMERA_ID = r"^[a-z0-9][a-z0-9-]{0,62}$"

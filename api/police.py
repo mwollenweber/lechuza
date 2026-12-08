@@ -6,8 +6,14 @@ where the labels and the identities are: a plate an admin tagged ``police``
 makes its sightings police vehicle sightings; a police sighting an admin
 labeled "not police" is kept off everyone else's timelines, or, for a
 face, stays as a face and loses its police tags; and a person in the
-gallery carries the ``police`` tag while one of their face sightings is
-judged police.
+gallery carries the ``police`` tag while an admin-confirmed face sighting
+of theirs is kept.
+
+A face's verdict is about the clothes of the person it was found on, and
+lettering misfires on slogans and costumes, so it is never published on
+the edge's word alone. Until an admin labels the face, or the officer
+sighting it links to, Police, the face carries no police tag, its person
+carries none for it, and visitors see it as a plain face.
 """
 
 from __future__ import annotations
@@ -31,13 +37,8 @@ SUBJECT_KINDS = {"vehicle": "vehicle", "person": "officer", "face": "person"}
 """The event kind each police verdict subject comes on."""
 
 
-def labeled_not_police(*, faces: bool = False) -> ColumnElement[bool]:
-    """True when the event's latest label says the police verdict was a false positive.
-
-    A face sighting labeled so is still a face sighting and stays where it
-    was, so it counts here only with ``faces``: on the police view, and when
-    asking whether a person is still police.
-    """
+def _latest_label() -> ColumnElement[str]:
+    """The verdict of the event's newest label, or an empty string."""
     latest = (
         select(Label.verdict)
         .where(Label.event_id == Event.id)
@@ -45,10 +46,39 @@ def labeled_not_police(*, faces: bool = False) -> ColumnElement[bool]:
         .limit(1)
         .scalar_subquery()
     )
-    labeled = func.coalesce(latest, "") == "not_police"
+    return func.coalesce(latest, "")
+
+
+def _is_face() -> ColumnElement[bool]:
+    return exists(select(1).where(FaceMatch.event_id == Event.id))
+
+
+def labeled_not_police(*, faces: bool = False) -> ColumnElement[bool]:
+    """True when the event's latest label says the police verdict was a false positive.
+
+    A face sighting labeled so is still a face sighting and stays where it
+    was, so it counts here only with ``faces``: on the police view, and when
+    asking whether a person is still police.
+    """
+    labeled = _latest_label() == "not_police"
     if faces:
         return labeled
-    return labeled & not_(exists(select(1).where(FaceMatch.event_id == Event.id)))
+    return labeled & not_(_is_face())
+
+
+def labeled_police() -> ColumnElement[bool]:
+    """True when the event's latest label confirms its police verdict."""
+    return _latest_label() == "police"
+
+
+def unconfirmed_face() -> ColumnElement[bool]:
+    """True for a face sighting with a police verdict that no admin has confirmed.
+
+    Visitors see no police verdict on such a face, and the police view
+    leaves it out for them.
+    """
+    has_verdict = exists(select(1).where(PoliceMatch.event_id == Event.id))
+    return _is_face() & has_verdict & not_(labeled_police())
 
 
 def verdict_tags(police: PoliceMatch) -> list[str]:
@@ -67,26 +97,37 @@ def tag_sighting(event: Event) -> None:
             event.tags.append(Tag(name=name, auto=True))
 
 
+def tag_on_arrival(event: Event) -> None:
+    """Tag a sighting the edge judged police as it is stored, unless it is a face.
+
+    A face waits for an admin (:func:`relabeled`): its tags would say
+    publicly that a person is police on lettering read on their clothes.
+    """
+    if event.police is not None and event.police.subject != "face":
+        tag_sighting(event)
+
+
 def identity_is_police(session: Session, identity_id: uuid.UUID) -> bool:
-    """True when a face sighting of this person is judged police and not labeled otherwise."""
+    """True when an admin confirmed a face sighting of this person as police."""
     stmt = (
         select(Event.id)
         .join(FaceMatch, FaceMatch.event_id == Event.id)
         .join(PoliceMatch, PoliceMatch.event_id == Event.id)
-        .where(FaceMatch.identity_id == identity_id, not_(labeled_not_police(faces=True)))
+        .where(FaceMatch.identity_id == identity_id, labeled_police())
         .limit(1)
     )
     return session.scalar(stmt) is not None
 
 
 def sync_identity(session: Session, identity_id: uuid.UUID | None) -> None:
-    """Make a person's ``police`` tag follow their sightings.
+    """Make a person's ``police`` tag follow their confirmed sightings.
 
-    The tag goes on while a face sighting attached to the person is judged
-    police, and comes off when none is left, unless an admin put it there
-    by hand (``Tag.auto`` is false). Call it after anything that changes
-    which sightings a person has or what they are labeled. The tag says the
-    person was seen dressed or lettered as police; it does not name them.
+    The tag goes on while a face sighting attached to the person is
+    labeled police, and comes off when none is left, unless an admin put
+    it there by hand (``Tag.auto`` is false). Call it after anything that
+    changes which sightings a person has or what they are labeled. The tag
+    says the person was seen dressed or lettered as police; it does not
+    name them.
     """
     if identity_id is None:
         return
@@ -119,17 +160,34 @@ def resync_identities(session: Session) -> None:
         sync_identity(session, identity_id)
 
 
+def _faces_of(officer_id: uuid.UUID) -> Select[Event]:
+    """The face sightings whose verdict rests on the officer sighting ``officer_id``."""
+    return (
+        select(Event)
+        .join(PoliceMatch, PoliceMatch.event_id == Event.id)
+        .where(PoliceMatch.subject == "face", PoliceMatch.person_event_id == officer_id)
+    )
+
+
 def relabeled(session: Session, event: Event, verdict: str) -> None:
     """A police sighting was just labeled ``police`` or ``not_police``.
 
-    A vehicle or an officer sighting keeps its tags either way; it is the
-    timelines that change (:func:`labeled_not_police`). A face sighting
-    labeled "not police" is still a good face sighting: the tags the
-    verdict put on it come off, an admin's stay, and labeling it "police"
-    puts them back. Either way the person the face is attached to is
-    checked again.
+    A vehicle sighting keeps its tags either way; it is the timelines that
+    change (:func:`labeled_not_police`). A face sighting labeled "police"
+    takes the verdict's tags and its person the ``police`` tag; labeled
+    "not police" it is still a good face sighting, and the tags the
+    verdict put on it come off while an admin's stay. An officer sighting
+    passes its label on to the faces whose verdict rests on it, as a label
+    of their own, so the person behind a false positive loses the tag too.
     """
-    if event.police is None or event.face is None:
+    if event.police is None:
+        return
+    if event.kind == "officer":
+        for face in session.scalars(_faces_of(event.id)).unique():
+            session.add(Label(event_id=face.id, verdict=verdict, true_text=""))
+            relabeled(session, face, verdict)
+        return
+    if event.face is None:
         return
     if verdict == "not_police":
         for tag in [t for t in event.tags if t.auto]:
@@ -137,6 +195,31 @@ def relabeled(session: Session, event: Event, verdict: str) -> None:
     else:
         tag_sighting(event)
     sync_identity(session, event.face.identity_id)
+
+
+def drop_orphaned_faces(session: Session) -> None:
+    """Take the verdict off faces whose officer sighting is gone and that no admin confirmed.
+
+    A face's verdict is a copy of its officer's; once an admin deletes the
+    officer sighting, or it expires, an unconfirmed copy has no evidence
+    left. A face an admin labeled police keeps its verdict and its tags.
+    """
+    officer = select(1).where(Event.id == PoliceMatch.person_event_id).correlate(PoliceMatch)
+    orphans = select(PoliceMatch).where(
+        PoliceMatch.subject == "face",
+        PoliceMatch.person_event_id.is_not(None),
+        not_(exists(officer)),
+    )
+    for verdict in list(session.scalars(orphans)):
+        face = session.get(Event, verdict.event_id)
+        if face is None or (face.label is not None and face.label.verdict == "police"):
+            continue
+        for tag in [t for t in face.tags if t.auto]:
+            face.tags.remove(tag)
+        face.police = None
+        session.flush()
+        if face.face is not None:
+            sync_identity(session, face.face.identity_id)
 
 
 def _lock_plate(session: Session, normalized: str) -> None:
