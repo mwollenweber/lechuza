@@ -48,10 +48,10 @@ from vision.personnel import (
     TrackedPerson,
     judge_person,
     load_looks_heads,
-    negated,
+    person_markings,
     summarize_looks,
 )
-from vision.police import MAX_READ_CHARS, find_markings, reads_inside
+from vision.police import MAX_READ_CHARS, reads_inside
 from vision.text import TextBackend, TextRead
 from vision.zones import Zone, ZoneFilter
 
@@ -454,8 +454,12 @@ class PersonnelWorker(threading.Thread):
                 looks = self._looks.score(crop(image, person.box))
                 with self._lock:
                     self._looks_scored += 1
-        markings = (
-            [] if negated(reads, settings.unless) else find_markings(reads, settings.markings)
+        markings = person_markings(
+            reads,
+            settings.markings,
+            paired=settings.paired,
+            unless=settings.unless,
+            unless_before=settings.unless_before,
         )
         return PersonObservation(
             detection=person, crop=cut, reads=reads, markings=markings, light=None, looks=looks
@@ -536,7 +540,8 @@ class PersonnelWorker(threading.Thread):
         wall-clock time. While the person is still tracked the answer is
         unsettled and carries the verdict so far; once they have left it is
         settled with the final one, for :data:`LINK_MEMORY_S`. With several
-        people at the point, the smallest box, the person in front, is taken.
+        people whose head band holds the point, the one whose head is
+        nearest it is taken (:meth:`vision.personnel.TrackedPerson.covers`).
 
         Args:
             at: Wall-clock time of the face.
@@ -552,13 +557,13 @@ class PersonnelWorker(threading.Thread):
             # ended: it counts as open, or a face asked about meanwhile would
             # be told there is no such person.
             for track in (*self._tracker.open_tracks, *self._judging):
-                area = track.covers(at, x, y)
-                if area is not None:
-                    candidates.append((area, track, None))
+                distance = track.covers(at, x, y)
+                if distance is not None:
+                    candidates.append((distance, track, None))
             for gone in self._ended:
-                area = gone.track.covers(at, x, y)
-                if area is not None:
-                    candidates.append((area, gone.track, gone))
+                distance = gone.track.covers(at, x, y)
+                if distance is not None:
+                    candidates.append((distance, gone.track, gone))
             if not candidates:
                 return FaceLink(settled=True)
             _, track, ended = min(candidates, key=lambda c: c[0])
@@ -614,7 +619,7 @@ class PersonnelWorker(threading.Thread):
             events.append(event)
             with self._lock:
                 self._events += 1
-            self.last_police_at = self._clock()
+                self.last_police_at = self._clock()
             if self._spool is not None:
                 self._spool.enqueue(event.directory)
             log.warning(

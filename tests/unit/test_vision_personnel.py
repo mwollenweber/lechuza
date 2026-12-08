@@ -16,9 +16,11 @@ from vision.personnel import (
     ClipPersonLooks,
     PersonObservation,
     PersonTracker,
+    TrackedPerson,
     judge_person,
     load_looks_heads,
     negated,
+    person_markings,
     summarize_looks,
     torso,
 )
@@ -189,9 +191,11 @@ def test_a_tracked_person_keeps_their_looks_and_where_they_were() -> None:
     walking = tracker.open_tracks[0]
     assert len(tracker.open_tracks) == 1
     # At 1002 the box was x 240 to 340 of 2000 and y 100 to 400 of 1000.
-    assert walking.covers(1002.0, 0.14, 0.2) == pytest.approx(0.05 * 0.3)
+    # The head is at (0.145, 0.13): 0.1 box widths across and 0.07 / 0.3 box heights down.
+    assert walking.covers(1002.0, 0.14, 0.2) == pytest.approx(np.hypot(0.1, 0.07 / 0.3))
     assert walking.covers(1002.0, 0.14, 0.06) is not None  # a head the box cut through
     assert walking.covers(1002.0, 0.5, 0.2) is None  # beside them
+    assert walking.covers(1002.0, 0.14, 0.3) is None  # on their body: somebody else's face
     assert walking.covers(1002.0, 0.14, 0.9) is None  # below them
     assert walking.covers(1010.0, 0.14, 0.2) is None  # too long after they were last seen
     for seq in range(5, 9):
@@ -204,3 +208,55 @@ def test_a_tracked_person_keeps_their_looks_and_where_they_were() -> None:
     assert track.covers(1004.0, 0.16, 0.2) is not None  # the path outlives the pixels
     with pytest.raises(ValueError, match="no observations"):
         _ = track.best
+
+
+def _standing(x1: float, y1: float, x2: float, y2: float) -> TrackedPerson:
+    person = TrackedPerson(track_id=0, started_at=1000.0, ended_at=1000.0)
+    person.path.append((1000.0, x1, y1, x2, y2))
+    return person
+
+
+def test_a_face_belongs_to_the_person_whose_head_it_is_at() -> None:
+    # Someone near the camera, and someone smaller behind them whose head shows over a shoulder.
+    near = _standing(0.30, 0.10, 0.60, 0.95)
+    behind = _standing(0.42, 0.05, 0.48, 0.35)
+    # The near person's face is on the far person's body, so it is not theirs; the
+    # smaller box used to win here.
+    assert behind.covers(1000.0, 0.45, 0.185) is None
+    assert near.covers(1000.0, 0.45, 0.185) is not None
+    # Where both heads could be, the nearer head wins, whatever the size of the box.
+    near_distance = near.covers(1000.0, 0.45, 0.14)
+    behind_distance = behind.covers(1000.0, 0.45, 0.14)
+    assert near_distance is not None
+    assert behind_distance is not None
+    assert near_distance < behind_distance
+
+
+@pytest.mark.parametrize(
+    ("lines", "found"),
+    [
+        (["ICE OUT"], []),  # a protest shirt
+        (["ICE OUT OF NOLA"], []),
+        (["RESIST", "ICE"], []),
+        (["NOT MY POLICE"], []),
+        (["SECURITY POLICE"], []),  # a private guard's jacket
+        (["REAL ESTATE AGENT"], []),
+        (["MARSHALL"], []),  # a name, which MARSHAL matches as a prefix
+        (["POLICE", "ICE"], ["POLICE", "ICE"]),  # a vest
+        (["FEDERAL AGENT"], ["AGENT", "FEDERAL"]),
+        (["POLICE", "BADGE NO 4521"], []),  # one paired word, and NO is not before it
+        (["NOPD", "BADGE NO 4521"], ["NOPD"]),  # NO elsewhere on the vest cancels nothing
+        (["NO NOPD"], []),  # NO right before the word does
+        (["HSI"], ["HSI"]),  # an agency name counts alone
+        (["ABOLISH", "POLICE ICE"], []),  # a slogan anywhere on the person
+    ],
+)
+def test_common_words_count_only_beside_another_marking(lines: list[str], found: list[str]) -> None:
+    markings = person_markings(
+        [_read(line) for line in lines],
+        ["NOPD", "SHERIFF", "FBI", "HSI"],
+        paired=["POLICE", "ICE", "AGENT", "MARSHAL", "FEDERAL"],
+        unless=["ABOLISH", "DEFUND"],
+        unless_before=["NO", "NOT"],
+    )
+    assert [m.marking for m in markings] == found
