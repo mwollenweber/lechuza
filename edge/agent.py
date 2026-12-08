@@ -246,6 +246,7 @@ class CameraRunner(threading.Thread):
         alerts: Shared alert dispatcher.
         event_url: Base of the event pages linked from alerts (``ApiConfig.event_url``).
         police_cooldown: The camera's police alert cooldown, which outlives this runner.
+        personnel_cooldown: The same for police personnel alerts.
         clock: Monotonic clock, injectable for tests.
     """
 
@@ -265,6 +266,7 @@ class CameraRunner(threading.Thread):
         alerts: AlertDispatcher | None = None,
         event_url: str = "",
         police_cooldown: AlertCooldown | None = None,
+        personnel_cooldown: AlertCooldown | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__(name=f"camera:{config.id}", daemon=True)
@@ -273,6 +275,7 @@ class CameraRunner(threading.Thread):
         self.adapter = adapter
         self.event_url = event_url
         self.police_cooldown = police_cooldown
+        self.personnel_cooldown = personnel_cooldown
         if isinstance(adapter, CaptureSource) and capture_factory is open_ffmpeg_capture:
             capture_factory = adapter.open_capture
         self._factory = capture_factory
@@ -303,7 +306,7 @@ class CameraRunner(threading.Thread):
             )
         # Before the face worker, which asks it about the person each face is on.
         self.personnel: PersonnelWorker | None = (
-            self._personnel_worker(spool, text_backend_factory, clock)
+            self._personnel_worker(spool, alerts, text_backend_factory, clock)
             if config.analytics.police and config.police.personnel.enabled
             else None
         )
@@ -354,6 +357,7 @@ class CameraRunner(threading.Thread):
     def _personnel_worker(
         self,
         spool: EventSpool | None,
+        alerts: AlertDispatcher | None,
         backend_factory: TextBackendFactory,
         clock: Callable[[], float],
     ) -> PersonnelWorker:
@@ -369,6 +373,11 @@ class CameraRunner(threading.Thread):
                 settings.data_dir / "police", config.id, retention_days=config.retention_days
             ),
             spool=spool,
+            alerts=alerts,
+            camera_name=config.name,
+            location=config.location.description,
+            event_url=self.event_url,
+            cooldown=self.personnel_cooldown,
             backend_factory=backend_factory,
             clock=clock,
         )
@@ -979,6 +988,20 @@ class CameraRunner(threading.Thread):
                         camera,
                     ),
                     Sample(
+                        "lechuza_personnel_alerts_total",
+                        personnel.alerts,
+                        "counter",
+                        "Police personnel alerts queued for the channels",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_personnel_alerts_suppressed_total",
+                        personnel.alerts_suppressed,
+                        "counter",
+                        "Personnel events the alert cooldown held and dropped for a newer one",
+                        camera,
+                    ),
+                    Sample(
                         "lechuza_personnel_inference_ms",
                         personnel.inference_ms,
                         "gauge",
@@ -1055,6 +1078,9 @@ class Agent:
         )
         self._police_cooldowns: dict[str, AlertCooldown] = {}
         """Each camera's police alert cooldown, kept across its runners."""
+        self._personnel_cooldowns: dict[str, AlertCooldown] = {}
+        """The same for police personnel alerts: an officer on foot is not
+        held back by a unit parked in view, nor the other way round."""
         if adapter_factory is build_adapter:
             adapter_factory = functools.partial(build_adapter, api=config.api)
         self._adapter_factory = adapter_factory
@@ -1125,9 +1151,11 @@ class Agent:
 
     def _make_runner(self, camera: CameraConfig) -> CameraRunner:
         # Here rather than at start-up, so a camera from the registry is checked too.
-        if camera.analytics.police and camera.police.alert and not self.alerts.senders:
+        police = camera.police
+        wants_alerts = police.alert or (police.personnel.enabled and police.personnel.alert)
+        if camera.analytics.police and wants_alerts and not self.alerts.senders:
             log.warning(
-                "police.alert is on but no alert channels are configured; nothing will be sent",
+                "police alerts are on but no alert channels are configured; nothing will be sent",
                 extra={"camera": camera.id},
             )
         return CameraRunner(
@@ -1144,6 +1172,7 @@ class Agent:
             alerts=self.alerts,
             event_url=self.config.api.event_url if self.config.api is not None else "",
             police_cooldown=self._police_cooldowns.setdefault(camera.id, AlertCooldown()),
+            personnel_cooldown=self._personnel_cooldowns.setdefault(camera.id, AlertCooldown()),
         )
 
     def apply_registry(self, registry: list[dict[str, object]]) -> None:

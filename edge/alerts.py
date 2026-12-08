@@ -1,4 +1,4 @@
-"""Alerts over Slack, a generic webhook, or email: hot list hits and police vehicles.
+"""Alerts over Slack, a generic webhook, or email: hot list hits, police vehicles and officers.
 
 Delivery runs on a background thread with retries so the recognition
 thread never waits on the network. Webhook URLs and SMTP credentials are
@@ -31,7 +31,7 @@ class Notification(Protocol):
 
     @property
     def event_type(self) -> str:
-        """``hotlist.hit`` or ``police.vehicle``; the webhook's ``X-Lechuza-Event`` header."""
+        """The webhook's ``X-Lechuza-Event`` header: ``hotlist.hit`` or ``police.<what>``."""
 
     @property
     def event_id(self) -> str:
@@ -122,9 +122,13 @@ class Alert:
         }
 
 
+LOOK_WORDS = {"uniform": "uniform", "tactical": "tactical gear", "badge": "badge"}
+"""How a look that decided a person's verdict is named in an alert."""
+
+
 @dataclass(frozen=True)
 class PoliceAlert:
-    """A police vehicle the edge judged from its lettering, flashing lights or looks.
+    """A police vehicle or officer the edge judged from lettering, flashing lights or looks.
 
     One is sent per event the camera's ``police.alert_cooldown_s`` lets
     through; ``suppressed`` counts the other events since the previous
@@ -141,51 +145,61 @@ class PoliceAlert:
     event_id: str
     score: float
     reason: str
-    """``markings`` or ``lights``."""
+    """``markings`` or ``lights``; for a person ``markings`` or the look that decided."""
     markings: tuple[str, ...]
-    """Words read on the vehicle; empty when the lights decided."""
+    """Words read on the vehicle or person; empty when lights or a look decided."""
     label: str
-    """The detector's label for the vehicle (car, truck)."""
+    """The detector's label (car, truck, person)."""
     url: str = ""
     """Link to the event page, or empty when the edge runs disconnected."""
     suppressed: int = 0
     delayed: bool = False
     """Held by the cooldown and sent when it ended, so ``seen_at`` is minutes ago."""
     vehicle_image: Path | None = None
+    """The crop of the vehicle, or of the person when ``of`` is ``person``."""
+    of: str = "vehicle"
+    """``vehicle`` or ``person``: what was judged police."""
 
     @property
     def event_type(self) -> str:
         """Webhook event name."""
-        return "police.vehicle"
+        return "police.officer" if self.of == "person" else "police.vehicle"
 
     @property
     def image(self) -> Path | None:
-        """The vehicle crop."""
+        """The vehicle or person crop."""
         return self.vehicle_image
 
     @property
+    def noun(self) -> str:
+        """What the alert is about, in words."""
+        return "police officer" if self.of == "person" else "police vehicle"
+
+    @property
     def evidence(self) -> str:
-        """The words read, or that the lights gave it away."""
+        """The words read, or the lights or look that gave it away."""
         if self.markings:
             return ", ".join(self.markings)
+        if self.of == "person":
+            return LOOK_WORDS.get(self.reason, self.reason) + ", no lettering"
         return "flashing blue lights"
 
     def subject(self) -> str:
         """Email subject."""
-        return f"police vehicle: {self.evidence}"
+        return f"{self.noun}: {self.evidence}"
 
     def summary(self) -> str:
         """One-line description used by every channel."""
         where = _where(self.camera_id, self.camera_name, self.location)
-        return f"Police vehicle ({self.evidence}) seen at {where} on {self.seen_at}"
+        return f"{self.noun.capitalize()} ({self.evidence}) seen at {where} on {self.seen_at}"
 
     def details(self) -> list[str]:
-        """Score, the vehicle, the link and what the cooldown held back."""
-        lines = [f"Score {self.score:.2f} from {self.reason}; {self.label or 'vehicle'}"]
+        """Score, what was seen, the link and what the cooldown held back."""
+        lines = [f"Score {self.score:.2f} from {self.reason}; {self.label or self.of}"]
         lines.append(self.url or f"Event {self.event_id}")
         if self.suppressed:
             more = "event" if self.suppressed == 1 else "events"
-            lines.append(f"{self.suppressed} more police vehicle {more} since the last alert")
+            lines.append(f"{self.suppressed} more {self.noun} {more} since the last alert")
         if self.delayed:
             lines.append("Held by the alert cooldown and sent when it ended")
         return lines
@@ -193,7 +207,7 @@ class PoliceAlert:
     def payload(self) -> dict[str, object]:
         """JSON body for webhooks."""
         return {
-            "type": "police.vehicle",
+            "type": self.event_type,
             "camera": {"id": self.camera_id, "name": self.camera_name, "location": self.location},
             "seen_at": self.seen_at,
             "event_id": self.event_id,

@@ -1347,4 +1347,8 @@ shown wherever tags are, including to visitors.
 - A wrong verdict tags a person `police` on public pages until an admin
   labels the sighting. Lettering makes that unlikely for long words and
   plausible for AGENT, ICE and POLICE on costumes and private security.
-- Personnel raise no alerts. `police.alert` still means vehicles.
+- Personnel alerts were added the same day at the owner's request:
+  `police.personnel.alert`, off by default, with a cooldown of its own
+  per camera so vehicles and people do not hold each other's alerts
+  back. The webhook event is `police.officer`. `police.alert` still means
+  vehicles only, so turning on one does not turn on the other.

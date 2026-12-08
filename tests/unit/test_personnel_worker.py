@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import numpy as np
 import pytest
 from numpy.typing import NDArray
 
+from edge.alerts import AlertDispatcher, Notification, PoliceAlert
 from edge.api_client import EventSpool
 from edge.capture import CapturedFrame
 from edge.config import (
@@ -24,7 +26,12 @@ from edge.config import (
 from edge.detect import DetectionWorker
 from edge.faces import MAX_HELD, FaceEventStore, FaceWorker
 from edge.models import needed_models
-from edge.personnel import LINK_MEMORY_S, PersonnelEventStore, PersonnelWorker
+from edge.personnel import (
+    LINK_MEMORY_S,
+    PersonnelEvent,
+    PersonnelEventStore,
+    PersonnelWorker,
+)
 from vision.alpr import Box
 from vision.faces import RawFace
 from vision.objects import RawObject
@@ -107,6 +114,7 @@ def _worker(
     detector: DetectionWorker | None,
     clock: object,
     scorer: ScriptedLooks | None = None,
+    alerts: AlertDispatcher | None = None,
     **personnel: object,
 ) -> tuple[PersonnelWorker, EventSpool]:
     spool = EventSpool(tmp_path / "police")
@@ -124,6 +132,10 @@ def _worker(
         persons=detector,
         store=PersonnelEventStore(tmp_path / "police", "front", retention_days=7),
         spool=spool,
+        alerts=alerts,
+        camera_name="Front gate",
+        location="Eleonore St at Camp St",
+        event_url="https://lechuza.test/",
         backend_factory=lambda _c: reader,
         looks_factory=lambda _c: scorer,
         clock=clock,  # type: ignore[arg-type]
@@ -490,3 +502,94 @@ def test_personnel_settings_load_from_the_config_file(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="markings"):
         load_config(path)
+
+
+class Recorder:
+    """An alert channel that keeps what it was given."""
+
+    name = "recorder"
+
+    def __init__(self) -> None:
+        self.sent: list[Notification] = []
+
+    def send(self, alert: Notification) -> None:
+        self.sent.append(alert)
+
+
+def _delivered(dispatcher: AlertDispatcher, recorder: Recorder, count: int) -> list[PoliceAlert]:
+    dispatcher.start()
+    deadline = time.monotonic() + 5
+    while dispatcher.stats().delivered < count and time.monotonic() < deadline:
+        time.sleep(0.01)
+    dispatcher.stop()
+    assert all(isinstance(a, PoliceAlert) for a in recorder.sent)
+    return recorder.sent  # type: ignore[return-value]
+
+
+def test_an_officer_alert_is_sent_once_per_cooldown_and_what_it_held_follows(
+    tmp_path: Path,
+) -> None:
+    now = [100.0]
+    recorder = Recorder()
+    dispatcher = AlertDispatcher([recorder])
+    worker, _ = _worker(
+        tmp_path,
+        ScriptedReader([["POLICE", "ICE"]]),
+        None,
+        lambda: now[0],
+        alerts=dispatcher,
+        alert=True,
+        alert_cooldown_s=600,
+    )
+    passes: list[PersonnelEvent] = []
+
+    def one_pass() -> None:
+        detector = _detector(PersonBackend(frames=4), lambda: now[0])
+        worker._persons = detector  # pylint: disable=protected-access
+        passes.extend(_drive(worker, detector, now))
+
+    # Three agents walk past inside ten minutes: one alert, the newest of the rest held.
+    for _ in range(3):
+        one_pass()
+        now[0] += 60
+    assert len(passes) == 3
+    assert worker.stats().alerts == 1
+    assert worker.stats().alerts_suppressed == 1
+    assert not worker.send_held()  # the cooldown is still running
+    now[0] += 600
+    assert worker.send_held()
+    assert not worker.send_held()  # sent once
+    assert worker.stats().alerts + worker.stats().alerts_suppressed == worker.stats().events
+
+    sent = _delivered(dispatcher, recorder, 2)
+    assert len(sent) == 2
+    first, second = sent[0], sent[1]
+    assert first.event_type == "police.officer"
+    assert first.event_id == passes[0].event_id
+    assert first.markings == ("POLICE", "ICE")
+    assert first.url == f"https://lechuza.test/event/{passes[0].event_id}"
+    assert first.image == passes[0].directory / "person.jpg"
+    assert first.image is not None
+    assert first.image.is_file()
+    assert first.summary().startswith(
+        "Police officer (POLICE, ICE) seen at Front gate (Eleonore St at Camp St) on "
+    )
+    assert first.payload()["type"] == "police.officer"
+    assert (first.suppressed, first.delayed) == (0, False)
+    assert second.event_id == passes[2].event_id
+    assert (second.suppressed, second.delayed) == (1, True)
+    assert "1 more police officer event since the last alert" in second.details()
+
+
+def test_no_officer_alert_unless_asked_for(tmp_path: Path) -> None:
+    now = [100.0]
+    recorder = Recorder()
+    dispatcher = AlertDispatcher([recorder])
+    detector = _detector(PersonBackend(frames=4), lambda: now[0])
+    worker, _ = _worker(
+        tmp_path, ScriptedReader([["POLICE"]]), detector, lambda: now[0], alerts=dispatcher
+    )
+    assert len(_drive(worker, detector, now)) == 1
+    assert worker.stats().alerts == 0
+    assert not worker.send_held(force=True)
+    assert dispatcher.stats().queued == 0
