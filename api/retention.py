@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import delete, select
 
+from api import police
 from api.db import make_engine, make_session_factory
 from api.models import Event
 from api.settings import Settings
@@ -34,6 +35,8 @@ def purge(settings: Settings, now: datetime | None = None) -> int:
         ids = [e.id for e in rows]
         if ids:
             session.execute(delete(Event).where(Event.id.in_(ids)))
+            # A person keeps the police tag only while a police sighting of them is kept.
+            police.resync_identities(session)
         session.commit()
     log.info("retention purge", extra={"events": len(ids), "objects": len(keys)})
     return len(ids)

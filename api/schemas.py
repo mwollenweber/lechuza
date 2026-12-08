@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _NOT_PLATE = re.compile(r"[^A-Za-z0-9 ._-]")
 """Characters a plate read may not carry: it is shown in pages and confirm prompts."""
@@ -80,7 +80,9 @@ class UploadRequest(BaseModel):
     camera_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
     event_id: uuid.UUID
     started_at: datetime
-    files: list[Literal["plate.jpg", "face.jpg", "vehicle.jpg", "frame.jpg", "annotated.jpg"]]
+    files: list[
+        Literal["plate.jpg", "face.jpg", "vehicle.jpg", "person.jpg", "frame.jpg", "annotated.jpg"]
+    ]
 
 
 class UploadOut(BaseModel):
@@ -185,19 +187,48 @@ class PoliceVehicleIn(BaseModel):
     box: dict[str, int] = Field(default_factory=dict)
 
 
+PERSON_LOOKS = ("uniform", "tactical", "badge")
+"""The looks the edge scores on a person; see ``vision.personnel.LOOKS``."""
+
+
 class PoliceIn(BaseModel):
-    """The edge's police vehicle verdict on a vehicle event."""
+    """The edge's police verdict: on a vehicle, on a person, or on a person's face.
+
+    ``subject`` says which. A ``vehicle`` verdict comes on a vehicle event
+    and rests on lettering or lights. A ``person`` verdict comes on an
+    ``officer`` event and rests on lettering read on the person or on how
+    they are dressed. A ``face`` verdict comes on a person (face) event and
+    repeats the verdict on the person the face was found on.
+    """
 
     model_config = ConfigDict(extra="ignore")
 
+    subject: Literal["vehicle", "person", "face"] = "vehicle"
     score: float = Field(ge=0, le=1)
-    reason: Literal["markings", "lights", "appearance"]
+    reason: Literal["markings", "lights", "appearance", "uniform", "tactical", "badge"]
     markings: list[str] = Field(default_factory=list)
     reads: list[LetteringIn] = Field(default_factory=list)
     lights: LightsIn = LightsIn()
     appearance: AppearanceIn | None = None
     """Present when the edge ran the appearance signal on the vehicle, whatever the reason."""
     vehicle: PoliceVehicleIn = PoliceVehicleIn()
+    looks: dict[Literal["uniform", "tactical", "badge"], AppearanceIn] | None = None
+    """Per look, what the edge's looks encoder said about the person, when it ran."""
+    person: PoliceVehicleIn | None = None
+    """The detector's view of the person a ``person`` verdict is about."""
+    person_event: uuid.UUID | None = None
+    """On a ``face`` verdict, the ``officer`` event holding the evidence, when one was written."""
+
+    @model_validator(mode="after")
+    def _reason_fits_subject(self) -> PoliceIn:
+        on_vehicle = self.subject == "vehicle"
+        if (self.reason in ("lights", "appearance")) and not on_vehicle:
+            msg = f"reason {self.reason} is for vehicles"
+            raise ValueError(msg)
+        if self.reason in PERSON_LOOKS and on_vehicle:
+            msg = f"reason {self.reason} is for people"
+            raise ValueError(msg)
+        return self
 
     @field_validator("markings")
     @classmethod
@@ -219,7 +250,8 @@ class EventIn(BaseModel):
 
     event_id: uuid.UUID
     camera_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
-    kind: Literal["vehicle", "person"] = "vehicle"
+    kind: Literal["vehicle", "person", "officer"] = "vehicle"
+    """``person`` is a face sighting; ``officer`` a person judged police, by their body crop."""
     motion: str = "passing"
     track_id: int = 0
     started_at: datetime

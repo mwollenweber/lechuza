@@ -39,7 +39,7 @@ from numpy.typing import NDArray
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from api import facefilter, queries
+from api import facefilter, police, queries
 from api.db import make_engine, make_session_factory
 from api.models import Camera, Embedding, Event, FaceMatch, Identity
 from api.settings import Settings
@@ -217,6 +217,8 @@ class FaceJobs:
                 match.similarity = similarity
                 match.status = "matched"
                 self._refresh(identity, vector, key, now, similarity)
+                # A face the edge judged police tags the person it is matched to.
+                police.sync_identity(session, identity.id)
                 session.commit()
                 log.info(
                     "face matched",
@@ -247,6 +249,7 @@ class FaceJobs:
                 match.identity_id = identity.id
                 match.similarity = None if nearest is None else nearest[1]
                 match.status = "new"
+                police.sync_identity(session, identity.id)
                 session.commit()
                 log.info(
                     "new auto identity",

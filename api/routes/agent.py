@@ -16,10 +16,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api import police as police_rules
-from api import queries, tags
+from api import queries
 from api.auth import current_agent, get_session
 from api.jobs import JobQueue, NullQueue
-from api.models import Agent, Camera, Event, FaceMatch, HotlistHit, PlateRead, PoliceMatch, Tag
+from api.models import Agent, Camera, Event, FaceMatch, HotlistHit, PlateRead, PoliceMatch
 from api.nest import NestNotReadyError, NestStore, NestStoreError
 from api.schemas import (
     CameraOut,
@@ -44,7 +44,9 @@ from common.nest.sdm import CameraUnavailableError
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/agent", tags=["agent"])
-IMAGE_NAMES = frozenset({"plate.jpg", "face.jpg", "vehicle.jpg", "frame.jpg", "annotated.jpg"})
+IMAGE_NAMES = frozenset(
+    {"plate.jpg", "face.jpg", "vehicle.jpg", "person.jpg", "frame.jpg", "annotated.jpg"}
+)
 """The files an event may carry; the same names ``UploadRequest`` accepts."""
 
 
@@ -193,6 +195,10 @@ def create_event(
     """
     if session.get(Event, body.event_id) is not None:
         return EventOut(event_id=body.event_id, created=False)
+    if body.kind == "officer" and (body.police is None or body.police.subject != "person"):
+        # An officer event is nothing without its verdict; there is no other reason to keep
+        # a picture of the person.
+        raise HTTPException(status_code=422, detail="an officer event needs a person verdict")
     for name, key in body.keys.items():
         # Only the keys /uploads issued for this event: an agent must not point
         # an event at another object, which deleting the event would remove.
@@ -233,7 +239,8 @@ def create_event(
         hits=body.hits,
         crop_s3_key=body.keys.get("plate.jpg")
         or body.keys.get("face.jpg")
-        or body.keys.get("vehicle.jpg"),
+        or body.keys.get("vehicle.jpg")
+        or body.keys.get("person.jpg"),
         frame_s3_key=body.keys.get("frame.jpg"),
         annotated_s3_key=body.keys.get("annotated.jpg"),
         model_versions={**body.model_versions, "motion": body.motion},
@@ -282,7 +289,7 @@ def create_event(
         )
     log.log(
         logging.WARNING if event.police is not None else logging.INFO,
-        "event stored" if event.police is None else "police vehicle event stored",
+        "event stored" if event.police is None else f"police {event.police.subject} event stored",
         extra={
             "event_id": str(body.event_id),
             "camera": body.camera_id,
@@ -296,11 +303,18 @@ def create_event(
 def _attach_police(session: Session, event: Event, body: EventIn) -> None:
     """Store the police verdict, if any, and tag the event so search and the tag pages find it.
 
-    The edge's verdict (a marking read, or flashing blue lights) comes
-    first; without one, a sighting whose plate an admin tagged ``police``
-    is a police vehicle sighting for that.
+    The edge's verdict (a marking read, flashing blue lights, a uniform)
+    comes first; without one, a sighting whose plate an admin tagged
+    ``police`` is a police vehicle sighting for that. A verdict whose
+    subject does not belong on this kind of event is dropped, and a face
+    verdict needs a face.
     """
-    police: PoliceIn | None = body.police if body.kind == "vehicle" else None
+    police: PoliceIn | None = body.police
+    if police is not None and (
+        police_rules.SUBJECT_KINDS[police.subject] != body.kind
+        or (police.subject == "face" and event.face is None)
+    ):
+        police = None
     if police is None:
         plate = event.plate
         if plate is not None and police_rules.plate_is_police(session, plate.normalized):
@@ -313,11 +327,14 @@ def _attach_police(session: Session, event: Event, body: EventIn) -> None:
         reads=[r.model_dump() for r in police.reads],
         lights=police.lights.model_dump(),
         appearance=police.appearance.model_dump() if police.appearance is not None else None,
-        vehicle=police.vehicle.model_dump(),
+        vehicle=(police.person or police.vehicle).model_dump(),
+        subject=police.subject,
+        looks={look: seen.model_dump() for look, seen in police.looks.items()}
+        if police.looks is not None
+        else None,
+        person_event_id=police.person_event,
     )
-    names = (tags.tag_name(m) for m in ["police", *police.markings])
-    for name in dict.fromkeys(n for n in names if n):
-        event.tags.append(Tag(name=name))
+    police_rules.tag_sighting(event)
 
 
 CAMERA_ID = r"^[a-z0-9][a-z0-9-]{0,62}$"

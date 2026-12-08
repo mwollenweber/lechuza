@@ -1299,3 +1299,52 @@ Added in review of the same change:
   A deeper sky than that morning's could cross the limit. The info line
   and the script are the means to check on another day, in afternoon light
   and on the other cameras; no rule was added without that footage.
+
+## 2026-12-08 Police personnel: lettering decides, looks are evidence until measured
+
+The owner asked for police and ICE personnel to be detected by badge,
+uniform, lettering (NOPD, police, FBI, agent, ICE, sheriff) and SWAT-style
+kit, and for the people and faces judged police to be tagged.
+
+- Lettering is the signal that decides, as on vehicles: a configured word
+  read on the person crop in at least two analysed frames. Words under
+  `police.personnel.unless` read in the same frame cancel it, because the
+  shortest markings appear on protest signs and shirts ("ABOLISH ICE")
+  far more often than on agents.
+- Uniform, tactical gear and badge are three zero-shot CLIP heads over the
+  person crop (the torso for the badge). They ship, and are off by
+  default, and when on they are evidence only unless `looks.decide` is
+  set. No labelled photographs of people were available to measure them,
+  and the only check made went against them: with the real encoder and
+  heads, random noise scored under 0.02 on all three, a flat grey image
+  0.37 for uniform, and a flat navy image 0.89 for uniform, a hair under
+  the 0.9 threshold. That is the same failure the vehicle head showed on
+  civilian Explorers (2026-12-04), with less evidence in its favour.
+  A badge is a few pixels at these distances; the badge head is the least
+  likely of the three to work.
+- A person judged police is a new event kind, `officer`, with the body
+  crop. It is not a face sighting and is matched to nobody.
+- A face is tagged through the person it was on, never by its own
+  appearance. The edge holds a finished face until the person track ends
+  (at most 60 s) and attaches the verdict; the API tags the sighting and,
+  after the face worker matches it, the identity. The identity's `police`
+  tag is derived: it exists while at least one kept sighting of that
+  person carries a verdict not labelled Not police, and goes when the
+  last one is relabelled, detached, deleted or expires. Tags a verdict
+  put on are marked `auto` so one added by hand is left alone.
+- A face labelled Not police stays on every timeline it was on. Hiding it,
+  as is done for vehicles and officer events, would let a wrong verdict
+  remove a person's sightings from view.
+
+What this collects that was not collected before: a body crop, the text
+read on the person and the look scores, for people judged police only.
+What it changes for faces: a `police` tag on sightings and identities,
+shown wherever tags are, including to visitors.
+
+- Not verified on real footage: no camera footage of an officer was
+  available. The unit and API tests drive the workers with scripted
+  detections, text reads and look scores.
+- A wrong verdict tags a person `police` on public pages until an admin
+  labels the sighting. Lettering makes that unlikely for long words and
+  plausible for AGENT, ICE and POLICE on costumes and private security.
+- Personnel raise no alerts. `police.alert` still means vehicles.
