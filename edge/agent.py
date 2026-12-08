@@ -54,6 +54,7 @@ from edge.faces import FaceBackendFactory, FaceEventStore, FaceWorker, default_f
 from edge.hotlist import HotlistWatcher
 from edge.metrics import MetricsServer, Sample
 from edge.parking_store import ParkedCarStore
+from edge.personnel import PersonnelEventStore, PersonnelWorker
 from edge.police import (
     AlertCooldown,
     PoliceEventStore,
@@ -300,6 +301,12 @@ class CameraRunner(threading.Thread):
                 backend_factory=object_backend_factory,
                 clock=clock,
             )
+        # Before the face worker, which asks it about the person each face is on.
+        self.personnel: PersonnelWorker | None = (
+            self._personnel_worker(spool, text_backend_factory, clock)
+            if config.analytics.police and config.police.personnel.enabled
+            else None
+        )
         self.faces: FaceWorker | None = (
             self._face_worker(spool, face_backend_factory, clock) if config.analytics.face else None
         )
@@ -336,6 +343,30 @@ class CameraRunner(threading.Thread):
             persons=self.detector,
             store=FaceEventStore(
                 settings.data_dir / "faces", config.id, retention_days=config.retention_days
+            ),
+            spool=spool,
+            police=self.personnel,
+            police_hold_s=config.police.personnel.face_hold_s,
+            backend_factory=backend_factory,
+            clock=clock,
+        )
+
+    def _personnel_worker(
+        self,
+        spool: EventSpool | None,
+        backend_factory: TextBackendFactory,
+        clock: Callable[[], float],
+    ) -> PersonnelWorker:
+        config, settings = self.config, self.settings
+        profile = StreamProfile(config.police.stream)
+        return PersonnelWorker(
+            config.id,
+            config.police,
+            config.zones,
+            lambda: self.reader(profile),
+            persons=self.detector,
+            store=PersonnelEventStore(
+                settings.data_dir / "police", config.id, retention_days=config.retention_days
             ),
             spool=spool,
             backend_factory=backend_factory,
@@ -432,7 +463,8 @@ class CameraRunner(threading.Thread):
 
     def workers(self) -> list[threading.Thread]:
         """The analysis threads this camera runs (detection, ALPR, faces, police)."""
-        return [w for w in (self.detector, self.alpr, self.faces, self.police) if w is not None]
+        threads = (self.detector, self.alpr, self.faces, self.police, self.personnel)
+        return [w for w in threads if w is not None]
 
     def stream_silence(self, now: float | None = None) -> dict[str, float]:
         """Seconds since each kept-open stream last delivered a frame; see :class:`Activity`."""
@@ -448,27 +480,18 @@ class CameraRunner(threading.Thread):
         self.activity.started()
         for profile in self.profiles():
             self._start_reader(profile)
-        if self.detector is not None:
-            self.detector.start()
-        if self.alpr is not None:
-            self.alpr.start()
-        if self.faces is not None:
-            self.faces.start()
-        if self.police is not None:
-            self.police.start()
+        for worker in self.workers():
+            worker.start()
         try:
             while not self._stop.is_set():
                 self.tick()
                 self._stop.wait(1.0)
         finally:
-            if self.police is not None:
-                self.police.stop()
-            if self.faces is not None:
-                self.faces.stop()
-            if self.alpr is not None:
-                self.alpr.stop()
-            if self.detector is not None:
-                self.detector.stop()
+            # Personnel before the faces: a held face is written with its person's
+            # final verdict. The detector last: the others read its boxes.
+            for stopping in (self.police, self.personnel, self.faces, self.alpr, self.detector):
+                if stopping is not None:
+                    stopping.stop()
             for reader in self.readers.values():
                 reader.stop()
 
@@ -910,6 +933,61 @@ class CameraRunner(threading.Thread):
                     Sample(
                         "lechuza_police_ready",
                         -1.0 if police.failed else float(police.ready),
+                        "gauge",
+                        "Text reader loaded (1), loading (0), failed (-1)",
+                        camera,
+                    ),
+                )
+            )
+        if self.personnel is not None:
+            personnel = self.personnel.stats()
+            out.extend(
+                (
+                    Sample(
+                        "lechuza_personnel_frames_analysed_total",
+                        personnel.frames_analysed,
+                        "counter",
+                        "Frames whose people were read for police lettering and looks",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_personnel_crops_read_total",
+                        personnel.crops_read,
+                        "counter",
+                        "Person crops run through the text reader",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_personnel_markings_total",
+                        personnel.markings,
+                        "counter",
+                        "Text reads on people that matched a configured police marking",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_personnel_looks_scored_total",
+                        personnel.looks_scored,
+                        "counter",
+                        "Person crops scored by the looks encoder (0 when the signal is off)",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_personnel_events_total",
+                        personnel.events,
+                        "counter",
+                        "Police personnel events written",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_personnel_inference_ms",
+                        personnel.inference_ms,
+                        "gauge",
+                        "Text reading plus looks scoring per analysed frame (EWMA)",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_personnel_ready",
+                        -1.0 if personnel.failed else float(personnel.ready),
                         "gauge",
                         "Text reader loaded (1), loading (0), failed (-1)",
                         camera,

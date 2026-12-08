@@ -23,7 +23,7 @@
     <tr>
       <td>{{ ev.started_at | local }}</td>
       <td>{{ seen_by(ev.camera) }}</td>
-      <td class="mono">{% if ev.plate %}<a href="/plate/{{ ev.plate.normalized }}">{{ ev.plate.text }}</a>{% elif ev.kind == 'person' %}<a href="/event/{{ ev.id }}"><img src="/img/{{ ev.id }}/plate.jpg" alt="face" style="height:36px;border-radius:4px;vertical-align:middle"></a> {% if ev.face and ev.face.identity %}<a href="/identity/{{ ev.face.identity.id }}">{{ ev.face.identity.label }}</a>{% else %}<span class="stat">unknown face</span>{% endif %}{% endif %}</td>
+      <td class="mono">{% if ev.plate %}<a href="/plate/{{ ev.plate.normalized }}">{{ ev.plate.text }}</a>{% elif ev.kind == 'person' %}<a href="/event/{{ ev.id }}"><img src="/img/{{ ev.id }}/plate.jpg" alt="face" style="height:36px;border-radius:4px;vertical-align:middle"></a> {% if ev.face and ev.face.identity %}<a href="/identity/{{ ev.face.identity.id }}">{{ ev.face.identity.label }}</a>{% else %}<span class="stat">unknown face</span>{% endif %}{% elif ev.police %}<span class="badge police">police {{ 'officer' if ev.kind == 'officer' else 'vehicle' }}</span>{% endif %}</td>
       <td><span class="badge {{ ev.model_versions.get('motion', 'passing') }}">{{ ev.model_versions.get('motion', 'passing') }}</span></td>
       <td><a href="/event/{{ ev.id }}">open</a></td>
     </tr>

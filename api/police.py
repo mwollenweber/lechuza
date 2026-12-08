@@ -1,18 +1,24 @@
-"""What the API itself decides about police vehicles: plates tagged police, and false positives.
+"""What the API itself decides about police sightings: tagged plates, labels, and people.
 
-The edge judges a vehicle by what it sees (a marking read, or flashing blue
-lights). Two things are decided here instead, where the labels are: a plate
-an admin tagged ``police`` makes its sightings police vehicle sightings, and
-a police sighting an admin labeled "not police" is kept off everyone
-else's timelines.
+The edge judges a vehicle or a person by what it sees (a marking read,
+flashing blue lights, a uniform). Three things are decided here instead,
+where the labels and the identities are: a plate an admin tagged ``police``
+makes its sightings police vehicle sightings; a police sighting an admin
+labeled "not police" is kept off everyone else's timelines, or, for a
+face, stays as a face and loses its police tags; and a person in the
+gallery carries the ``police`` tag while one of their face sightings is
+judged police.
 """
 
 from __future__ import annotations
 
-from sqlalchemy import ColumnElement, Select, func, select
+import uuid
+
+from sqlalchemy import ColumnElement, Select, exists, func, not_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from api.models import Event, Label, PlateRead, PoliceMatch, Tag
+from api.models import Event, FaceMatch, Label, PlateRead, PoliceMatch, Tag
 
 POLICE_TAG = "police"
 """On a plate, this tag makes every sighting of the plate a police vehicle sighting."""
@@ -21,8 +27,17 @@ _PLATE_LOCKS = 0x504C4954
 """First key of the advisory locks taken per plate; see :func:`_lock_plate`."""
 
 
-def labeled_not_police() -> ColumnElement[bool]:
-    """True when the event's latest label says the police verdict was a false positive."""
+SUBJECT_KINDS = {"vehicle": "vehicle", "person": "officer", "face": "person"}
+"""The event kind each police verdict subject comes on."""
+
+
+def labeled_not_police(*, faces: bool = False) -> ColumnElement[bool]:
+    """True when the event's latest label says the police verdict was a false positive.
+
+    A face sighting labeled so is still a face sighting and stays where it
+    was, so it counts here only with ``faces``: on the police view, and when
+    asking whether a person is still police.
+    """
     latest = (
         select(Label.verdict)
         .where(Label.event_id == Event.id)
@@ -30,7 +45,98 @@ def labeled_not_police() -> ColumnElement[bool]:
         .limit(1)
         .scalar_subquery()
     )
-    return func.coalesce(latest, "") == "not_police"
+    labeled = func.coalesce(latest, "") == "not_police"
+    if faces:
+        return labeled
+    return labeled & not_(exists(select(1).where(FaceMatch.event_id == Event.id)))
+
+
+def verdict_tags(police: PoliceMatch) -> list[str]:
+    """The tag names a verdict puts on its sighting: ``police`` and each marking read."""
+    names = (" ".join(m.lower().split())[:48] for m in [POLICE_TAG, *police.markings])
+    return list(dict.fromkeys(n for n in names if n))
+
+
+def tag_sighting(event: Event) -> None:
+    """Put the verdict's tags on its sighting, marked as the verdict's own."""
+    if event.police is None:
+        return
+    have = {tag.name for tag in event.tags}
+    for name in verdict_tags(event.police):
+        if name not in have:
+            event.tags.append(Tag(name=name, auto=True))
+
+
+def identity_is_police(session: Session, identity_id: uuid.UUID) -> bool:
+    """True when a face sighting of this person is judged police and not labeled otherwise."""
+    stmt = (
+        select(Event.id)
+        .join(FaceMatch, FaceMatch.event_id == Event.id)
+        .join(PoliceMatch, PoliceMatch.event_id == Event.id)
+        .where(FaceMatch.identity_id == identity_id, not_(labeled_not_police(faces=True)))
+        .limit(1)
+    )
+    return session.scalar(stmt) is not None
+
+
+def sync_identity(session: Session, identity_id: uuid.UUID | None) -> None:
+    """Make a person's ``police`` tag follow their sightings.
+
+    The tag goes on while a face sighting attached to the person is judged
+    police, and comes off when none is left, unless an admin put it there
+    by hand (``Tag.auto`` is false). Call it after anything that changes
+    which sightings a person has or what they are labeled. The tag says the
+    person was seen dressed or lettered as police; it does not name them.
+    """
+    if identity_id is None:
+        return
+    session.flush()
+    tag = session.scalar(select(Tag).where(Tag.identity_id == identity_id, Tag.name == POLICE_TAG))
+    if identity_is_police(session, identity_id):
+        if tag is None:
+            try:
+                # A savepoint: the worker and an admin may both get here for the
+                # same person, and the loser must not lose its whole transaction.
+                with session.begin_nested():
+                    session.add(Tag(name=POLICE_TAG, identity_id=identity_id, auto=True))
+            except IntegrityError:
+                pass
+    elif tag is not None and tag.auto:
+        session.delete(tag)
+        session.flush()
+
+
+def resync_identities(session: Session) -> None:
+    """Take the ``police`` tag off every person whose police sightings are all gone.
+
+    For the retention job: events expire without passing through
+    :func:`sync_identity`.
+    """
+    tagged = select(Tag.identity_id).where(
+        Tag.name == POLICE_TAG, Tag.identity_id.is_not(None), Tag.auto.is_(True)
+    )
+    for identity_id in list(session.scalars(tagged)):
+        sync_identity(session, identity_id)
+
+
+def relabeled(session: Session, event: Event, verdict: str) -> None:
+    """A police sighting was just labeled ``police`` or ``not_police``.
+
+    A vehicle or an officer sighting keeps its tags either way; it is the
+    timelines that change (:func:`labeled_not_police`). A face sighting
+    labeled "not police" is still a good face sighting: the tags the
+    verdict put on it come off, an admin's stay, and labeling it "police"
+    puts them back. Either way the person the face is attached to is
+    checked again.
+    """
+    if event.police is None or event.face is None:
+        return
+    if verdict == "not_police":
+        for tag in [t for t in event.tags if t.auto]:
+            event.tags.remove(tag)
+    else:
+        tag_sighting(event)
+    sync_identity(session, event.face.identity_id)
 
 
 def _lock_plate(session: Session, normalized: str) -> None:

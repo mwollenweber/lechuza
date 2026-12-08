@@ -5,6 +5,12 @@ regions out of the chosen stream (the main stream, for resolution), runs
 SCRFD on each, tracks the faces, and when a track ends writes one event
 with the best face crop. No embedding is computed here; that is the cloud
 worker's job. Everything stays local until the uplink sends it.
+
+When police personnel detection runs on the camera (``edge.personnel``), a
+finished face is matched to the person it was found on and its event
+carries that person's police verdict. A face whose person is still in view
+is held until the person leaves, or for ``personnel.face_hold_s``: lettering
+on the back of a vest is read after the face has gone.
 """
 
 from __future__ import annotations
@@ -14,10 +20,11 @@ import logging
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Protocol
 
 from edge.api_client import EventSpool
 from edge.capture import CapturedFrame, FrameSampler, StreamReader
@@ -28,12 +35,22 @@ from vision.crops import crop, draw_box
 from vision.faces import FaceBackend, FaceDetection, FaceDetector, InsightFaceBackend
 from vision.facetrack import FaceTracker, TrackedFace
 from vision.image import encode_jpeg
+from vision.personnel import FaceLink
 from vision.zones import Zone, ZoneFilter
 
 log = logging.getLogger(__name__)
 
 FaceBackendFactory = Callable[[FaceConfig], FaceBackend]
 EVENT_FILES = ("face.jpg", "frame.jpg", "annotated.jpg", "event.json")
+MAX_HELD = 8
+"""Finished faces kept waiting for their person's verdict; each holds a full frame."""
+
+
+class PersonPolice(Protocol):
+    """Says whether the person a face was found on is police; ``edge.personnel`` does."""
+
+    def police_for(self, at: float, x: float, y: float, *, final: bool = False) -> FaceLink:
+        """See :meth:`edge.personnel.PersonnelWorker.police_for`."""
 
 
 def default_face_backend(config: FaceConfig) -> FaceBackend:
@@ -76,8 +93,13 @@ class FaceEventStore:
         stream: str,
         model_versions: dict[str, str],
         thresholds: dict[str, float],
+        police: Mapping[str, object] | None = None,
     ) -> FaceEvent:
-        """Persist a finished face track as one event."""
+        """Persist a finished face track as one event.
+
+        ``police`` is the verdict on the person the face was found on, when
+        that person was judged police (``edge.personnel``).
+        """
         best = track.best
         event_id = str(uuid.uuid7())
         directory = self.directory / event_id
@@ -98,6 +120,7 @@ class FaceEventStore:
             "frame_seq": best.seq,
             "hits": track.hits,
             "face": best.detection.to_dict(),
+            **({"police": dict(police)} if police is not None else {}),
             "model_versions": model_versions,
             "thresholds": thresholds,
             "expires_at": _iso(
@@ -123,6 +146,8 @@ class FaceStats:
     tracks_active: int
     ready: bool
     failed: bool
+    held: int = 0
+    """Finished faces waiting for their person's police verdict."""
 
 
 class FaceWorker(threading.Thread):
@@ -136,6 +161,9 @@ class FaceWorker(threading.Thread):
         persons: The detection worker, for where people are.
         store: Where events are written.
         spool: Queue of events to send; ``None`` keeps events local.
+        police: The camera's police personnel worker, asked about the person
+            each finished face was found on; ``None`` when it does not run.
+        police_hold_s: Longest a finished face waits for that answer.
         backend_factory: Builds the detector; tests inject a fake.
         clock: Monotonic clock.
     """
@@ -150,6 +178,8 @@ class FaceWorker(threading.Thread):
         persons: DetectionWorker | None,
         store: FaceEventStore,
         spool: EventSpool | None = None,
+        police: PersonPolice | None = None,
+        police_hold_s: float = 60.0,
         backend_factory: FaceBackendFactory = default_face_backend,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -164,6 +194,10 @@ class FaceWorker(threading.Thread):
         self._reader = reader
         self._persons = persons
         self._spool = spool
+        self._police = police
+        self._police_hold_s = police_hold_s
+        self._held: list[tuple[TrackedFace, float]] = []
+        """Finished faces whose person is still in view, each with its deadline."""
         self._backend_factory = backend_factory
         self._clock = clock
         self._stop = threading.Event()
@@ -194,6 +228,7 @@ class FaceWorker(threading.Thread):
                 tracks_active=self._tracker.active,
                 ready=self._detector is not None,
                 failed=self._failed,
+                held=len(self._held),
             )
 
     def stop(self, timeout: float | None = 30.0) -> None:
@@ -209,6 +244,8 @@ class FaceWorker(threading.Thread):
         while not self._stop.is_set():
             latest = self._sampler.next(self._reader())
             if latest is None:
+                # A stalled stream must not keep held faces from being written.
+                self.release_held()
                 self._stop.wait(0.02)
                 continue
             self.process(latest)
@@ -288,43 +325,107 @@ class FaceWorker(threading.Thread):
         return self._write(finished)
 
     def finish(self) -> list[FaceEvent]:
-        """End every open track and write its event."""
+        """End every open track and write its event, and every held face's.
+
+        The camera stops police personnel detection first, so each person's
+        verdict is final by now.
+        """
         with self._lock:
             finished = self._tracker.flush()
-        return self._write(finished)
+        return self._write(finished, final=True)
 
-    def _write(self, finished: list[TrackedFace]) -> list[FaceEvent]:
+    def _link(self, track: TrackedFace, *, final: bool) -> FaceLink:
+        """Ask the personnel worker about the person ``track``'s best face was found on."""
+        assert self._police is not None  # noqa: S101 - callers check
+        best = track.best
+        height, width = best.frame.shape[:2]
+        box = best.detection.box
+        return self._police.police_for(
+            best.captured_at,
+            (box.x1 + box.x2) / 2 / max(1, width),
+            (box.y1 + box.y2) / 2 / max(1, height),
+            final=final,
+        )
+
+    def _write(self, finished: list[TrackedFace], *, final: bool = False) -> list[FaceEvent]:
+        """Write the finished faces whose person's verdict is settled; hold the rest."""
         if self._detector is None:
             return []
         events: list[FaceEvent] = []
         for track in finished:
-            try:
-                event = self.store.write(
-                    track,
-                    stream=self.config.stream,
-                    model_versions=self._detector.model_versions,
-                    thresholds=self._detector.thresholds,
-                )
-            except OSError:
-                log.exception("face event write failed", extra={"camera": self.camera_id})
-                continue
-            events.append(event)
-            with self._lock:
-                self._events += 1
-            if self._spool is not None:
-                self._spool.enqueue(event.directory)
-            log.info(
-                "face event: person left frame, best face chosen",
-                extra={
-                    "camera": self.camera_id,
-                    "event_id": event.event_id,
-                    "track_id": track.track_id,
-                    "hits": track.hits,
-                    "face_px": track.best.detection.size,
-                    "dir": str(event.directory),
-                },
-            )
+            police: Mapping[str, object] | None = None
+            if self._police is not None:
+                link = self._link(track, final=final)
+                if not link.settled:
+                    with self._lock:
+                        self._held.append((track, self._clock() + self._police_hold_s))
+                    continue
+                police = link.police
+            event = self._store(track, police)
+            if event is not None:
+                events.append(event)
+        events.extend(self.release_held(force=final))
         return events
+
+    def release_held(self, *, force: bool = False) -> list[FaceEvent]:
+        """Write the held faces whose person has left, or whose wait is over.
+
+        A face past its deadline, or pushed out by newer ones beyond
+        :data:`MAX_HELD`, is written with the person's verdict so far.
+
+        Args:
+            force: Write every held face now.
+        """
+        if self._police is None or not self._held:
+            return []
+        with self._lock:
+            held, self._held = self._held, []
+        now = self._clock()
+        overflow = len(held) - MAX_HELD
+        events: list[FaceEvent] = []
+        waiting: list[tuple[TrackedFace, float]] = []
+        for index, (track, deadline) in enumerate(held):
+            link = self._link(track, final=force or now >= deadline or index < overflow)
+            if not link.settled:
+                waiting.append((track, deadline))
+                continue
+            event = self._store(track, link.police)
+            if event is not None:
+                events.append(event)
+        with self._lock:
+            self._held = waiting + self._held
+        return events
+
+    def _store(self, track: TrackedFace, police: Mapping[str, object] | None) -> FaceEvent | None:
+        assert self._detector is not None  # noqa: S101 - callers check
+        try:
+            event = self.store.write(
+                track,
+                stream=self.config.stream,
+                model_versions=self._detector.model_versions,
+                thresholds=self._detector.thresholds,
+                police=police,
+            )
+        except OSError:
+            log.exception("face event write failed", extra={"camera": self.camera_id})
+            return None
+        with self._lock:
+            self._events += 1
+        if self._spool is not None:
+            self._spool.enqueue(event.directory)
+        log.info(
+            "face event: person left frame, best face chosen",
+            extra={
+                "camera": self.camera_id,
+                "event_id": event.event_id,
+                "track_id": track.track_id,
+                "hits": track.hits,
+                "face_px": track.best.detection.size,
+                "police": police is not None,
+                "dir": str(event.directory),
+            },
+        )
+        return event
 
     def _log_confirmed(self, track: TrackedFace) -> None:
         log.info(

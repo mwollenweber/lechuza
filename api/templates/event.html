@@ -3,7 +3,7 @@
 {% from "_tags.html" import chips, editor %}
 {% from "_pick.html" import same_person, hide_face %}
 {% from "_wrong.html" import wrong %}
-{% from "_police.html" import police_block %}
+{% from "_police.html" import police_block, police_verdict %}
 {% block main %}
 {% set is_face = event.kind == 'person' %}
 {% set is_police = event.police is not none and not event.plate %}
@@ -22,8 +22,8 @@
     <div class="norm">{% if event.plate.normalized != event.plate.text | tidy %}<span title="O and 0, I and 1, and B and 8 look alike to the reader, so they are filed as the same character and a misread still lands on the same plate">filed as {{ event.plate.normalized }}</span> · {% endif %}OCR {{ "%.2f" | format(event.plate.confidence) }} · <span class="badge {{ event.model_versions.get('motion', 'passing') }}">{{ event.model_versions.get('motion', 'passing') }}</span></div>
     {% for r in rules %}<div class="meta">{% if r.kind == 'ignore' %}<span class="badge wrong">hidden</span>{% elif r.kind == 'error' %}<span class="badge not_a_plate">marked as error</span>{% else %}<span class="badge hit">hot list: {{ r.hotlist }}</span>{% endif %}</div>{% endfor %}
     {% endif %}
-    {% if event.police %}{{ police_block(event.police) }}
-    {% if event.police.reads %}<details class="reads"><summary>{{ event.police.reads | length }} line{{ '' if event.police.reads | length == 1 else 's' }} read on the vehicle</summary>
+    {% if event.police and (is_admin or not (is_face and event.label and event.label.verdict == 'not_police')) %}{{ police_block(event.police, evidence) }}
+    {% if event.police.reads %}<details class="reads"><summary>{{ event.police.reads | length }} line{{ '' if event.police.reads | length == 1 else 's' }} read on the {{ 'person' if event.kind == 'officer' else 'vehicle' }}</summary>
       <table><tr><th>text</th><th>confidence</th></tr>{% for r in event.police.reads %}<tr><td>{{ r.text }}</td><td>{{ "%.2f" | format(r.confidence) }}</td></tr>{% endfor %}</table>
     </details>{% endif %}
     {% endif %}
@@ -55,12 +55,14 @@
     {% if is_face %}
     <form method="post" action="/face/{{ event.id }}/assign" class="label">
       <input type="hidden" name="back" value="/event/{{ event.id }}">
+      <input type="hidden" name="event_id" value="{{ event.id }}">
       <select name="identity_id" class="plain"><option value="">same person as…</option>{{ same_person(identities, faces, event.id | string) }}</select>
       <input type="text" name="new_name" placeholder="or a new first and last name" class="plain" autocomplete="off" style="font-size:15px; letter-spacing:0; text-transform:none">
       <button class="ok" type="submit">Attach</button>
       {% if event.face and event.face.identity %}<button type="submit" name="identity_id" value="" title="this is not them">Detach from {{ event.face.identity.label }}</button>{% endif %}
       {{ hide_face(event) }}
       {% if event.face and event.face.quality_reason %}<button type="submit" formaction="/face/{{ event.id }}/include" formnovalidate title="the quality filter excluded this picture; show it on the timeline as an unknown face">Show on timeline</button>{% endif %}
+      {{ police_verdict(event) }}
     </form>
     {% if event.face and event.face.identity %}
     <form method="post" action="/event/{{ event.id }}/exemplar">
@@ -72,8 +74,8 @@
       <input type="hidden" name="event_id" value="{{ event.id }}">
       <input type="hidden" name="back" value="/event/{{ event.id }}">
       <div>{% if event.label %}<span class="badge {{ event.label.verdict }}">{{ event.label.verdict | replace('_', ' ') }}</span>{% else %}<span class="badge none">unlabeled</span>{% endif %}</div>
-      <button class="ok" name="verdict" value="police" title="this is a police vehicle">Police</button>
-      <button class="bad" name="verdict" value="not_police" title="this is not a police vehicle">Not police</button>
+      <button class="ok" name="verdict" value="police" title="this is {{ 'a police officer or agent' if event.kind == 'officer' else 'a police vehicle' }}">Police</button>
+      <button class="bad" name="verdict" value="not_police" title="this is not {{ 'police' if event.kind == 'officer' else 'a police vehicle' }}">Not police</button>
     </form>
     {% else %}
     <form method="post" action="/label" class="label">

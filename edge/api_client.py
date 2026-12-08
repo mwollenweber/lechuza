@@ -21,7 +21,7 @@ import httpx
 
 log = logging.getLogger(__name__)
 
-EVENT_IMAGES = ("plate.jpg", "face.jpg", "vehicle.jpg", "frame.jpg", "annotated.jpg")
+EVENT_IMAGES = ("plate.jpg", "face.jpg", "vehicle.jpg", "person.jpg", "frame.jpg", "annotated.jpg")
 SENT_MARKER = ".sent"
 
 

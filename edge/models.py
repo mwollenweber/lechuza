@@ -34,7 +34,9 @@ def needed_models(cameras: Iterable[CameraConfig]) -> dict[Path, ModelSpec]:
     needed: dict[Path, ModelSpec] = {}
     for camera in cameras:
         appearance = camera.police.appearance
-        if camera.analytics.police and appearance.enabled:
+        personnel = camera.police.personnel
+        looks = personnel.enabled and personnel.looks.enabled
+        if camera.analytics.police and (appearance.enabled or looks):
             needed[appearance.model_path()] = MODELS[appearance.model]
     return needed
 

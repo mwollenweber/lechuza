@@ -163,6 +163,21 @@ cameras:
       alert_cooldown_s: 600    # after an alert, further police vehicles on this camera are held, not
                                # sent, for this long; then the newest goes out with the count. 0 sends all
       max_jump_fraction: 0.25
+      personnel:               # police and federal agents on foot; see vision/personnel.py
+        enabled: true          # runs with analytics.police; false keeps police detection to vehicles
+        markings: [NOPD, POLICE, SHERIFF, OPSO, FBI, ICE, ERO, HSI, AGENT, SWAT, DEA, ATF, CBP, MARSHAL, TROOPER]
+        unless: [ABOLISH, DEFUND, MELT, FUCK, CHINGA, "NO", STOP]   # read beside a marking, it is a slogan, not a uniform
+        min_marking_frames: 2  # analysed frames a word must be read in before it decides
+        person_padding: 0.05   # margin added around the person box before reading
+        min_person_px: 64      # narrower person boxes (far away) are not read
+        max_crop_width: 480    # wider crops are shrunk before reading
+        face_hold_s: 60        # a face waits this long at most for the verdict on the person it is on
+        looks:                 # uniform, tactical gear, badge: a CLIP encoder and one zero-shot head per look
+          enabled: false       # needs the encoder on disk first: `edge fetch-models --config edge.yaml`
+          decide: false        # false: evidence beside lettering only. true: a matched look alone makes an officer
+          heads_dir: null      # heads named personnel-<look>-<model>.npz; null is the shipped zero-shot heads
+          threshold: 0.9       # median crop probability at which a person shows a look
+          min_samples: 3       # scored crops needed before a look can match
 
   # A Google Nest camera must be onboarded in the UI (/cameras/nest), which
   # also connects the Google account; the edge then gets it from the
