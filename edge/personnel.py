@@ -240,7 +240,7 @@ class PersonnelWorker(threading.Thread):
         clock: Monotonic clock.
     """
 
-    def __init__(
+    def __init__(  # pylint: disable=too-many-locals  # one parameter per shared service
         self,
         camera_id: str,
         config: PoliceConfig,
