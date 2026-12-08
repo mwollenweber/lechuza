@@ -60,8 +60,8 @@
       OCR <b>{{ "%.2f" | format(ev.plate.confidence) }}</b> · <span class="badge {{ ev.model_versions.get('motion', 'passing') }}">{{ ev.model_versions.get('motion', 'passing') }}</span>
     </div>
     {% endif %}
-    {# A face an admin labeled "not police" is shown to everyone else as the plain face sighting it is. #}
-    {% if ev.police and (is_admin or not (ev.kind == 'person' and ev.label and ev.label.verdict == 'not_police')) %}{{ police_block(ev.police) }}{% endif %}
+    {# Until an admin labels a face Police, everyone else sees the plain face sighting it is. #}
+    {% if ev.police and (is_admin or ev.kind != 'person' or (ev.label and ev.label.verdict == 'police')) %}{{ police_block(ev.police) }}{% endif %}
     {% if matched %}<div class="meta">matched on <b>{{ matched[ev.id] }}</b></div>{% endif %}
     <div class="meta">{{ seen_by(ev.camera) }}{% if place(ev.camera) %} · {{ place(ev.camera) }}{% endif %}</div>
     {% if ev.tags %}<div class="meta">{{ chips(ev.tags) }}</div>{% endif %}

@@ -35,7 +35,9 @@ def purge(settings: Settings, now: datetime | None = None) -> int:
         ids = [e.id for e in rows]
         if ids:
             session.execute(delete(Event).where(Event.id.in_(ids)))
-            # A person keeps the police tag only while a police sighting of them is kept.
+            # A face keeps an unconfirmed verdict only while its officer sighting is kept,
+            # and a person the police tag only while a confirmed sighting of them is.
+            police.drop_orphaned_faces(session)
             police.resync_identities(session)
         session.commit()
     log.info("retention purge", extra={"events": len(ids), "objects": len(keys)})

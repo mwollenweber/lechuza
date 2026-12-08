@@ -234,27 +234,37 @@ With `analytics.police` on, the edge also looks at every person the
 detector finds (`police.personnel`, on by default; `enabled: false` keeps
 police detection to vehicles). It cuts the person out of the main stream
 and reads the lettering on them with the same text reader, comparing the
-words with `police.personnel.markings`: NOPD, POLICE, SHERIFF, OPSO, FBI,
-ICE, ERO, HSI, AGENT, SWAT, DEA, ATF, CBP, MARSHAL and TROOPER by default.
-A marking read in at least two frames makes the person police when they
-leave frame. A marking read beside one of the words under `unless`
-(ABOLISH, DEFUND, MELT, NO, STOP and two more) is a slogan and counts for
-nothing, so a shirt that reads "ABOLISH ICE" is not an agent.
+words with two lists. Agency names under `police.personnel.markings`
+(NOPD, SHERIFF, OPSO, FBI, ERO, HSI, DEA, ATF, CBP and TROOPER by default)
+count alone. Words under `paired` (POLICE, ICE, AGENT, SWAT, MARSHAL,
+FEDERAL and DEPUTY) count only beside a second marking read on the person
+in the same frame, so "POLICE ICE" on a vest counts and "ICE OUT" on a
+shirt does not. A marking read in at least two frames makes the person
+police when they leave frame. A marking read beside one of the words
+under `unless` (ABOLISH, DEFUND, MELT, STOP and two more) is a slogan and
+counts for nothing, so a shirt that reads "ABOLISH ICE" is not an agent.
+A word under `unless_before` (NO, NOT, ANTI) cancels only the marking it
+stands right before: "NO ICE".
 
 A person judged police becomes an `officer` event with the body crop,
 tagged `police` and with each word read, shown on the timeline's "police"
 view beside police vehicles. The crop is not matched to anyone. People who
 are not judged police leave no record from this worker. A face seen on
 that person is stored as the face sighting it would have been anyway, now
-carrying the verdict: it is tagged `police` and the words read, links to
-the officer event as its evidence, and the person the face worker matches
-it to is tagged `police` for as long as one such sighting of theirs is
-kept. The verdict is on the clothing, not the face. To carry it, a face
+carrying the verdict and linking to the officer event as its evidence.
+Admins see the verdict at once. Nothing else changes until an admin
+labels the face, or the officer event, Police: then the face is tagged
+`police` and the words read, visitors see its badge, and the person the
+face worker matches it to is tagged `police` for as long as one confirmed
+sighting of theirs is kept. The verdict is on the clothing, not the face. To carry it, a face
 event waits until its person leaves frame, at most
 `police.personnel.face_hold_s` (60 s).
 
-Admins mark an officer or a face Police or Not police. An officer event
-marked Not police leaves visitors' timelines, as a vehicle does. A face
+Admins mark an officer or a face Police or Not police. A label on an
+officer event is copied to the faces found on that person. An officer
+event marked Not police leaves visitors' timelines, as a vehicle does.
+Deleted or expired, it takes the verdict off the faces linked to it that
+no admin confirmed. A face
 marked Not police stays where it was and loses the badge and the tags the
 verdict put on it, and its person loses the `police` tag unless another
 sighting still carries it. A tag an admin added by hand is never removed.

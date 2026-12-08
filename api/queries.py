@@ -237,6 +237,9 @@ def timeline(  # pylint: disable=too-many-arguments
         # On the police view a face labeled "not police" is a false positive like any
         # other; elsewhere it is still a face sighting.
         stmt = stmt.where(not_(labeled_not_police(faces=kind == "police")))
+        if kind == "police":
+            # A face is listed as police for visitors only once an admin confirmed it.
+            stmt = stmt.where(not_(police.unconfirmed_face()))
     if show == "hidden":
         stmt = stmt.where(_hidden() | _not_a_plate())
     else:
@@ -990,8 +993,13 @@ def delete_event(session: Session, event_id: uuid.UUID) -> list[str]:
         ):
             session.delete(emb)
     person = event.face.identity_id if event.face is not None else None
+    officer = event.kind == "officer"
     session.delete(event)
     police.sync_identity(session, person)
+    if officer:
+        # The faces whose verdict rested on this sighting lose it, unless an admin confirmed them.
+        session.flush()
+        police.drop_orphaned_faces(session)
     return keys
 
 
