@@ -83,6 +83,27 @@ class Camera(Base):
     """Set once an admin deleted the camera: not listed or run, kept for its sightings."""
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
+    @property
+    def police_runs(self) -> bool:
+        """Whether the edge runs police detection on this camera, not only whether it is asked.
+
+        An edge camera's heartbeat reports what runs. A UI camera's row holds
+        the checkbox, and the edge turns a ticked box off by itself on a camera
+        that cannot run it (see ``CameraConfig`` in ``edge/config.py``): one
+        with detection off, or one whose police stream is the main stream while
+        the main stream is opened only on demand.
+        """
+        if not self.analytics_police or self.source != "ui":
+            return self.analytics_police
+        settings = dict(self.settings or {})
+        detection = settings.get("detection")
+        police = settings.get("police")
+        detection_on = (
+            not isinstance(detection, dict) or detection.get("enabled", True) is not False
+        )
+        stream = police.get("stream", "main") if isinstance(police, dict) else "main"
+        return detection_on and not (stream == "main" and self.main_stream != "always")
+
     def edge_config(self) -> dict[str, object]:
         """The camera as an entry of the edge config file, secrets by variable name only."""
         analytics: dict[str, bool] = {"alpr": self.analytics_alpr, "face": self.analytics_face}

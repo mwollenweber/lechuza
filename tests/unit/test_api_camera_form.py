@@ -135,3 +135,42 @@ def test_an_unticked_police_box_turns_police_off() -> None:
     base = {"id": "nola-bourbon", "adapter": "earthcam", "earthcam_link": EARTHCAM_LINK}
     assert CameraForm.from_form(base).analytics_police is False
     assert CameraForm.from_form({**base, "analytics_police": "1"}).analytics_police is True
+
+
+def test_the_police_badge_shows_what_the_edge_runs() -> None:
+    from api.models import Camera  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+    from edge.config import camera_from_registry  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+    def ui(**fields: object) -> Camera:
+        cam = Camera(
+            id="c",
+            adapter="earthcam",
+            page="usa/x",
+            cam="x",
+            name="X",
+            location="x",
+            retention_days=30,
+            analytics_alpr=False,
+            analytics_face=False,
+            source="ui",
+            analytics_police=True,
+            main_stream="always",
+            settings={},
+        )
+        for key, value in fields.items():
+            setattr(cam, key, value)
+        return cam
+
+    cases = [
+        (ui(), True),
+        (ui(analytics_police=False), False),
+        (ui(main_stream="on_demand"), False),
+        (ui(main_stream="on_demand", settings={"police": {"stream": "sub"}}), True),
+        (ui(settings={"detection": {"enabled": False}}), False),
+    ]
+    for cam, runs in cases:
+        assert cam.police_runs is runs, cam.edge_config()
+        # The badge agrees with the edge's own reading of the same row.
+        assert camera_from_registry(cam.edge_config()).analytics.police is runs
+    # An edge camera's heartbeat already reports what runs.
+    assert ui(source="edge", main_stream="on_demand").police_runs is True

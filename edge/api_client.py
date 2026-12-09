@@ -161,7 +161,11 @@ class ApiClient:
         return data if isinstance(data, dict) else {}
 
     def cameras(self) -> list[dict[str, object]]:
-        """The registry's view of this agent's cameras: id, enabled, source, config."""
+        """The registry's view of this agent's cameras: id, enabled, source, config.
+
+        Raises:
+            ApiError: If the request fails or the body holds no ``cameras`` list.
+        """
         try:
             response = self._client.get(f"{self.base_url}/v1/agent/cameras", headers=self._headers)
         except httpx.HTTPError as exc:
@@ -170,8 +174,17 @@ class ApiClient:
         if response.status_code >= 300:
             msg = f"/v1/agent/cameras: HTTP {response.status_code}"
             raise ApiError(msg)
-        data = response.json()
-        rows = data.get("cameras", []) if isinstance(data, dict) else []
+        try:
+            data = response.json()
+        except ValueError as exc:
+            msg = "/v1/agent/cameras: body is not JSON"
+            raise ApiError(msg) from exc
+        rows = data.get("cameras") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            # The edge stops cameras the list leaves out, so a body of the wrong
+            # shape must not read as "nothing is assigned here".
+            msg = "/v1/agent/cameras: no cameras list in the response"
+            raise ApiError(msg)
         return [row for row in rows if isinstance(row, dict)]
 
     def send_event(self, directory: Path) -> str:
