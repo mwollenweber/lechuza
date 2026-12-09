@@ -620,12 +620,46 @@ class NestCameraConfig(_CameraBase):
     """SDM device ID, as the UI's Google Nest page lists it; not a secret."""
 
 
+class EarthCamCameraConfig(_CameraBase):
+    """A public EarthCam webcam, read over HLS from the camera's EarthCam page.
+
+    EarthCam offers a single stream, so ``sub`` and ``main`` both read it and
+    ``main_stream`` has no effect. Nothing secret is involved: the stream
+    token comes from the public page each time a reader opens.
+
+    Face recognition is off unless ``analytics.face`` is set: these cameras
+    watch public places full of passers-by.
+    """
+
+    adapter: Literal["earthcam"]
+    page: str = Field(pattern=r"^[a-z0-9_-]+(/[a-z0-9_-]+)*$", max_length=200)
+    """Path of the camera's page under www.earthcam.com,
+    e.g. ``usa/louisiana/neworleans/bourbonstreet``."""
+    cam: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    """The camera's name on that page, as in its ``?cam=`` query, e.g. ``bourbonstreet``."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _face_off_unless_asked(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        analytics = data.get("analytics")
+        if analytics is None:
+            return {**data, "analytics": {"face": False}}
+        if isinstance(analytics, dict) and "face" not in analytics:
+            return {**data, "analytics": {**analytics, "face": False}}
+        return data
+
+
 class YouTubeCameraConfig(_CameraBase):
     """A public YouTube live stream, read as HLS.
 
     The edge reads one rendition, so ``sub`` and ``main`` both read it and
     ``main_stream`` has no effect. There are no credentials; the stream must
     be public and live.
+
+    Face recognition is off unless ``analytics.face`` is set, as for EarthCam:
+    a public live stream usually watches a public place full of passers-by.
     """
 
     adapter: Literal["youtube"]
@@ -634,9 +668,25 @@ class YouTubeCameraConfig(_CameraBase):
     max_height: int = Field(default=1080, ge=144)
     """Tallest rendition to read, in pixels. Lower it to save CPU and bandwidth."""
 
+    @model_validator(mode="before")
+    @classmethod
+    def _face_off_unless_asked(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        analytics = data.get("analytics")
+        if analytics is None:
+            return {**data, "analytics": {"face": False}}
+        if isinstance(analytics, dict) and "face" not in analytics:
+            return {**data, "analytics": {**analytics, "face": False}}
+        return data
+
 
 CameraConfig = Annotated[
-    DahuaCameraConfig | GenericCameraConfig | NestCameraConfig | YouTubeCameraConfig,
+    DahuaCameraConfig
+    | GenericCameraConfig
+    | NestCameraConfig
+    | EarthCamCameraConfig
+    | YouTubeCameraConfig,
     Field(discriminator="adapter"),
 ]
 

@@ -12,10 +12,10 @@ import yt_dlp
 
 from edge.adapters import CameraAdapter, CaptureSource
 from edge.adapters.base import AdapterError, StreamProfile
+from edge.adapters.earthcam import PacedCapture
 from edge.adapters.youtube import (
     RESOLVE_COOLDOWN_MAX_S,
     RESOLVE_COOLDOWN_S,
-    PacedCapture,
     ResolvedStream,
     YouTubeCamera,
     pick_format,
@@ -200,56 +200,6 @@ def test_resolve_shortens_a_youtube_refusal(ydl: type[FakeYdl]) -> None:
     assert len(message) < 240
 
 
-# -- pacing ------------------------------------------------------------------
-
-
-class Clock:
-    """A clock that only moves when the code under test sleeps, or a test says so."""
-
-    def __init__(self) -> None:
-        self.now = 100.0
-        self.slept: list[float] = []
-
-    def __call__(self) -> float:
-        return self.now
-
-    def sleep(self, seconds: float) -> None:
-        self.slept.append(seconds)
-        self.now += seconds
-
-
-def test_paced_capture_spreads_a_burst_over_the_frame_interval() -> None:
-    clock = Clock()
-    paced = PacedCapture(FakeCapture(4), 10.0, clock=clock, sleep=clock.sleep)
-    for _ in range(4):
-        ok, _image = paced.read()
-        assert ok
-    # The first frame goes straight through; each later one waits its turn.
-    assert clock.slept == pytest.approx([0.1, 0.1, 0.1])
-
-
-def test_paced_capture_does_not_wait_for_a_frame_that_is_late() -> None:
-    clock = Clock()
-    paced = PacedCapture(FakeCapture(3), 10.0, clock=clock, sleep=clock.sleep)
-    paced.read()
-    clock.now += 5.0  # the network stalled for a segment
-    paced.read()
-    assert not clock.slept
-    paced.read()  # the schedule restarted from the late frame
-    assert clock.slept == pytest.approx([0.1])
-
-
-def test_paced_capture_passes_failure_and_release_through() -> None:
-    clock = Clock()
-    inner = FakeCapture(0)
-    paced = PacedCapture(inner, 30.0, clock=clock, sleep=clock.sleep)
-    assert paced.isOpened()
-    assert paced.read() == (False, None)
-    assert not clock.slept
-    paced.release()
-    assert inner.released
-
-
 # -- the adapter -------------------------------------------------------------
 
 
@@ -360,6 +310,12 @@ def test_config_accepts_a_youtube_camera_from_the_registry() -> None:
     camera = camera_from_registry({"id": "street", "adapter": "youtube", "video_id": VIDEO_ID})
     assert isinstance(camera, YouTubeCameraConfig)
     assert camera.max_height == 1080
+    # A public stream watches passers-by: faces are read only when asked for.
+    assert camera.analytics.face is False
+    asked = camera_from_registry(
+        {"id": "street", "adapter": "youtube", "video_id": VIDEO_ID, "analytics": {"face": True}}
+    )
+    assert asked.analytics.face is True
 
 
 @pytest.mark.parametrize(

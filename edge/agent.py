@@ -28,6 +28,7 @@ from edge.adapters.base import (
     mask_url,
 )
 from edge.adapters.dahua import DahuaCamera
+from edge.adapters.earthcam import EarthCamCamera
 from edge.adapters.generic import GenericCamera
 from edge.adapters.nest import ApiSdm, NestCamera
 from edge.adapters.youtube import YouTubeCamera
@@ -49,6 +50,7 @@ from edge.config import (
     ApiConfig,
     CameraConfig,
     DahuaCameraConfig,
+    EarthCamCameraConfig,
     EdgeConfig,
     EmailAlertConfig,
     GenericCameraConfig,
@@ -148,6 +150,8 @@ def build_adapter(config: CameraConfig, api: ApiConfig | None = None) -> CameraA
             msg = f"camera {config.id}: Nest cameras stream through the API; set api"
             raise MissingCredentialsError(msg)
         return NestCamera(config.id, config.device_id, nest_source(api))
+    if isinstance(config, EarthCamCameraConfig):
+        return EarthCamCamera(config.id, config.page, config.cam)
     if isinstance(config, YouTubeCameraConfig):
         return YouTubeCamera(config.id, config.video_id, max_height=config.max_height)
     assert_never(config)
@@ -294,8 +298,10 @@ class CameraRunner(threading.Thread):
         if isinstance(adapter, CaptureSource) and capture_factory is open_ffmpeg_capture:
             capture_factory = adapter.open_capture
         self._factory = capture_factory
-        # Nest and YouTube have one stream; every profile reads the sub reader.
-        self.single_stream = isinstance(config, NestCameraConfig | YouTubeCameraConfig)
+        # Nest, EarthCam and YouTube have one stream; every profile reads the sub reader.
+        self.single_stream = isinstance(
+            config, NestCameraConfig | EarthCamCameraConfig | YouTubeCameraConfig
+        )
         connect_after_s = settings.stale_after_s
         if isinstance(config, NestCameraConfig):
             connect_after_s = settings.nest_connect_after_s

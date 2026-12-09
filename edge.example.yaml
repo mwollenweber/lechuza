@@ -207,6 +207,27 @@ cameras:
   #     alpr: false
   #     face: true
 
+  # A public EarthCam webcam, read over HLS. `page` is the camera's page
+  # under www.earthcam.com and `cam` its name there (the ?cam= in its link).
+  # Each time a reader opens, the edge fetches the page for a fresh stream
+  # token and sends the page as Referer, as EarthCam's own player does.
+  # Nothing secret is involved. EarthCam has one stream, read for both sub
+  # and main (1920x1080 for the New Orleans cameras below). Face recognition
+  # is off on EarthCam cameras unless analytics.face is set: they watch
+  # public places full of passers-by. EarthCam owns these feeds; use them
+  # only as its terms or its permission allow. See README "Adding an
+  # EarthCam webcam" for the four New Orleans cameras.
+  # - id: nola-bourbon
+  #   name: Bourbon St at St Peter (EarthCam)
+  #   adapter: earthcam
+  #   page: usa/louisiana/neworleans/bourbonstreet
+  #   cam: bourbonstreet
+  #   location:
+  #     description: Bourbon St at St Peter St, New Orleans, facing the intersection
+  #   analytics:
+  #     alpr: true
+  #     police: true
+
   # A public YouTube live stream. video_id is the v= part of the watch URL;
   # there are no credentials. The edge asks www.youtube.com for the stream
   # and reads HLS video from googlevideo.com, so it needs outbound HTTPS.
