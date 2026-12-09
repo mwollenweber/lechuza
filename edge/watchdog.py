@@ -192,6 +192,9 @@ class Watchdog(threading.Thread):
         config: Thresholds.
         runners: Returns the camera runners that currently exist.
         services: Returns the agent's other threads (uplink, alert dispatcher).
+        standing: Returns problems of the agent as a whole that no runner or
+            thread shows, such as having no cameras to run. Asked only once
+            the startup grace has passed.
         health_path: Where the health file is written.
         on_fail: Called once, with a summary, when a check fails.
         errors: Error counter; one is created when omitted.
@@ -205,6 +208,7 @@ class Watchdog(threading.Thread):
         *,
         runners: Callable[[], Iterable[CameraRunner]],
         services: Callable[[], Iterable[threading.Thread]],
+        standing: Callable[[], Iterable[str]] | None = None,
         health_path: Path,
         on_fail: Callable[[str], None],
         errors: ErrorCounter | None = None,
@@ -215,6 +219,7 @@ class Watchdog(threading.Thread):
         self.config = config
         self._runners = runners
         self._services = services
+        self._standing = standing
         self.health_path = health_path
         self._on_fail = on_fail
         self.errors = errors or ErrorCounter(clock)
@@ -309,6 +314,8 @@ class Watchdog(threading.Thread):
             if service.ident is not None and not service.is_alive()
         )
         in_grace = now - self.started_at < cfg.startup_grace_s
+        if self._standing is not None and not in_grace:
+            problems.extend(self._standing())
         for runner in self._runners():
             problems.extend(self._check_runner(runner, now, in_grace=in_grace))
         return problems

@@ -1655,7 +1655,14 @@ change closes the gaps that still sent cameras to the config file:
   and keep them until it restarted. It now compares each registry entry
   with what it runs, and restarts a camera whose settings changed. An
   entry that fails validation is logged and the camera keeps its last
-  good settings.
+  good settings. The same refused entry is an error in the log once and a
+  warning at each later poll: the watchdog restarts the agent on a burst
+  of errors, and a few standing bad edits must not add up to one. A new
+  name or location is handed to the running camera and to its workers,
+  which hold their own copy for alerts. The replacement runner starts
+  only once the old one and its workers have ended; if they have not
+  within the wait, the camera starts at a later poll, so two runners
+  never read one camera and write the same event directories.
 - **Reassignment stops the camera.** A UI camera the registry no longer
   lists for this agent (moved to another agent in the UI) is stopped and
   forgotten. Before, it kept running on both sites. A registry fetch that
@@ -1663,6 +1670,17 @@ change closes the gaps that still sent cameras to the config file:
 - **No cameras in the file.** `cameras` may be empty when `api` is set, so
   a site's `edge.yaml` can hold only the agent and API settings. Without
   `api` the list is still required.
+- **The edge keeps the registry it last read.** It is written to
+  `registry.json` in the data directory (settings and the names of
+  environment variables, never a secret) and applied at start, before the
+  first poll. An edge that restarts while the API is out of reach runs
+  the cameras it ran before, where it used to run only those in its file.
+  The file can be out of date by then (a camera moved or disabled since);
+  the first poll that succeeds corrects it. An edge with no cameras in
+  its file that has read no registry at all, from the API or the file, is
+  reported unhealthy by the watchdog once the startup grace has passed:
+  a wrong agent key otherwise left it idle with a health file that said
+  all was well.
 
 Cameras listed in `edge.yaml` still work as before, and a file entry wins
 over a UI camera of the same id on that edge. Not done: moving an existing

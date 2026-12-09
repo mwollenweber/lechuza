@@ -66,7 +66,9 @@ database (RDS on AWS); the edge polls the registry with each heartbeat,
 starts or stops streams accordingly, and restarts a camera whose settings
 were edited at `/camera/<id>/config`. A camera assigned to another agent
 stops on the old one. An edge with `api` set needs no cameras in its own
-config file: `cameras: []` runs only what the UI assigns it. On a plate's page you
+config file: `cameras: []` runs only what the UI assigns it. It keeps the
+registry it last read in its data directory and starts from that when the
+API is out of reach. On a plate's page you
 can hide it, add it to a hot list, or mark it as an OCR error; the edge
 picks those rules up with the next heartbeat too, and `/plates` lists
 them with undo. Cameras listed in

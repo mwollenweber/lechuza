@@ -174,3 +174,21 @@ def test_the_police_badge_shows_what_the_edge_runs() -> None:
         assert camera_from_registry(cam.edge_config()).analytics.police is runs
     # An edge camera's heartbeat already reports what runs.
     assert ui(source="edge", main_stream="on_demand").police_runs is True
+
+
+def test_an_unticked_box_stays_unticked_when_the_form_is_shown_again() -> None:
+    # A browser sends nothing for an unticked box. Filled from the defaults, police
+    # came back ticked on the page that reports an error and was saved so next time.
+    raw = {"id": "nola-bourbon", "adapter": "dahua", "analytics_alpr": "1"}
+    assert CameraForm.flags(raw) == {
+        "analytics_alpr": "1",
+        "analytics_face": "",
+        "analytics_police": "",
+        "face_cluster_unknowns": "",
+    }
+    shown = CameraForm.blank(**{**raw, **CameraForm.flags(raw)})
+    assert (shown["analytics_alpr"], shown["analytics_face"], shown["analytics_police"]) == (
+        "1",
+        "",
+        "",
+    )
