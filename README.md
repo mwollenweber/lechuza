@@ -129,6 +129,72 @@ Things to know:
   repeat steps 1 and 2. Onboarded cameras keep their rows and resume once
   the account is connected again.
 
+### Adding an EarthCam webcam
+
+EarthCam's public webcams stream HLS from `videos-N.earthcam.com`. The
+playlist URL carries a token that expires, and the server answers 403
+unless the request carries the camera's page as Referer. The `earthcam`
+adapter fetches the camera's page each time a reader opens, takes the
+current playlist URL from it, and opens that URL with the page as Referer.
+Nothing secret is involved and nothing goes in `.env`. EarthCam owns these
+feeds; use them only as its terms or its permission allow.
+
+Add the camera to `edge.local.yaml` with the path of its page under
+`www.earthcam.com` and its `cam` name (the `?cam=` in its link). EarthCam's
+own Louisiana listing has four New Orleans cameras, all at the Cat's Meow,
+Bourbon St and St Peter St:
+
+```yaml
+  - id: nola-bourbon
+    name: Bourbon St at St Peter (EarthCam)
+    adapter: earthcam
+    page: usa/louisiana/neworleans/bourbonstreet
+    cam: bourbonstreet            # street view across the intersection
+    analytics: {alpr: true, police: true, face: false}
+  - id: nola-catsmeow-balcony
+    name: Cat's Meow balcony (EarthCam)
+    adapter: earthcam
+    page: usa/louisiana/neworleans/bourbonstreet
+    cam: catsmeow2                # the same corner from the bar's balcony
+    analytics: {alpr: true, police: true, face: false}
+  - id: nola-catsmeow-karaoke
+    name: Cat's Meow karaoke (EarthCam)
+    adapter: earthcam
+    page: usa/louisiana/neworleans/bourbonstreet
+    cam: catsmeowkaraoke          # indoors, the stage: no vehicles
+    analytics: {alpr: false, police: true, face: false}
+  - id: nola-catsmeow-stage
+    name: Cat's Meow stage cam (EarthCam)
+    adapter: earthcam
+    page: usa/louisiana/neworleans/bourbonstreet
+    cam: catsmeow                 # indoors, the bar floor: no vehicles
+    analytics: {alpr: false, police: true, face: false}
+```
+
+Things to know:
+
+- EarthCam has one stream per camera, so detection, plates, police and
+  faces all read it. These four are 1920x1080 at 20 or 30 fps.
+- HLS delivers a segment at a time, faster than real time. The adapter
+  hands frames out at the pace of their timestamps, so the workers see
+  the stream as they would a camera's. The video runs several seconds
+  behind real time.
+- Face recognition is off on EarthCam cameras unless `analytics.face` is
+  set, because they watch public places full of passers-by.
+- Measured on 10 minutes of each camera in daylight on 2026-12-09:
+  vehicles on the street cameras were a median 311 to 392 px tall, and the
+  police text reader read their lettering (phone numbers, company names).
+  There were no police markings or lights on 37 to 88 vehicle tracks per
+  camera. One plate was partly readable. Faces on `bourbonstreet` reached
+  104 px for people walking close under it; faces on `catsmeow2` stayed
+  under 23 px.
+- Indoors, police detection looks only for lettering on people
+  (`police.personnel`); there are no vehicles, and the stage decor gives
+  false plate and person detections, so `alpr` is off there.
+- The page metadata titles `catsmeow` "Las Vegas Karaoke Cam", while
+  EarthCam's listing places it in New Orleans; check its view before
+  relying on its location.
+
 Metrics are at http://127.0.0.1:9100/metrics. Logs are JSON lines on
 stderr; `--text-logs` gives a readable format and `--run-for 60` exits
 after a test run.
