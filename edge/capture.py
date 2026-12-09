@@ -61,8 +61,10 @@ CaptureFactory = Callable[[str], Capture]
 _OPTIONS_ENV: Final = "OPENCV_FFMPEG_CAPTURE_OPTIONS"
 _options_lock = threading.Lock()
 """OpenCV reads FFmpeg options only from the environment, when a capture opens.
-Opens that add options change the variable for their own open and put it back,
-so every open holds this lock: no other open sees another camera's options."""
+An open that adds options changes the variable for its own open and puts it
+back, holding this lock so two such opens do not mix their options. Plain opens
+do not take it: a hung open would otherwise stop every camera's reconnect, and
+the worst a plain open can see is another camera's HTTP Referer and User-Agent."""
 
 
 def open_ffmpeg_capture(
@@ -101,10 +103,10 @@ def open_ffmpeg_capture(
         cv2.CAP_PROP_READ_TIMEOUT_MSEC,
         read_timeout_ms,
     ]
+    os.environ.setdefault(_OPTIONS_ENV, FFMPEG_CAPTURE_OPTIONS)
+    if not extra:
+        return cv2.VideoCapture(url, cv2.CAP_FFMPEG, params)
     with _options_lock:
-        os.environ.setdefault(_OPTIONS_ENV, FFMPEG_CAPTURE_OPTIONS)
-        if not extra:
-            return cv2.VideoCapture(url, cv2.CAP_FFMPEG, params)
         base = os.environ[_OPTIONS_ENV]
         os.environ[_OPTIONS_ENV] = f"{base}|{extra}"
         try:
