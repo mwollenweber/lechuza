@@ -1574,3 +1574,58 @@ trusted to send the edge anywhere else.
   face analytics. Police detection there could only read lettering on
   people, a costume reading POLICE would send a bar patron's body crop
   as an officer event, and no police were seen indoors in the test.
+
+## 2026-12-09 YouTube live streams: HLS through yt-dlp, one paced rendition
+
+The owner asked for an adapter that ingests live video from YouTube, with
+https://www.youtube.com/watch?v=xqdukYhcGEU as the example feed.
+
+- **Resolver.** A live stream has no fixed video URL: the watch page
+  leads to an HLS manifest whose URLs are signed, bound to the requesting
+  address and short-lived. The edge resolves it with yt-dlp, a new
+  dependency in the `edge` extra that the owner approved over a
+  hand-written parser of the watch page. YouTube changes its player and
+  bot checks often, and with yt-dlp the fix is a version bump.
+- **Own capture.** The adapter is a `CaptureSource` like Nest. Every
+  (re)connect resolves afresh, so an expired URL heals through the
+  reader's normal reconnect. `stream_url` returns `youtube://<video id>`,
+  a log label. The signed URL is never logged by lechuza; FFmpeg itself
+  prints it to stderr when a segment fails to load.
+- **One rendition.** YouTube offers 144p to 1080p, which would map onto
+  sub and main. Two HLS sessions are not frame-aligned, though, so a box
+  found on one could not be cropped from the other. The runner opens one
+  stream, picked by `max_height` (default 1080), H.264 preferred.
+- **Pacing.** HLS delivers a segment at a time. Measured against a local
+  30 fps HLS stream with 5 s segments, OpenCV returned each segment's
+  frames within milliseconds and then waited up to 4.9 s; the detector
+  samples the latest frame and would have seen a few frames per segment.
+  The EarthCam adapter, merged the same day, already paces HLS by frame
+  timestamps, so YouTube reuses its `PacedCapture`: the same stream then
+  read at a steady 30 fps.
+- **Faces off by default** in the config file, as for EarthCam: a public
+  stream usually watches passers-by. On the onboarding form, choosing
+  YouTube unticks the face checkbox unless the operator has already set
+  it. The server cannot tell an unticked box from an untouched one, so
+  this is done in the page script; without JavaScript the box keeps its
+  usual default, in plain view.
+- **Timeouts.** HLS reads get 20 s and opens 15 s (RTSP: 5 s each), and a
+  YouTube reader gets 90 s to open and deliver a first frame before the
+  supervisor calls it wedged.
+- **Live only.** A video that is not live now is refused; a finished
+  broadcast would replay old footage as current events.
+- **Bot check.** In testing from a data centre address, YouTube answered
+  three resolves and then refused every later one with "Sign in to
+  confirm you're not a bot". Health reports the last resolve's outcome
+  without a request of its own, and a refused resolve is not repeated for
+  30 s, doubling to 15 min. No cookies or account are used.
+- **Onboarding.** The camera form offers the adapter. It takes the
+  stream's link or its bare video ID and stores the ID, with the tallest
+  rendition to read, in two new `camera` columns (migration 0023). The
+  form refuses URLs everywhere else because they can carry a password; a
+  YouTube link is public, and only the 11-character ID is kept.
+- **Event times.** They are decode times, some tens of seconds after the
+  scene (HLS lag, not measured).
+- **Verified.** yt-dlp 2026.12.6 resolved the example feed (live, eight
+  renditions, 5 s segments) without a JavaScript runtime. Decoding the
+  feed's own video was not verified: the sandbox could not reach the
+  segment hosts before the bot check set in.

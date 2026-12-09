@@ -25,6 +25,10 @@ NEST_OPEN_TIMEOUT_S: Final = 150.0
 client waits out Google's per-minute command quota and retries throttled calls
 for up to 105 s. Here, not in ``edge.nest``, so the config can check
 ``nest_connect_after_s`` against it without loading aiortc."""
+YOUTUBE_CONNECT_AFTER_S: Final = 90.0
+"""Seconds a YouTube reader may spend opening, or waiting for a new session's
+first frame. Opening asks YouTube for the stream (several requests, 10 s
+timeout each), then loads a playlist and a first segment of about 5 s."""
 
 DEFAULT_MARKINGS: Final = ("NOPD", "POLICE", "SHERIFF", "OPSO")
 """Words on a marked unit in New Orleans: the city police and the Orleans sheriff."""
@@ -647,8 +651,42 @@ class EarthCamCameraConfig(_CameraBase):
         return data
 
 
+class YouTubeCameraConfig(_CameraBase):
+    """A public YouTube live stream, read as HLS.
+
+    The edge reads one rendition, so ``sub`` and ``main`` both read it and
+    ``main_stream`` has no effect. There are no credentials; the stream must
+    be public and live.
+
+    Face recognition is off unless ``analytics.face`` is set, as for EarthCam:
+    a public live stream usually watches a public place full of passers-by.
+    """
+
+    adapter: Literal["youtube"]
+    video_id: str = Field(pattern=r"^[A-Za-z0-9_-]{11}$")
+    """The ``v=`` part of the watch URL; public, not a secret."""
+    max_height: int = Field(default=1080, ge=144)
+    """Tallest rendition to read, in pixels. Lower it to save CPU and bandwidth."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _face_off_unless_asked(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        analytics = data.get("analytics")
+        if analytics is None:
+            return {**data, "analytics": {"face": False}}
+        if isinstance(analytics, dict) and "face" not in analytics:
+            return {**data, "analytics": {**analytics, "face": False}}
+        return data
+
+
 CameraConfig = Annotated[
-    DahuaCameraConfig | GenericCameraConfig | NestCameraConfig | EarthCamCameraConfig,
+    DahuaCameraConfig
+    | GenericCameraConfig
+    | NestCameraConfig
+    | EarthCamCameraConfig
+    | YouTubeCameraConfig,
     Field(discriminator="adapter"),
 ]
 

@@ -9,6 +9,7 @@
       <option value="dahua" {{ 'selected' if form.adapter == 'dahua' else '' }}>Dahua (RTSP + CGI on the LAN)</option>
       <option value="generic" {{ 'selected' if form.adapter == 'generic' else '' }}>Generic RTSP</option>
       <option value="nest" {{ 'selected' if form.adapter == 'nest' else '' }}>Google Nest (WebRTC through Google)</option>
+      <option value="youtube" {{ 'selected' if form.adapter == 'youtube' else '' }}>YouTube live stream</option>
     </select>
   </label>
 
@@ -40,6 +41,19 @@
   <div class="row" data-adapters="generic">
     <label>Sub stream URL variable <input type="text" name="sub_url_env" value="{{ form.sub_url_env }}" placeholder="SIDE_RTSP_SUB"><small>Generic: name of the variable holding the RTSP URL</small></label>
     <label>Main stream URL variable <input type="text" name="main_url_env" value="{{ form.main_url_env }}" placeholder="optional"></label>
+  </div>
+
+  <div data-adapters="youtube">
+    <div class="row">
+      <label>YouTube video <input type="text" name="video_id" value="{{ form.video_id }}" placeholder="xqdukYhcGEU"><small>YouTube: the stream's link, or the 11 characters after <code>v=</code> in it</small></label>
+      <label>Tallest picture
+        <select name="max_height">
+          {% for h in (1080, 720, 480, 360) %}<option value="{{ h }}" {{ 'selected' if form.max_height | string == h | string else '' }}>{{ h }}p</option>{% endfor %}
+        </select>
+        <small>Lower it to save CPU and bandwidth on the edge.</small>
+      </label>
+    </div>
+    <p class="stat" style="margin:4px 0">The stream must be public and live. Video comes from YouTube, not the LAN, so the edge needs outbound internet access and Google sees its address. There are no credentials. One stream is read for detection, plates and faces alike, and frames trail the scene by tens of seconds.</p>
   </div>
 
   <label data-adapters="dahua generic">Main stream

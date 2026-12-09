@@ -1,4 +1,4 @@
-"""Camera adapters: one interface over Dahua CGI, ONVIF, bare RTSP, and Google Nest."""
+"""Camera adapters: one interface over Dahua CGI, ONVIF, bare RTSP, Nest, and YouTube live."""
 
 from edge.adapters.base import (
     AdapterError,
