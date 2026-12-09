@@ -16,6 +16,10 @@
 #   ./edge.sh restart    recreate it, picking up changes to .env and edge.yaml
 #   ./edge.sh status     container state, unsent events and heartbeats
 #   ./edge.sh logs [..]  follow the edge's log (extra args go to docker compose logs)
+#   ./edge.sh autoupdate on|off|status
+#                        an hourly cron job that runs ./update.sh --auto: a
+#                        running edge takes each image released to the
+#                        sites (EDGE_IMAGE ending in :stable) within the hour
 #
 # Never run two edges with the same key and cameras: each sighting would be
 # posted twice. Stop the old box before starting a new one (MOVING.md).
@@ -167,7 +171,8 @@ cmd_setup() {
       docker tag "$LOCAL_IMAGE" lechuza-edge:previous
       echo "  the current image is kept as lechuza-edge:previous"
     fi
-    docker build -f "$repo/edge/Dockerfile" -t "$LOCAL_IMAGE" "$repo"
+    docker build --build-arg GIT_SHA="$(git -C "$repo" rev-parse --short HEAD 2>/dev/null || true)" \
+      -f "$repo/edge/Dockerfile" -t "$LOCAL_IMAGE" "$repo"
     if [ "$(val EDGE_IMAGE "$dir/.env")" != "$LOCAL_IMAGE" ]; then
       cp -p "$dir/.env" "$dir/.env.bak-$(stamp)"
       set_env EDGE_IMAGE "$LOCAL_IMAGE" "$dir/.env"
@@ -239,6 +244,90 @@ for line in text.splitlines():
 ' 2>/dev/null || echo "(no metrics: the edge is not running or still starting)"
 }
 
+# The cron line for this site: hourly at a minute of its own, so sites do not
+# all pull at once, with the PATH that found docker here (cron's is minimal).
+CRON_MARK="# lechuza-edge-autoupdate"
+
+# The path is written into a crontab line inside single quotes: refuse one
+# that would end the quotes or the line (cron reads % as a newline).
+cron_path_ok() {
+  case "$HERE" in
+    *"'"* | *%* | *'
+'*) die "the site directory's path has a quote, a % or a newline in it; cron cannot run it" ;;
+  esac
+}
+
+cron_line() {
+  minute=$(($(printf '%s' "$HERE" | cksum | cut -d ' ' -f 1) % 60))
+  docker_dir="$(dirname "$(command -v docker)")"
+  printf "%s * * * * PATH=%s:/usr/local/bin:/usr/bin:/bin '%s/update.sh' --auto %s %s\\n" \
+    "$minute" "$docker_dir" "$HERE" "$CRON_MARK" "$HERE"
+}
+
+# This site's line ends with the mark and its path. The whole ending is
+# compared: a substring match would also take /srv/site2's line for /srv/site.
+cron_mine() {
+  case "$1" in
+    *"$CRON_MARK $HERE") return 0 ;;
+  esac
+  return 1
+}
+
+# The crontab without this site's line.
+cron_others() {
+  crontab -l 2>/dev/null | while IFS= read -r line || [ -n "$line" ]; do
+    cron_mine "$line" || printf '%s\n' "$line"
+  done
+}
+
+cron_on() {
+  crontab -l 2>/dev/null | while IFS= read -r line || [ -n "$line" ]; do
+    if cron_mine "$line"; then echo on; fi
+  done | grep -q on
+}
+
+# Replace the crontab with $1, read in full first: a crontab that wrote while
+# it was still being listed would lose the other lines.
+cron_set() { printf '%s\n' "$1" | crontab -; }
+
+cmd_autoupdate() {
+  check_site
+  case "${1:-status}" in
+    on)
+      need_docker
+      cron_path_ok
+      case "$(val EDGE_IMAGE .env)" in
+        *.dkr.ecr.*:stable) ;;
+        *.dkr.ecr.*) warn "EDGE_IMAGE does not end in :stable; it updates only when that tag moves" ;;
+        *) die "EDGE_IMAGE is not an ECR image; automatic updates pull from ECR (README.md)" ;;
+      esac
+      [ -n "$(val ECR_ACCESS_KEY_ID pull.env 2>/dev/null)" ] || die "pull.env has no ECR pull key"
+      table="$(cron_others)"
+      cron_set "${table:+$table
+}$(cron_line)"
+      echo "On: $(cron_line)"
+      echo "Each run appends to $HERE/autoupdate.log."
+      if [ "$(val AUTOUPDATE .env)" = off ]; then warn "AUTOUPDATE=off in .env still pauses it"; fi
+      ;;
+    off)
+      cron_set "$(cron_others)"
+      echo "Off. The edge keeps running the image it has."
+      ;;
+    status)
+      if cron_on; then
+        echo "autoupdate: on (hourly)"
+      else
+        echo "autoupdate: off"
+      fi
+      if [ "$(val AUTOUPDATE .env)" = off ]; then echo "AUTOUPDATE=off in .env: runs are paused"; fi
+      if [ -f .pending ]; then echo "not yet checked (the next run checks it): $(cat .pending)"; fi
+      if [ -f .hold ]; then echo "held back (failed its health check): $(cat .hold)"; fi
+      if [ -f autoupdate.log ]; then tail -n 5 autoupdate.log; fi
+      ;;
+    *) die "usage: ./edge.sh autoupdate on|off|status" ;;
+  esac
+}
+
 cmd_logs() {
   check_site
   need_docker
@@ -259,6 +348,7 @@ case "$cmd" in
   restart) cmd_restart ;;
   status) cmd_status ;;
   logs) cmd_logs "$@" ;;
+  autoupdate) cmd_autoupdate "$@" ;;
   -h | --help | help) usage ;;
   *) usage >&2; exit 2 ;;
 esac

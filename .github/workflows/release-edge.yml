@@ -1,0 +1,183 @@
+# Release the edge image to the sites: build it for amd64 and arm64 from the
+# commit a Deploy has just rolled out, push it to ECR under the commit tag and
+# move `stable` to it. Sites with `./edge.sh autoupdate on` pull stable within
+# the hour (infra/edge/README.md), so this is what puts new code on the boxes
+# that hold the camera credentials.
+#
+# The release job runs in the edge-release environment, which requires a
+# reviewer's approval and allows only main (infra/aws/github-environment.sh).
+# Its AWS role, lechuza-github-edge-release, trusts that environment and nothing
+# else (infra/aws/terraform/github.tf), and is the only GitHub role that may
+# write to the edge repository: the Deploy workflow's role cannot. So no
+# workflow, on any branch, changes what the sites pull without an approval.
+#
+# It is its own workflow, not a job of Deploy: a run waiting for approval
+# would hold Deploy's concurrency group and block the next API deploy.
+# Run it by hand with a commit to release that commit, for instance to bring
+# the sites back in step after rolling the API back.
+name: Release edge
+run-name: Release edge ${{ inputs.sha || github.event.workflow_run.display_title }}
+
+on:
+  workflow_run:
+    workflows: [Deploy]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full commit to release; the API should already run it
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# A newer deploy replaces a release still waiting for approval or building:
+# the tags are pushed last and together, so a cancelled run changes nothing.
+concurrency:
+  group: release-edge
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check
+    # Only once the API runs the commit: an edge never runs ahead of its API.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+      repo: ${{ steps.aws.outputs.repo }}
+      role: ${{ steps.aws.outputs.role }}
+      ready: ${{ steps.gate.outputs.ready }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          fetch-depth: 0
+      # Deploy names its run after the commit it deploys. Taken as text and
+      # checked, never run.
+      - id: sha
+        env:
+          GIVEN: ${{ inputs.sha }}
+          TITLE: ${{ github.event.workflow_run.display_title }}
+        run: |
+          sha="${GIVEN:-${TITLE#Deploy }}"
+          if ! printf '%s' "$sha" | grep -Eqx '[0-9a-f]{40}'; then
+            echo "::error title=No commit::Expected a full commit; the Deploy run is not named after one."
+            exit 1
+          fi
+          # Only what has been merged: a commit of some other branch is not
+          # offered for approval at all.
+          if ! git merge-base --is-ancestor "$sha" HEAD; then
+            echo "::error title=Not on main::$sha is not a commit of main."
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      # A Deploy run can finish as a success with every job skipped: CI run by
+      # hand, or on a pull request from a branch named main. Only a run whose
+      # deploy job succeeded put the commit on the API.
+      - id: deployed
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          # The name of deploy.yml's deploy job.
+          JOB: Deploy to AWS
+        run: |
+          set -o pipefail
+          result="$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" |
+            jq -r --arg job "$JOB" '[.jobs[] | select(.name == $job) | .conclusion] | first // "missing"')"
+          if [ "$result" = success ]; then
+            echo "ok=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Nothing deployed::Deploy run $RUN_ID did not deploy (its $JOB job: $result), so there is nothing to release."
+          fi
+      # The repository and the role come from Terraform's edge.tf and github.tf.
+      # Until both are applied there is nothing to release to: say so and
+      # leave the sites as they are.
+      - id: aws
+        env:
+          LECHUZA_TF_OUTPUTS: ${{ vars.LECHUZA_TF_OUTPUTS }}
+        run: |
+          source infra/aws/lib.sh
+          repo="$(tf_out_or ecr_edge "")"
+          role="$(tf_out_or github_edge_release_role_arn "")"
+          if [ -z "$repo" ] || [ -z "$role" ]; then
+            echo "::warning title=Edge release not set up::LECHUZA_TF_OUTPUTS has no ecr_edge or no github_edge_release_role_arn, so edge sites are not updated. See \"Releasing to edge sites\" in docs/DEPLOY.md."
+          fi
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+          echo "role=$role" >> "$GITHUB_OUTPUT"
+      # GitHub creates an environment a job names when it does not exist, with
+      # no protection. Refuse to release through one that asks for no approval.
+      - id: gate
+        if: >-
+          (github.event_name == 'workflow_dispatch' || steps.deployed.outputs.ok == '1') &&
+          steps.aws.outputs.repo != '' && steps.aws.outputs.role != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          reviewers="$(gh api "repos/$REPO/environments/edge-release" \
+            --jq '[.protection_rules[] | select(.type == "required_reviewers")] | length' || echo 0)"
+          if [ "$reviewers" -lt 1 ]; then
+            echo "::error title=No approval gate::The edge-release environment is missing or requires no reviewer. Run infra/aws/github-environment.sh (docs/DEPLOY.md)."
+            exit 1
+          fi
+          echo "ready=1" >> "$GITHUB_OUTPUT"
+
+  release:
+    name: Release to sites
+    needs: check
+    if: needs.check.outputs.ready == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    # Waits here for a reviewer's approval.
+    environment: edge-release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SHA: ${{ needs.check.outputs.sha }}
+      REPO: ${{ needs.check.outputs.repo }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.SHA }}
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ needs.check.outputs.role }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+      # Sites are Linux boxes and Macs of either kind; arm64 is emulated.
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - id: tag
+        run: echo "tag=${SHA::7}" >> "$GITHUB_OUTPUT"
+      - name: Build and push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: edge/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          build-args: GIT_SHA=${{ steps.tag.outputs.tag }}
+          tags: |
+            ${{ env.REPO }}:${{ steps.tag.outputs.tag }}
+            ${{ env.REPO }}:stable
+          # The cache lives in the edge repository, which only this job can
+          # write. A GitHub Actions cache would not do: any job that runs on
+          # main can write any of its keys, outside this approval.
+          cache-from: type=registry,ref=${{ env.REPO }}:buildcache
+          cache-to: type=registry,ref=${{ env.REPO }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true
+      - run: echo "edge ${{ steps.tag.outputs.tag }} released as $REPO:stable" >> "$GITHUB_STEP_SUMMARY"

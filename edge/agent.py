@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -73,6 +74,9 @@ from edge.police import (
 )
 from edge.thumbnail import ThumbnailWriter
 from edge.watchdog import HEALTH_FILE, Activity, Watchdog
+
+REVISION_ENV = "LECHUZA_REVISION"
+"""Set in the image to the commit it was built from (``edge/Dockerfile``)."""
 
 log = logging.getLogger(__name__)
 
@@ -170,6 +174,17 @@ def camera_payload(config: CameraConfig) -> dict[str, object]:
     }
 
 
+def agent_version() -> str:
+    """The package version and, in a built image, the commit: ``0.1.0+564c992``.
+
+    Sent with every heartbeat, so ``python -m api.agents list`` shows which
+    build each site runs and whether an automatic update reached it.
+    """
+    version = metadata.version("lechuza")
+    revision = os.environ.get(REVISION_ENV, "").strip()[:12]
+    return f"{version}+{revision}" if revision else version
+
+
 def build_uplink(
     api: ApiConfig | None,
     spool: EventSpool,
@@ -203,7 +218,7 @@ def build_uplink(
     return Uplink(
         client,
         spool,
-        {"name": name, "version": metadata.version("lechuza")},
+        {"name": name, "version": agent_version()},
         lambda: [camera_payload(c) for c in listed()],
         on_registry=on_registry,
         on_plates=on_plates,

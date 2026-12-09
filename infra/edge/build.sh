@@ -19,5 +19,6 @@ docker buildx inspect lechuza-multiarch >/dev/null 2>&1 ||
 
 aws ecr get-login-password --region "$region" | docker login --username AWS --password-stdin "${repo%%/*}"
 docker buildx build --builder lechuza-multiarch --platform linux/amd64,linux/arm64 \
+  --build-arg GIT_SHA="$tag" \
   -f "$REPO_ROOT/edge/Dockerfile" -t "$repo:$tag" -t "$repo:latest" --push "$REPO_ROOT"
 echo "pushed $repo:$tag (and :latest)"

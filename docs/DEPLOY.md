@@ -367,6 +367,54 @@ The trust policy names the repository by its immutable OIDC subject
    like step 1's, `ALLOW_MISSING="name ..." infra/aws/github-vars.sh`
    publishes without the outputs named.
 
+### Releasing to edge sites
+
+A deploy that succeeds starts `.github/workflows/release-edge.yml` for
+the commit it rolled out. A Deploy run whose `Deploy to AWS` job did not
+succeed, such as one started by CI run by hand, where every job is
+skipped, offers nothing. The run waits in the Actions tab for a reviewer
+("Review deployments"); approved, it builds the edge image and moves
+`:stable`, which sites with `./edge.sh autoupdate on` pull within the hour
+(`infra/edge/README.md`). Rejected or left alone, it changes nothing, and
+the next deploy's run replaces it. To release a particular commit of
+`main`, for instance after rolling the API back, run the workflow by hand
+with that commit.
+
+The approval is enforced in AWS. Only the `lechuza-github-edge-release`
+role may write the edge repository from GitHub, and it trusts only jobs
+in the `edge-release` environment, which requires a reviewer and allows
+only `main`. The deploy role above cannot write there. The build cache is
+the `:buildcache` tag in the same repository, which only that role can
+write; a GitHub Actions cache would let any job on `main` change what the
+release builds from. It is one of the ten tagged images the lifecycle
+policy keeps.
+
+Not set up yet. In this order, since GitHub creates an environment a job
+names when it does not exist, without protection:
+
+1. `infra/aws/github-environment.sh` creates `edge-release` with you as
+   the required reviewer and `main` as its only branch. Check it under
+   Settings, Environments.
+2. Create the repository, the pull user and the role:
+
+   ```sh
+   terraform -chdir=infra/aws/terraform apply \
+     -target=aws_ecr_repository.edge \
+     -target=aws_ecr_lifecycle_policy.edge \
+     -target=aws_iam_user_policy.edge_pull \
+     -target=aws_iam_role_policy.github_edge_release
+   terraform -chdir=infra/aws/terraform apply -refresh-only   # records the outputs
+   infra/aws/github-vars.sh
+   ```
+
+   Read the first plan: it should create only the edge repository, its
+   lifecycle policy, the pull user and the release role, each with its
+   policy.
+
+Until then the release workflow warns that the edge release is not set
+up and changes nothing. It also refuses to run if `edge-release` exists
+without a required reviewer.
+
 Without `LECHUZA_TF_OUTPUTS`, or with an output missing from it, the
 Deploy workflow fails before it signs in to AWS, with an annotation
 naming what is missing; without the other two it fails at the sign-in.

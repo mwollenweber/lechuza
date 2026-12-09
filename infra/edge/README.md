@@ -160,10 +160,69 @@ To turn it off, remove the `COMPOSE_FILE` line and run `docker compose up
 
 ## Updating
 
-`infra/edge/build.sh` on the Mac builds amd64 and arm64 images and pushes
-them as `:<commit>` and `:latest`. On each box, `./update.sh` pulls and
-restarts. A box that builds its own image updates with `setup --build`
-(above). Pin a commit tag in `EDGE_IMAGE` to hold a site back.
+Every production deploy that succeeds starts
+`.github/workflows/release-edge.yml`, which waits for a reviewer to
+approve it in the Actions tab. Once approved it builds the edge image for
+amd64 and arm64 from the commit the API now runs, pushes it to ECR as
+`:<commit>` and moves `:stable` to it. Nothing reaches a site without that
+approval: the AWS role that may write the edge repository can only be
+used from the approved job ("Releasing to edge sites" in
+`docs/DEPLOY.md`). A site whose `EDGE_IMAGE` ends in `:stable` takes it
+with `./update.sh`, by hand or on its own:
+
+```sh
+./edge.sh autoupdate on       # hourly, at a minute of this site's own
+./edge.sh autoupdate status   # on or off, a held image, the last runs
+./edge.sh autoupdate off
+```
+
+`on` adds one line to the user's crontab, which runs `./update.sh --auto`.
+A run pulls `:stable` and, when it is a new image, keeps the running one
+as `lechuza-edge:previous-<n>` (a number of the site directory's own),
+recreates the edge, and watches it for 9 minutes. That is the whole wait
+and not the first healthy report: the watchdog only gives up on a camera
+that sends no frames after 5 to 8 minutes. The new image has to stay up,
+with no watchdog restart, and report healthy at the end. If it does not,
+the run puts the previous image back and writes the new one's ID to
+`.hold`; later runs skip that image until a newer one is released. The
+run writes the new image's ID to `.pending` before it starts it, so a run
+stopped during the watch (a reboot, a power cut) does not leave an
+unchecked image in place: the next run watches it again for the full 9
+minutes, or finishes the rollback if it had already failed. A new
+image reaches every site within an hour of its release, while the box is
+awake.
+
+A run does nothing when the edge is not running (stopped by hand or
+retired, so a run never starts a second box on the same cameras), with
+`AUTOUPDATE=off` in `.env`, or for an image built on the box. Each run
+appends a line or two to `autoupdate.log` in the site directory, kept to
+its last 2,000 lines. After a rollback the edge runs the
+`lechuza-edge:previous-<n>` image; `./edge.sh restart` would start the
+held image again, so leave it until a newer one is released or pin a
+commit tag.
+
+What the gate does not cover:
+
+- An image that stays up and healthy but misbehaves (drops events, sends
+  wrong alerts) is kept.
+- The image is not signed, and a site trusts whatever `:stable` names in
+  ECR. From GitHub only an approved release can write there; an AWS
+  administrator, or `infra/edge/build.sh` run with admin credentials,
+  still can.
+- `:stable` moves only when a release is approved. Rolling the API back
+  by hand with `infra/aws/deploy.sh` leaves the sites on the newer
+  commit; run the Release edge workflow by hand with the older commit, or
+  pin the sites.
+- ECR keeps the last ten tagged images. A site pinned to a commit tag
+  cannot pull it again after ten more deploys.
+
+The edge reports the commit it was built from with each heartbeat;
+`python -m api.agents list` on the API host shows it beside "last seen".
+
+`infra/edge/build.sh` on the Mac still builds and pushes `:<commit>` and
+`:latest` by hand, outside a deploy; sites on `:stable` do not take those.
+A box that builds its own image updates with `setup --build` (above). Pin
+a commit tag in `EDGE_IMAGE` to hold a site back.
 
 ## When something is wrong
 
