@@ -204,7 +204,11 @@ PUBLIC stacked to the left. A sighting of either is tagged
 `state police plate` or `public plate` and, by default, is a police vehicle
 sighting ("State Police plate", "public plate"). A State Police serial is
 shorter than `plate_rules.min_chars` allows; it is kept when the plate
-reads STATE POLICE.
+reads STATE POLICE. The crop is padded, so a dealer's frame or a sticker
+can read STATE POLICE beside an ordinary plate: that sighting is tagged
+`state police plate` but is police only when the serial is a letter and a
+car number. Of the text on the crop, the event keeps only the lines the
+kind rests on.
 
 A public plate is on every government vehicle, a water board truck or a
 school bus as well as a patrol car, so two things undo that half: take
