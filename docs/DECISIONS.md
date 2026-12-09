@@ -1443,7 +1443,11 @@ What was built on it.
   plate crop of each finished plate track with the scene text reader
   already used for vehicle lettering, enlarged to 480 px wide
   (`vision/govplates.py`, `alpr.government`). STATE and POLICE read on the
-  plate make a State Police plate. PUBLIC read as a word makes a public
+  plate make a State Police plate. They count only from lines whose centre
+  lies inside the detector's plate box: the crop is padded by 15%, and a
+  plate frame or a sticker beside an ordinary plate can carry the same
+  words. Over a serial that is not a troop letter and a car number the
+  plate is still named and tagged, but the edge does not call it police. PUBLIC read as a word makes a public
   plate; so do three or more of its letters read singly, top to bottom,
   beside a six-digit serial, because the text reader finds lines and
   returns a stacked word as a few single letters. On drawn plates it read
@@ -1457,8 +1461,15 @@ What was built on it.
   the letters are never read.
 - A State Police serial is two to five characters and `plate_rules`
   rejects anything under four. A read of a letter and one to four digits
-  that fails only for length has its legend read in that frame and is kept
-  when the plate reads STATE POLICE.
+  that fails only for length is kept when its plate reads STATE POLICE.
+  Fragments of ordinary plates look the same and are common, and the text
+  reader is slow on a CPU, so: short reads outside the zones are rejected
+  unread; of the rest, the largest is read at most once every
+  `short_read_interval_s` (0.5 s) per camera; and a serial once confirmed
+  is kept in later frames without another read, its legend carried to the
+  track's event. A short track whose confirmation was lost has its best
+  crop read once more and is not written unless that reads STATE POLICE,
+  so no short serial reaches the API without a plate class.
 - The edge sends `plate_class` on the plate event. The API tags the
   sighting `state police plate` or `public plate` and, when the camera's
   `alpr.government.police` lists the kind, makes it a police vehicle

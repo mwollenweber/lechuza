@@ -28,7 +28,13 @@ from edge.hotlist import HotlistHit, HotlistWatcher
 from edge.parking_store import ParkedCarStore
 from vision.alpr import FastAlprBackend, PlateBackend, PlateRead, PlateRecognizer
 from vision.crops import crop, draw_box
-from vision.govplates import PlateClass, classify_plate, legend_image, state_police_serial
+from vision.govplates import (
+    PlateClass,
+    classify_plate,
+    legend_image,
+    plate_region,
+    state_police_serial,
+)
 from vision.image import Frame, encode_jpeg
 from vision.parking import Motion, ParkedRegistry
 from vision.text import RapidOcrBackend, TextBackend, TextRead
@@ -45,6 +51,9 @@ LegendFactory = Callable[[GovernmentPlatesConfig], TextBackend]
 
 MAX_LEGEND_READS = 12
 """Text lines kept on an event from the plate crop; a plate has a handful."""
+
+SHORT_LEGEND_TTL_S = 60.0
+"""A short serial confirmed as STATE POLICE and not seen for this long must be read again."""
 
 EVENT_FILES = ("frame.jpg", "plate.jpg", "annotated.jpg", "event.json")
 STATIONARY_AFTER = 3
@@ -72,7 +81,13 @@ class Legend:
     plate_class: PlateClass
     reads: list[TextRead]
     police: bool
-    """Whether the camera's config counts this kind as a police vehicle."""
+    """Whether the camera's config counts this kind as a police vehicle. Never true for a
+    STATE POLICE legend over a serial that is not a troop letter and a car number."""
+
+    @property
+    def confirms_short_serial(self) -> bool:
+        """True when a serial shorter than ``plate_rules.min_chars`` may be kept for this."""
+        return self.plate_class.kind == "state_police" and self.plate_class.serial_fits
 
     def to_dict(self) -> dict[str, object]:
         """The event record's ``plate_class``."""
@@ -244,6 +259,9 @@ class AlprWorker(threading.Thread):
         self._legend_factory = legend_factory if config.government.enabled else None
         self._legend_reader: TextBackend | None = None
         self._government_plates = 0
+        self._short_legends: dict[str, tuple[Legend, float]] = {}
+        """Short serials whose plate read STATE POLICE: the legend and when last seen."""
+        self._last_short_read: float | None = None
         self.camera_id = camera_id
         self.camera_name = camera_name
         self.location = location
@@ -374,27 +392,38 @@ class AlprWorker(threading.Thread):
             return False
         return True
 
-    def _read_legend(self, plate: Frame, read: PlateRead) -> Legend | None:
-        """Read what is printed on a plate crop and name the plate's kind, if it has one."""
+    def _read_legend(self, frame: Frame, read: PlateRead) -> Legend | None:
+        """Read what is printed on the plate ``read`` found in ``frame`` and name its kind."""
         reader = self._legend_reader
         if reader is None:
             return None
         government = self.config.government
+        plate = crop(frame, read.box, CROP_PADDING)
+        image = legend_image(plate, government.crop_width)
         try:
-            reads = reader.read(legend_image(plate, government.crop_width))
+            reads = reader.read(image)
         except Exception:  # pylint: disable=broad-exception-caught
             # One crop the reader chokes on must not cost the plate event.
             log.exception("plate legend not read", extra={"camera": self.camera_id})
             return None
+        height, width = frame.shape[:2]
+        scale = image.shape[1] / plate.shape[1] if plate.shape[1] else 1.0
         plate_class = classify_plate(
             read.text,
             reads,
             serial_confidence=read.ocr_confidence,
             public_serial_alone=government.public_serial_alone,
+            plate_box=plate_region(read.box, width, height, CROP_PADDING, scale),
         )
         if plate_class is None:
             return None
-        return Legend(plate_class, reads, police=plate_class.kind in government.police)
+        # STATE POLICE over a serial of another format is more likely a plate
+        # frame or a sticker on an ordinary plate than a marked unit: name it,
+        # but do not call it police.
+        police = plate_class.kind in government.police and (
+            plate_class.kind != "state_police" or plate_class.serial_fits
+        )
+        return Legend(plate_class, reads, police=police)
 
     def _confirm_short(
         self, recognizer: PlateRecognizer, captured: CapturedFrame
@@ -404,16 +433,71 @@ class AlprWorker(threading.Thread):
         A State Police serial is a troop letter and a car number, shorter
         than ``plate_rules.min_chars``; so is a fragment of any other plate.
         The legend tells them apart, and the rest are rejected as before.
+
+        The text reader is slow and fragments are common, so it runs on few
+        of them: reads outside the zones are rejected unread, a serial
+        already confirmed is kept without another read, and of the rest at
+        most one, the largest, is read every ``short_read_interval_s``.
         """
+        now = captured.captured_at
+        self._short_legends = {
+            text: entry
+            for text, entry in self._short_legends.items()
+            if now - entry[1] <= SHORT_LEGEND_TTL_S
+        }
+        height, width = captured.image.shape[:2]
         kept: list[PlateRead] = []
+        unconfirmed: list[PlateRead] = []
         for read in recognizer.short:
-            legend = self._read_legend(crop(captured.image, read.box, CROP_PADDING), read)
-            if legend is not None and legend.plate_class.kind == "state_police":
+            entry = self._short_legends.get(read.normalized)
+            if entry is not None and self._zones.allows(read.box, width, height):
+                self._short_legends[read.normalized] = (entry[0], now)
                 kept.append(read)
             else:
-                reason = f"too short ({len(read.text)} < {recognizer.rules.min_chars})"
-                self._log_rejected(read.text, reason, captured.seq)
+                unconfirmed.append(read)
+        candidate = self._short_candidate(unconfirmed, now, width, height)
+        if candidate is not None:
+            self._last_short_read = now
+            legend = self._read_legend(captured.image, candidate)
+            if legend is not None and legend.confirms_short_serial:
+                self._short_legends[candidate.normalized] = (legend, now)
+                kept.append(candidate)
+                unconfirmed.remove(candidate)
+        for read in unconfirmed:
+            reason = f"too short ({len(read.text)} < {recognizer.rules.min_chars})"
+            self._log_rejected(read.text, reason, captured.seq)
         return kept
+
+    def _short_candidate(
+        self, reads: list[PlateRead], now: float, width: int, height: int
+    ) -> PlateRead | None:
+        """The short read to spend a legend read on this frame, if any is due."""
+        interval = self.config.government.short_read_interval_s
+        if self._last_short_read is not None and now - self._last_short_read < interval:
+            return None
+        inside = [r for r in reads if self._zones.allows(r.box, width, height)]
+        return max(inside, key=lambda r: r.box.area, default=None)
+
+    def _track_legend(self, track: TrackedPlate) -> tuple[Legend | None, bool]:
+        """The legend for a finished track's event, and whether the event is written at all.
+
+        A track whose best read is a short serial carries the legend that
+        confirmed it, so it is not read again. If that legend is gone, the
+        best crop is read once more, and a short serial whose plate does
+        not read STATE POLICE is not written: it would bypass ``min_chars``.
+        """
+        best = track.best.read
+        carried = None
+        for summary in track.reads:
+            entry = self._short_legends.pop(summary.normalized, None)
+            if entry is not None and (carried is None or summary.normalized == best.normalized):
+                carried = entry[0]
+        if len(best.text) >= self.config.plate_rules.min_chars:
+            return self._read_legend(track.best.frame, best), True
+        legend = carried or self._read_legend(track.best.frame, best)
+        if legend is None or not legend.confirms_short_serial:
+            return None, False
+        return legend, True
 
     def process(self, captured: CapturedFrame) -> list[PlateEvent]:  # pylint: disable=too-many-locals
         """Analyse one frame: recognise, track, and write any ended tracks.
@@ -435,6 +519,7 @@ class AlprWorker(threading.Thread):
         recognized = recognizer.recognize(captured.image)
         for text, reason in recognizer.rejected:
             self._log_rejected(text, reason, captured.seq)
+        # Before the zone check below, which then drops nothing it adds.
         recognized += self._confirm_short(recognizer, captured)
         for read in recognized:
             if not self._zones.allows(read.box, width, height):
@@ -528,8 +613,12 @@ class AlprWorker(threading.Thread):
                     },
                 )
                 continue
+            legend, keep = self._track_legend(track)
+            if not keep:
+                reason = "short serial without a STATE POLICE legend"
+                self._log_rejected(track.best.read.text, reason, track.best.seq)
+                continue
             hits = self._match_hotlists(track)
-            legend = self._read_legend(track.best.crop, track.best.read)
             try:
                 event = self.store.write(
                     track,

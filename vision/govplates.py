@@ -22,12 +22,13 @@ a police vehicle: city trucks, school buses and fire engines carry them too.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
 import cv2
 
+from vision.alpr import Box
 from vision.image import Frame
 from vision.plates import tidy_plate
 from vision.police import fold
@@ -116,6 +117,34 @@ def legend_image(plate: Frame, width: int = LEGEND_WIDTH) -> Frame:
     )
 
 
+def plate_region(box: Box, width: int, height: int, padding: float, scale: float = 1.0) -> Box:
+    """Where the plate ``box`` lies in its padded crop, after the crop is scaled by ``scale``.
+
+    Args:
+        box: The plate in frame pixels.
+        width: Frame width.
+        height: Frame height.
+        padding: The padding the crop was cut with (``vision.crops.crop``).
+        scale: The factor :func:`legend_image` enlarged the crop by.
+
+    Returns:
+        The plate in the pixel coordinates of the image the text reader saw.
+    """
+    region = box.expand(padding, width, height) if padding else box.clamp(width, height)
+    return Box(
+        round((box.x1 - region.x1) * scale),
+        round((box.y1 - region.y1) * scale),
+        round((box.x2 - region.x1) * scale),
+        round((box.y2 - region.y1) * scale),
+    )
+
+
+def _centre_inside(read: TextRead, plate: Box) -> bool:
+    x = (read.box.x1 + read.box.x2) / 2
+    y = (read.box.y1 + read.box.y2) / 2
+    return plate.x1 <= x <= plate.x2 and plate.y1 <= y <= plate.y2
+
+
 def _stacked_letters(reads: Sequence[TextRead]) -> tuple[int, float]:
     """How many letters of ``PUBLIC`` the single-letter reads spell, top to bottom.
 
@@ -135,12 +164,22 @@ def _stacked_letters(reads: Sequence[TextRead]) -> tuple[int, float]:
     return len(used), min(used, default=0.0)
 
 
+def _words(reads: Iterable[TextRead]) -> dict[str, float]:
+    """Each folded word in ``reads`` with the best confidence it was read at."""
+    words: dict[str, float] = {}
+    for read in reads:
+        for word in fold(read.text).split():
+            words[word] = max(words.get(word, 0.0), read.confidence)
+    return words
+
+
 def classify_plate(
     serial: str,
     reads: Sequence[TextRead],
     *,
     serial_confidence: float = 0.0,
     public_serial_alone: bool = False,
+    plate_box: Box | None = None,
 ) -> PlateClass | None:
     """Say whether a plate is a State Police or a public plate.
 
@@ -151,20 +190,24 @@ def classify_plate(
             serial alone decides.
         public_serial_alone: Count a six-digit serial as a public plate
             with no legend read. Off by default; see the module docstring.
+        plate_box: The plate in the coordinates of ``reads``. When given,
+            ``STATE`` and ``POLICE`` count only from lines whose centre lies
+            on the plate: the crop is padded, and a plate frame or a sticker
+            beside an ordinary plate can read STATE POLICE too.
 
     Returns:
         The class, or ``None`` for any other plate.
     """
-    words: dict[str, float] = {}
-    for read in reads:
-        for word in fold(read.text).split():
-            words[word] = max(words.get(word, 0.0), read.confidence)
-    if "STATE" in words and "POLICE" in words:
+    words = _words(reads)
+    on_plate = (
+        words if plate_box is None else _words(r for r in reads if _centre_inside(r, plate_box))
+    )
+    if "STATE" in on_plate and "POLICE" in on_plate:
         return PlateClass(
             kind="state_police",
             legend=STATE_POLICE_LEGEND,
             evidence="legend",
-            confidence=min(words["STATE"], words["POLICE"]),
+            confidence=min(on_plate["STATE"], on_plate["POLICE"]),
             serial_fits=state_police_serial(serial),
         )
     six_digits = public_serial(serial)

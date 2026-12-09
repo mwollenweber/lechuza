@@ -24,6 +24,7 @@ from edge.parking_store import ParkedCarStore
 from vision.alpr import Box, RawPlate
 from vision.image import decode_jpeg
 from vision.text import TextRead
+from vision.zones import Zone, ZoneFilter
 
 
 def _frame(seq: int) -> NDArray[np.uint8]:
@@ -426,16 +427,23 @@ def test_unreadable_parked_store_does_not_stop_the_worker(tmp_path: Path) -> Non
 
 
 class LegendReader:
-    """A text reader that returns the same lines for every plate crop."""
+    """A text reader that returns the same lines for every plate crop, on the plate.
 
-    def __init__(self, *lines: str) -> None:
+    With ``off_plate`` the lines sit in the crop's bottom padding instead,
+    where a plate frame's lettering would be.
+    """
+
+    def __init__(self, *lines: str, off_plate: bool = False) -> None:
         self.lines = lines
+        self.off_plate = off_plate
         self.widths: list[int] = []
 
     def read(self, image: NDArray[np.uint8]) -> list[TextRead]:
         self.widths.append(image.shape[1])
+        height, width = image.shape[:2]
+        top = height - 8 if self.off_plate else height // 4
         return [
-            TextRead(text, 0.9, Box(0, i * 20, 10, i * 20 + 10))
+            TextRead(text, 0.9, Box(width // 4, top + i, 3 * width // 4, top + i + 4))
             for i, text in enumerate(self.lines)
         ]
 
@@ -537,3 +545,75 @@ def test_legend_reader_that_fails_to_load_leaves_plates_read(tmp_path: Path) -> 
     )
     (record,) = _run(worker)
     assert "plate_class" not in record
+
+
+def _frames_at(worker: AlprWorker, times: list[float]) -> list[dict[str, object]]:
+    assert worker._load()
+    events = []
+    for seq, at in enumerate(times, start=1):
+        events += worker.process(CapturedFrame(_frame(seq), at, at, seq))
+    events += worker.finish()
+    return [json.loads((e.directory / "event.json").read_text()) for e in events]
+
+
+def test_confirmed_short_serial_is_read_once_for_its_whole_track(tmp_path: Path) -> None:
+    reader = LegendReader("A 12", "STATE POLICE")
+    worker = _legend_worker(tmp_path, "A12", reader)
+    (record,) = _run(worker)
+    assert record["plate_class"]["kind"] == "state_police"  # type: ignore[index]
+    # Five frames and a track end, one text-reader pass: the frame that confirmed it.
+    assert len(reader.widths) == 1
+
+
+def test_unconfirmed_short_reads_are_read_at_most_once_per_interval(tmp_path: Path) -> None:
+    reader = LegendReader("Louisiana")
+    worker = _legend_worker(tmp_path, "A12", reader, short_read_interval_s=0.5)
+    # Five frames 0.2 s apart: read at 0.0 and 0.6, not at 0.2, 0.4 or 0.8.
+    assert not _frames_at(worker, [1000.0, 1000.2, 1000.4, 1000.6, 1000.8])
+    assert len(reader.widths) == 2
+    assert worker.stats().rejected == 5
+
+
+def test_short_reads_outside_the_zones_are_not_read(tmp_path: Path) -> None:
+    reader = LegendReader("A 12", "STATE POLICE")
+    worker = _legend_worker(tmp_path, "A12", reader)
+    worker._zones = ZoneFilter(include=Zone([[0.0, 0.0], [0.1, 0.0], [0.1, 0.1], [0.0, 0.1]]))
+    assert not _run(worker)
+    assert not reader.widths
+    assert worker.stats().rejected == 5
+
+
+def test_short_track_that_loses_its_legend_is_not_written(tmp_path: Path) -> None:
+    class OnceReader(LegendReader):
+        def read(self, image: NDArray[np.uint8]) -> list[TextRead]:
+            reads = super().read(image)
+            return reads if len(self.widths) == 1 else []
+
+    reader = OnceReader("A 12", "STATE POLICE")
+    worker = _legend_worker(tmp_path, "A12", reader)
+    assert worker._load()
+    events = []
+    for seq in range(1, 10):
+        events += worker.process(CapturedFrame(_frame(seq), 1000.0 + seq, float(seq), seq))
+        if seq == 5:
+            # The plate's last frame: as if its confirmation had expired since.
+            worker._short_legends.clear()
+    assert not events
+    assert len(reader.widths) == 2  # the confirming frame, then the track's best crop
+    assert worker.stats().government_plates == 0
+
+
+def test_state_police_legend_off_the_plate_names_nothing(tmp_path: Path) -> None:
+    reader = LegendReader("STATE POLICE", off_plate=True)
+    (record,) = _run(_legend_worker(tmp_path, "LA12345", reader))
+    assert "plate_class" not in record
+    short = _legend_worker(tmp_path, "A12", LegendReader("STATE POLICE", off_plate=True))
+    assert not _run(short)
+
+
+def test_state_police_legend_over_another_serial_is_named_but_not_police(tmp_path: Path) -> None:
+    reader = LegendReader("STATE POLICE")
+    (record,) = _run(_legend_worker(tmp_path, "LA12345", reader))
+    assert record["plate_class"]["kind"] == "state_police"  # type: ignore[index]
+    assert record["plate_class"]["serial_fits"] is False  # type: ignore[index]
+    assert record["plate_class"]["police"] is False  # type: ignore[index]

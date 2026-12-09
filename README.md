@@ -202,9 +202,15 @@ government vehicles carry: a State Police plate, which reads STATE POLICE
 under a troop letter and a car number, and a public plate, six digits with
 PUBLIC stacked to the left. A sighting of either is tagged
 `state police plate` or `public plate` and, by default, is a police vehicle
-sighting ("State Police plate", "public plate"). A State Police serial is
-shorter than `plate_rules.min_chars` allows; it is kept when the plate
-reads STATE POLICE.
+sighting ("State Police plate", "public plate"). STATE POLICE counts only
+when it is read on the plate itself, not in the padding around it where a
+plate frame sits, and it makes a police sighting only over a troop letter
+and a car number; over any other serial the plate is named and tagged but
+not called police. A State Police serial is shorter than
+`plate_rules.min_chars` allows; it is kept when the plate reads STATE
+POLICE. Short reads are common, so the text reader looks at one at most
+every `short_read_interval_s` (0.5 s), and a confirmed serial is not read
+again for the rest of its track.
 
 A public plate is on every government vehicle, a water board truck or a
 school bus as well as a patrol car, so two things undo that half: take

@@ -162,6 +162,11 @@ class GovernmentPlatesConfig(BaseModel):
     it. Other states' plates, and a read that lost its letters, are six digits too."""
     min_text_confidence: float = Field(default=0.5, ge=0, le=1)
     """Lines the text reader scores below this are not read as a legend."""
+    short_read_interval_s: float = Field(default=0.5, ge=0)
+    """Least time between legend reads of a too-short plate read not yet known to read
+    STATE POLICE. Fragments of ordinary plates are short too, and each would cost a
+    text-reader pass in the frame loop; once a short serial reads STATE POLICE, later
+    frames of it are kept without another read."""
     crop_width: int = Field(default=480, ge=64, le=1920)
     """Plate crops narrower than this are enlarged before the legend is read."""
     onnx_threads: int = Field(default=2, ge=0)

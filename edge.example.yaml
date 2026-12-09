@@ -126,6 +126,7 @@ cameras:
                                # every government vehicle, so drop `public` to tag those without calling them police
         public_serial_alone: false   # true: six digits are a public plate with none of PUBLIC read beside them
         min_text_confidence: 0.5
+        short_read_interval_s: 0.5   # least time between legend reads of a too-short plate read (State Police serials)
         crop_width: 480        # narrower plate crops are enlarged before the legend is read
         onnx_threads: 2
       parking:                 # report a parked car once when it stops and once when it leaves

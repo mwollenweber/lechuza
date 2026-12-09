@@ -9,6 +9,7 @@ from vision.alpr import Box
 from vision.govplates import (
     classify_plate,
     legend_image,
+    plate_region,
     public_serial,
     state_police_serial,
 )
@@ -102,3 +103,28 @@ def test_legend_image_enlarges_small_crops_only() -> None:
     large = np.zeros((300, 600, 3), dtype=np.uint8)
     assert legend_image(large, 480) is large
     assert legend_image(np.zeros((0, 0, 3), dtype=np.uint8)).size == 0
+
+
+def test_plate_region_is_the_plate_inside_its_padded_and_scaled_crop() -> None:
+    # A 160x40 plate padded by 0.15: 24 px either side, 6 above and below.
+    box = Box(200, 400, 360, 440)
+    assert plate_region(box, 1280, 720, 0.15) == Box(24, 6, 184, 46)
+    assert plate_region(box, 1280, 720, 0.15, scale=2.0) == Box(48, 12, 368, 92)
+    # At the frame's edge the padding is cut off on that side.
+    assert plate_region(Box(0, 0, 100, 20), 1280, 720, 0.15) == Box(0, 0, 100, 20)
+
+
+def test_state_police_counts_only_on_the_plate() -> None:
+    plate = Box(20, 10, 200, 60)
+    frame_text = [_line("A 12"), TextRead("STATE POLICE", 0.9, Box(30, 64, 190, 72))]
+    assert classify_plate("A12", frame_text, plate_box=plate) is None
+    on_plate = [TextRead("STATE POLICE", 0.9, Box(30, 48, 190, 56))]
+    found = classify_plate("A12", on_plate, plate_box=plate)
+    assert found is not None
+    assert found.kind == "state_police"
+    # One word on the plate and one off it is not the legend either.
+    split = [
+        TextRead("STATE", 0.9, Box(30, 48, 90, 56)),
+        TextRead("POLICE", 0.9, Box(100, 64, 190, 72)),
+    ]
+    assert classify_plate("A12", split, plate_box=plate) is None
