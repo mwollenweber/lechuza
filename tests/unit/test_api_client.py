@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from typing import get_args
+from typing import get_args, get_type_hints
 
 import httpx
 import pytest
@@ -299,7 +299,7 @@ def test_uplink_skips_registry_when_the_api_is_unreachable(
 def test_the_edge_and_the_api_name_a_vehicles_other_pictures_alike() -> None:
     # A name only one side knows makes the API refuse the upload with 422, and the
     # edge then drops every extra picture without saying more than a warning.
-    accepted = set(get_args(get_args(UploadRequest.model_fields["files"].annotation)[0]))
+    accepted = set(get_args(get_args(get_type_hints(UploadRequest)["files"])[0]))
     assert MORE_IMAGES == EDGE_PICTURES == API_PICTURES
     assert set(MORE_IMAGES) <= accepted
     assert set(MORE_IMAGES) <= IMAGE_NAMES
