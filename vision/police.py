@@ -30,7 +30,7 @@ import re
 from collections import Counter, deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Final
+from typing import ClassVar, Final
 
 import cv2
 import norfair
@@ -38,7 +38,7 @@ import numpy as np
 from norfair.filter import OptimizedKalmanFilterFactory
 
 from vision.alpr import Box
-from vision.crops import crop_quality
+from vision.crops import CUT_OFF_FACTOR, cut_off, subject_quality
 from vision.image import Frame
 from vision.objects import ObjectDetection
 from vision.text import TextRead
@@ -459,6 +459,9 @@ class Observation:
     """``None`` when the vehicle was too small to measure; a tiny roof band is noise."""
     appearance: float | None = None
     """Probability the crop looks like a police unit, when the appearance signal ran on it."""
+    subject: Box | None = None
+    """Where the detection lies inside ``crop``, which is padded; ``None`` when the
+    crop is the detection's box and nothing more."""
 
 
 @dataclass(frozen=True)
@@ -471,6 +474,30 @@ class BestCrop:
     crop: Frame
     frame: Frame
     quality: float
+
+
+@dataclass(frozen=True, eq=False)
+class Shot:
+    """One of the pictures kept of a track: a crop without its frame.
+
+    Compared by identity: the generated equality would compare ``crop``, a
+    numpy array, whose truth value is ambiguous.
+    """
+
+    detection: ObjectDetection
+    seq: int
+    captured_at: float
+    crop: Frame
+    quality: float
+
+
+MAX_SHOTS: Final = 4
+"""Pictures kept of a vehicle's pass, the best among them."""
+SHOT_GAP_S: Final = 1.0
+"""Seconds between two kept pictures, so they are different views and not
+neighbouring frames of the same one."""
+MARKING_GAIN: Final = 2.0
+"""What a frame the lettering was read in gains: it is the one to show."""
 
 
 MAX_READS_KEPT: Final = 40
@@ -502,14 +529,25 @@ class TrackedVehicle:
     lights: deque[LightSample] = field(default_factory=_samples, repr=False)
     appearance: deque[float] = field(default_factory=_samples, repr=False)
     _best: BestCrop | None = field(default=None, repr=False)
+    _shots: list[Shot] = field(default_factory=list, repr=False)
+
+    shots_kept: ClassVar[int] = MAX_SHOTS
+    """Pictures kept of a track, the best among them."""
 
     @property
     def best(self) -> BestCrop:
-        """The crop that showed the most: lettering first, then size and sharpness."""
+        """The view that showed the most: lettering first, then a sharp, whole, large subject."""
         if self._best is None:  # pragma: no cover - a track always has one hit
             msg = "track has no observations"
             raise ValueError(msg)
         return self._best
+
+    @property
+    def alternates(self) -> list[Shot]:
+        """The other pictures kept, best first: views at least :data:`SHOT_GAP_S` apart."""
+        best = self._best
+        others = [s for s in self._shots if best is None or s.seq != best.seq]
+        return sorted(others, key=lambda s: (-s.quality, s.seq))
 
     @property
     def label(self) -> str:
@@ -538,11 +576,32 @@ class TrackedVehicle:
             self.lights.append(seen.light)
         if seen.appearance is not None:
             self.appearance.append(seen.appearance)
-        quality = crop_quality(seen.crop) * seen.detection.confidence
+        quality = subject_quality(seen.crop, seen.subject) * seen.detection.confidence
+        if cut_off(box, frame.shape[1], frame.shape[0]):
+            quality *= CUT_OFF_FACTOR
         if seen.markings:
-            quality *= 2.0  # the frame the lettering was read in is the one to show
+            quality *= MARKING_GAIN
         if self._best is None or quality > self._best.quality:
             self._best = BestCrop(seen.detection, seq, captured_at, seen.crop, frame, quality)
+        self._keep_shot(Shot(seen.detection, seq, captured_at, seen.crop, quality))
+
+    def _keep_shot(self, shot: Shot) -> None:
+        """Keep ``shot`` if it beats the pictures taken near it, or the worst one kept.
+
+        The best view of the track is always among those kept: only a
+        better one ever takes a picture's place.
+        """
+        near = [s for s in self._shots if abs(s.captured_at - shot.captured_at) < SHOT_GAP_S]
+        if near:
+            if shot.quality <= max(s.quality for s in near):
+                return
+            self._shots = [s for s in self._shots if s not in near]
+        elif len(self._shots) >= self.shots_kept:
+            worst = min(self._shots, key=lambda s: s.quality)
+            if shot.quality <= worst.quality:
+                return
+            self._shots.remove(worst)
+        self._shots.append(shot)
 
     def _keep_marking(self, found: Marking) -> None:
         """Keep one entry per configured word, so a long pass does not grow the list."""
