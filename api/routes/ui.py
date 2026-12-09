@@ -598,6 +598,7 @@ def _form_values(cam: Camera) -> dict[str, str]:
         retention_days=str(cam.retention_days),
         analytics_alpr="1" if cam.analytics_alpr else "",
         analytics_face="1" if cam.analytics_face else "",
+        face_cluster_unknowns="1" if cam.face_cluster_unknowns else "",
         agent_id=cam.agent_id or "",
     )
 
