@@ -363,6 +363,27 @@ class NestSessionOut(BaseModel):
     expires_at: datetime
 
 
+_YOUTUBE_LINK = re.compile(
+    r"^(?:https?://)?(?:www\.|m\.)?"
+    r"(?:youtube\.com/(?:watch\?(?:[^#]*&)?v=|live/|embed/)|youtu\.be/)"
+    r"(?P<id>[A-Za-z0-9_-]{11})(?:[?&#/].*)?$"
+)
+
+
+def youtube_video_id(value: str) -> str:
+    """The video ID in a YouTube watch, live, embed or short link.
+
+    Args:
+        value: What was typed into the form: a link or a bare video ID.
+
+    Returns:
+        The 11-character ID if ``value`` is a YouTube link, else ``value``
+        trimmed, for the form's own checks to accept or refuse.
+    """
+    match = _YOUTUBE_LINK.match(value.strip())
+    return match["id"] if match else value.strip()
+
+
 class CameraForm(BaseModel):
     """The onboarding form, validated before it becomes a camera row.
 
@@ -374,7 +395,7 @@ class CameraForm(BaseModel):
 
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
     name: str = Field(default="", max_length=128)
-    adapter: Literal["dahua", "generic", "nest"] = "dahua"
+    adapter: Literal["dahua", "generic", "nest", "youtube"] = "dahua"
     location: str = Field(default="", max_length=256)
     lat: float | None = Field(default=None, ge=-90, le=90)
     lon: float | None = Field(default=None, ge=-180, le=180)
@@ -386,6 +407,8 @@ class CameraForm(BaseModel):
     sub_url_env: str = Field(default="", pattern=r"^([A-Z][A-Z0-9_]{0,62})?$")
     main_url_env: str = Field(default="", pattern=r"^([A-Z][A-Z0-9_]{0,62})?$")
     device_id: str = Field(default="", pattern=r"^([A-Za-z0-9_-]{1,256})?$")
+    video_id: str = Field(default="", pattern=r"^([A-Za-z0-9_-]{11})?$")
+    max_height: int = Field(default=1080, ge=144, le=4320)
     main_stream: Literal["always", "on_demand"] = "always"
     retention_days: int = Field(default=30, ge=1, le=3650)
     analytics_alpr: bool = False
@@ -410,6 +433,8 @@ class CameraForm(BaseModel):
             "credentials_env": "DAHUA",
             "sub_url_env": "",
             "device_id": "",
+            "video_id": "",
+            "max_height": "1080",
             "main_url_env": "",
             "main_stream": "always",
             "retention_days": "30",
@@ -418,6 +443,9 @@ class CameraForm(BaseModel):
             "face_cluster_unknowns": "",
             "agent_id": "",
         }
+        if raw.get("adapter") == "youtube":
+            # A public stream watches passers-by; faces start off, as on the edge.
+            defaults["analytics_face"] = ""
         return {**defaults, **raw}
 
     @classmethod
@@ -427,6 +455,12 @@ class CameraForm(BaseModel):
         Raises:
             ValueError: If a URL or password-like value was typed into the form.
         """
+        if raw.get("video_id"):
+            # A pasted watch link is public and holds no secret; keep its ID.
+            raw = {**raw, "video_id": youtube_video_id(raw["video_id"])}
+            if not re.fullmatch(r"[A-Za-z0-9_-]{11}", raw["video_id"]):
+                msg = "video_id: paste the stream's YouTube link or its 11-character video ID"
+                raise ValueError(msg)
         for key, value in raw.items():
             if "://" in value or ("@" in value and key.endswith("_env")):
                 msg = (
@@ -442,6 +476,9 @@ class CameraForm(BaseModel):
             raise ValueError(msg)
         if adapter == "nest" and not cleaned.get("device_id"):
             msg = "device_id: pick the Nest camera (connect the account at /cameras/nest first)"
+            raise ValueError(msg)
+        if adapter == "youtube" and not cleaned.get("video_id"):
+            msg = "video_id: required for a YouTube live stream (the v= part of its link)"
             raise ValueError(msg)
         cleaned.setdefault("credentials_env", "DAHUA")
         if cleaned.get("adapter") == "generic" and not cleaned.get("sub_url_env"):

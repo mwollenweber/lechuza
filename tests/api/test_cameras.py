@@ -22,6 +22,7 @@ from common.nest.http import HttpError
 from common.nest.sdm import CameraUnavailableError
 from edge.adapters.nest import ApiSdm
 from edge.api_client import ApiClient
+from edge.config import YouTubeCameraConfig, camera_from_registry
 from tests.api.conftest import AGENT_KEY
 from tests.api.helpers import seen
 from tests.api.test_agent_api import CAMERAS, EVENT
@@ -238,6 +239,60 @@ def test_onboard_nest_camera_in_the_ui(
     assert "host" not in config
     assert "credentials_env" not in config
     assert "onboarded as backyard" in client.get("/cameras/nest").text
+
+
+def test_onboard_youtube_live_stream_in_the_ui(
+    client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    page = client.get("/cameras/new").text
+    assert '<option value="youtube"' in page
+    assert 'name="video_id"' in page
+    stream = {**FORM, "id": "street", "adapter": "youtube", "host": ""}
+
+    missing = client.post("/cameras/new", data=stream)
+    assert "video_id: required" in missing.text
+    wrong = client.post("/cameras/new", data={**stream, "video_id": "https://example.com/x"})
+    assert "paste the stream" in wrong.text
+    short = client.post("/cameras/new", data={**stream, "video_id": "abc"})
+    assert "paste the stream" in short.text
+
+    # A pasted watch link is accepted and stored as the bare ID.
+    created = client.post(
+        "/cameras/new",
+        data={
+            **stream,
+            "video_id": "https://www.youtube.com/watch?v=xqdukYhcGEU&t=5s",
+            "max_height": "720",
+        },
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+    registry = client.get("/v1/agent/cameras", headers=agent_headers).json()["cameras"]
+    config = next(c for c in registry if c["id"] == "street")["config"]
+    assert config["adapter"] == "youtube"
+    assert config["video_id"] == "xqdukYhcGEU"
+    assert config["max_height"] == 720
+    assert "host" not in config
+    assert "credentials_env" not in config
+    assert "sub_url_env" not in config
+    # The edge accepts the entry as the registry sends it.
+    camera = camera_from_registry(config)
+    assert isinstance(camera, YouTubeCameraConfig)
+    assert (camera.video_id, camera.max_height) == ("xqdukYhcGEU", 720)
+
+    form = client.get("/camera/street/config").text
+    assert 'value="xqdukYhcGEU"' in form
+    assert '<option value="youtube" selected' in form
+    assert '<option value="720" selected' in form
+    edited = client.post(
+        "/camera/street/config",
+        data={**stream, "video_id": "dQw4w9WgXcQ", "max_height": "480"},
+        follow_redirects=False,
+    )
+    assert edited.status_code == 303
+    registry = client.get("/v1/agent/cameras", headers=agent_headers).json()["cameras"]
+    config = next(c for c in registry if c["id"] == "street")["config"]
+    assert (config["video_id"], config["max_height"]) == ("dQw4w9WgXcQ", 480)
 
 
 def _onboard_backyard(app: FastAPI, client: httpx.Client) -> FakeGoogle:

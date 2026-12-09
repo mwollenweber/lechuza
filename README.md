@@ -199,6 +199,49 @@ Things to know:
   EarthCam's listing places it in New Orleans; check its view before
   relying on its location.
 
+### Reading a YouTube live stream
+
+A public YouTube live stream can be a camera. Onboard it at
+`/cameras/new`: choose **YouTube live stream** and paste the stream's
+link, or its video ID. It can also be listed in the edge config file
+(`edge.local.yaml`):
+
+```yaml
+cameras:
+  - id: street-view
+    name: Street view (YouTube live)
+    adapter: youtube
+    video_id: xqdukYhcGEU   # the v= part of the watch URL
+    max_height: 1080        # tallest rendition to read
+```
+
+Things to know:
+
+- There are no credentials. The stream must be public and live; a
+  finished broadcast or an ordinary video is refused.
+- The edge asks `www.youtube.com` for the stream with
+  [yt-dlp](https://github.com/yt-dlp/yt-dlp) and reads HLS video from
+  `*.googlevideo.com`, so it needs outbound HTTPS and Google sees the
+  edge's address.
+- Face recognition is off unless asked for: set `analytics.face: true`
+  in the config file, or tick the box on the form, which starts unticked
+  for a YouTube stream.
+- One rendition is read, so detection, plates and faces all use it.
+- Face recognition is off unless `analytics.face: true` is set in the
+  config file, as for EarthCam. The onboarding form has its own
+  checkbox, which is ticked by default.
+- Frames trail the scene by tens of seconds (not measured), as HLS
+  does, and event times are the time a
+  frame was decoded.
+- YouTube refuses addresses it takes for a bot ("Sign in to confirm
+  you're not a bot"), data centre addresses above all. The camera's
+  health then reports the refusal and the edge asks again after 30 s,
+  doubling up to 15 min.
+- YouTube changes its player often. If streams stop resolving, raise the
+  `yt-dlp` version in `pyproject.toml` and rebuild the edge image.
+
+### Metrics, hot lists and ports
+
 Metrics are at http://127.0.0.1:9100/metrics. Logs are JSON lines on
 stderr; `--text-logs` gives a readable format and `--run-for 60` exits
 after a test run.
