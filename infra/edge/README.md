@@ -160,11 +160,15 @@ To turn it off, remove the `COMPOSE_FILE` line and run `docker compose up
 
 ## Updating
 
-Every production deploy also builds the edge image for amd64 and arm64,
-pushes it to ECR as `:<commit>`, and, once the API is running that commit,
-moves `:stable` to it (`.github/workflows/deploy.yml`). A site whose
-`EDGE_IMAGE` ends in `:stable` takes it with `./update.sh`, by hand or on
-its own:
+Every production deploy that succeeds starts
+`.github/workflows/release-edge.yml`, which waits for a reviewer to
+approve it in the Actions tab. Once approved it builds the edge image for
+amd64 and arm64 from the commit the API now runs, pushes it to ECR as
+`:<commit>` and moves `:stable` to it. Nothing reaches a site without that
+approval: the AWS role that may write the edge repository can only be
+used from the approved job ("Releasing to edge sites" in
+`docs/DEPLOY.md`). A site whose `EDGE_IMAGE` ends in `:stable` takes it
+with `./update.sh`, by hand or on its own:
 
 ```sh
 ./edge.sh autoupdate on       # hourly, at a minute of this site's own
@@ -181,7 +185,7 @@ that sends no frames after 5 to 8 minutes. The new image has to stay up,
 with no watchdog restart, and report healthy at the end. If it does not,
 the run puts the previous image back and writes the new one's ID to
 `.hold`; later runs skip that image until a newer one is released. A new
-image reaches every site within an hour of the deploy, while the box is
+image reaches every site within an hour of its release, while the box is
 awake.
 
 A run does nothing when the edge is not running (stopped by hand or
@@ -197,13 +201,14 @@ What the gate does not cover:
 
 - An image that stays up and healthy but misbehaves (drops events, sends
   wrong alerts) is kept.
-- Nothing verifies who built `:stable`. A site trusts whatever the tag
-  names in ECR, so the controls are who may push to `main` and who may
-  write to the edge repository (`infra/aws/terraform/github.tf`).
-- `:stable` moves only when a deploy from GitHub succeeds. Rolling the
-  API back by hand with `infra/aws/deploy.sh` leaves the sites on the
-  newer commit; pin them or redeploy the older commit from the Actions
-  tab.
+- The image is not signed, and a site trusts whatever `:stable` names in
+  ECR. From GitHub only an approved release can write there; an AWS
+  administrator, or `infra/edge/build.sh` run with admin credentials,
+  still can.
+- `:stable` moves only when a release is approved. Rolling the API back
+  by hand with `infra/aws/deploy.sh` leaves the sites on the newer
+  commit; run the Release edge workflow by hand with the older commit, or
+  pin the sites.
 - ECR keeps the last ten tagged images. A site pinned to a commit tag
   cannot pull it again after ten more deploys.
 

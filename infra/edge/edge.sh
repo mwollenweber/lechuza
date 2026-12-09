@@ -18,8 +18,8 @@
 #   ./edge.sh logs [..]  follow the edge's log (extra args go to docker compose logs)
 #   ./edge.sh autoupdate on|off|status
 #                        an hourly cron job that runs ./update.sh --auto: a
-#                        running edge takes each image production deploys
-#                        (EDGE_IMAGE ending in :stable) within the hour
+#                        running edge takes each image released to the
+#                        sites (EDGE_IMAGE ending in :stable) within the hour
 #
 # Never run two edges with the same key and cameras: each sighting would be
 # posted twice. Stop the old box before starting a new one (MOVING.md).

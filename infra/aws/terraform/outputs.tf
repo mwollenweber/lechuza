@@ -107,3 +107,8 @@ output "github_deploy_role_arn" {
   description = "Role .github/workflows/deploy.yml assumes; infra/aws/github-vars.sh stores it in the repo."
   value       = aws_iam_role.github_deploy.arn
 }
+
+output "github_edge_release_role_arn" {
+  description = "Role .github/workflows/release-edge.yml assumes from the edge-release environment, after approval."
+  value       = aws_iam_role.github_edge_release.arn
+}
