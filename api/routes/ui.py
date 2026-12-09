@@ -561,6 +561,9 @@ async def camera_config_save(
             details = CameraDetailsForm.from_form(raw)
             queries.update_camera_details(session, camera_id, details.model_dump())
     except (ValidationError, ValueError) as exc:
+        # The boxes are shown as submitted: one left unticked is missing from
+        # the form, and must not come back ticked from the camera's saved row.
+        unticked = dict.fromkeys(CameraForm.BOXES, "")
         return _page(
             request,
             session,
@@ -569,7 +572,7 @@ async def camera_config_save(
             camera_obj=cam,
             section="config",
             agents=queries.agents(session),
-            form={**_form_values(cam), **raw},
+            form={**_form_values(cam), **unticked, **raw},
             error=_explain(exc),
         )
     return RedirectResponse(f"/camera/{camera_id}/config", status_code=303)

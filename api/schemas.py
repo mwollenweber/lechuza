@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -416,6 +416,9 @@ class CameraForm(BaseModel):
     face_cluster_unknowns: bool = False
     agent_id: str | None = None
 
+    # The form's tick boxes. A browser sends nothing for one left unticked.
+    BOXES: ClassVar[tuple[str, ...]] = ("analytics_alpr", "analytics_face", "face_cluster_unknowns")
+
     @classmethod
     def blank(cls, **raw: str) -> dict[str, str]:
         """Form values to render, with defaults for anything missing."""
@@ -468,7 +471,7 @@ class CameraForm(BaseModel):
                 )
                 raise ValueError(msg)
         cleaned: dict[str, object] = {k: v for k, v in raw.items() if v != ""}
-        for flag in ("analytics_alpr", "analytics_face", "face_cluster_unknowns"):
+        for flag in cls.BOXES:
             cleaned[flag] = raw.get(flag, "") in ("1", "on", "true")
         adapter = cleaned.get("adapter") or "dahua"
         if adapter == "dahua" and not cleaned.get("host"):
