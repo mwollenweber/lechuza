@@ -218,7 +218,10 @@ class PoliceMatch(Base):
     POLICE, SHERIFF, OPSO) on it, ``lights`` when it saw only flashing blue
     lights, and ``plate`` when neither was seen but the sighting's plate is
     one an admin tagged ``police`` (set here, not by the edge; see
-    ``api.police``). Nothing else makes one. ``appearance`` is on sightings
+    ``api.police``). ``lsp_plate`` and ``public_plate`` are a plate the edge
+    read as a State Police or a public plate, with the legend as the
+    marking and the lines read on the plate in ``reads``. Nothing else
+    makes one. ``appearance`` is on sightings
     from edges older than 2026-12-07, which let the appearance encoder's
     look-alike score decide. Make and model are not recognised; ``vehicle``
     carries the detector's label (car, truck) as context.
@@ -251,7 +254,7 @@ class PoliceMatch(Base):
     """On a ``face`` verdict, the ``officer`` event with the evidence. Not a foreign key:
     the two events arrive in either order and are deleted separately."""
     tag_added: Mapped[bool] = mapped_column(Boolean, default=False)
-    """For reason ``plate``: the verdict tagged the sighting ``police``, so taking it off
+    """For the plate reasons: the verdict tagged the sighting ``police``, so taking it off
     takes that tag too. False when the sighting already carried the tag (an admin's)."""
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

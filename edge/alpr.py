@@ -23,20 +23,28 @@ from pathlib import Path
 from edge.alerts import Alert, AlertDispatcher
 from edge.api_client import EventSpool
 from edge.capture import CapturedFrame, FrameSampler, StreamReader
-from edge.config import AlprConfig, ZonesConfig
+from edge.config import AlprConfig, GovernmentPlatesConfig, ZonesConfig
 from edge.hotlist import HotlistHit, HotlistWatcher
 from edge.parking_store import ParkedCarStore
 from vision.alpr import FastAlprBackend, PlateBackend, PlateRead, PlateRecognizer
-from vision.crops import draw_box
-from vision.image import encode_jpeg
+from vision.crops import crop, draw_box
+from vision.govplates import PlateClass, classify_plate, legend_image, state_police_serial
+from vision.image import Frame, encode_jpeg
 from vision.parking import Motion, ParkedRegistry
-from vision.tracking import PlateTracker, TrackedPlate
+from vision.text import RapidOcrBackend, TextBackend, TextRead
+from vision.tracking import CROP_PADDING, PlateTracker, TrackedPlate
 from vision.zones import Zone, ZoneFilter
 
 log = logging.getLogger(__name__)
 
 BackendFactory = Callable[[AlprConfig], PlateBackend]
 """Builds the detector-plus-OCR backend; tests inject a fake."""
+
+LegendFactory = Callable[[GovernmentPlatesConfig], TextBackend]
+"""Builds the text reader for plate legends; tests inject a fake."""
+
+SHORT_LEGEND_TRIES = 2
+"""Frames in which a too-short read's legend is read before the answer stands for the pass."""
 
 EVENT_FILES = ("frame.jpg", "plate.jpg", "annotated.jpg", "event.json")
 STATIONARY_AFTER = 3
@@ -50,6 +58,67 @@ REJECT_LOG_INTERVAL_S = 60.0
 def default_backend(config: AlprConfig) -> PlateBackend:
     """Build the fast-alpr backend named by ``config``."""
     return FastAlprBackend(config.detector_model, config.ocr_model, threads=config.onnx_threads)
+
+
+class SharedTextReader:
+    """One text reader used by every camera's plate worker, one crop at a time.
+
+    A legend is read once per plate event, so the workers gain nothing from
+    a reader each and every extra one is two more ONNX sessions in memory.
+    """
+
+    def __init__(self, backend: TextBackend) -> None:
+        self._backend = backend
+        self._lock = threading.Lock()
+
+    def read(self, image: Frame) -> list[TextRead]:
+        """Read ``image``, after any read another worker has under way."""
+        with self._lock:
+            return self._backend.read(image)
+
+
+_SHARED_READERS: dict[tuple[float, int], SharedTextReader] = {}
+_SHARED_READERS_LOCK = threading.Lock()
+
+
+def default_legend_backend(config: GovernmentPlatesConfig) -> TextBackend:
+    """The process's RapidOCR reader for plate legends, built on first use.
+
+    Cameras with the same ``min_text_confidence`` and ``onnx_threads``, which
+    is all of them unless configured apart, share one reader.
+    """
+    key = (config.min_text_confidence, config.onnx_threads)
+    with _SHARED_READERS_LOCK:
+        if key not in _SHARED_READERS:
+            _SHARED_READERS[key] = SharedTextReader(
+                RapidOcrBackend(min_confidence=key[0], threads=key[1])
+            )
+        return _SHARED_READERS[key]
+
+
+@dataclass(frozen=True)
+class Legend:
+    """What the text reader found on a plate crop, and the kind of plate that makes it."""
+
+    plate_class: PlateClass
+    police: bool
+    """Whether this plate counts as a police vehicle: the camera's config lists the
+    kind, and a State Police legend sits beside a serial of the State Police format."""
+
+    def to_dict(self) -> dict[str, object]:
+        """The event record's ``plate_class``.
+
+        ``reads`` holds only the lines the kind rests on. Whatever else was
+        on the crop (a dealer's frame, a sticker) is not kept.
+        """
+        return {
+            **self.plate_class.to_dict(),
+            "police": self.police,
+            "reads": [
+                {"text": r.text[:64], "confidence": round(r.confidence, 4)}
+                for r in self.plate_class.lines
+            ],
+        }
 
 
 @dataclass(frozen=True)
@@ -91,6 +160,7 @@ class PlateEventStore:
         thresholds: dict[str, float],
         motion: str = "passing",
         hotlist_hits: list[dict[str, object]] | None = None,
+        legend: Legend | None = None,
     ) -> PlateEvent:
         """Persist a finished track as one event.
 
@@ -101,6 +171,7 @@ class PlateEventStore:
             thresholds: Recorded on the event for traceability.
             motion: ``passing``, ``parked`` or ``departing``.
             hotlist_hits: Matches made before writing, stored with the event.
+            legend: Set when the plate is a State Police or a public plate.
 
         Returns:
             The written event.
@@ -133,6 +204,7 @@ class PlateEventStore:
                 track.ended_at + timedelta(days=self.retention_days).total_seconds()
             ),
             "hotlist_hits": hotlist_hits or [],
+            **({"plate_class": legend.to_dict()} if legend is not None else {}),
             "files": {name: name for name in EVENT_FILES if name != "event.json"},
         }
         (directory / "event.json").write_text(json.dumps(record, indent=2))
@@ -160,6 +232,7 @@ class AlprStats:
     rejected: int = 0
     parked_suppressed: int = 0
     parked_cars: int = 0
+    government_plates: int = 0
 
 
 class AlprWorker(threading.Thread):
@@ -179,6 +252,8 @@ class AlprWorker(threading.Thread):
         camera_name: Human name for alerts.
         location: Camera location for alerts.
         backend_factory: Builds the detector and OCR; tests inject a fake.
+        legend_factory: Builds the text reader that reads the legend on a
+            plate crop (``alpr.government``); ``None`` names no plate's kind.
         clock: Monotonic clock for latency measurement.
     """
 
@@ -197,9 +272,15 @@ class AlprWorker(threading.Thread):
         camera_name: str = "",
         location: str = "",
         backend_factory: BackendFactory = default_backend,
+        legend_factory: LegendFactory | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__(name=f"alpr:{camera_id}", daemon=True)
+        self._legend_factory = legend_factory if config.government.enabled else None
+        self._legend_reader: TextBackend | None = None
+        self._short_legends: dict[str, tuple[bool, int]] = {}
+        """Per too-short text in view: whether its plate read STATE POLICE, and the tries."""
+        self._government_plates = 0
         self.camera_id = camera_id
         self.camera_name = camera_name
         self.location = location
@@ -267,6 +348,7 @@ class AlprWorker(threading.Thread):
                 rejected=self._rejected,
                 parked_suppressed=self._parked_suppressed,
                 parked_cars=self._parking.parked_count,
+                government_plates=self._government_plates,
             )
 
     def stop(self, timeout: float | None = 30.0) -> None:
@@ -308,6 +390,7 @@ class AlprWorker(threading.Thread):
             rules=self.config.plate_rules.rules(),
             detector_model=self.config.detector_model,
             ocr_model=self.config.ocr_model,
+            short_serial=state_police_serial if self._load_legend_reader() else None,
         )
         with self._lock:
             self._recognizer = recognizer
@@ -316,6 +399,90 @@ class AlprWorker(threading.Thread):
             extra={"camera": self.camera_id, "models": recognizer.model_versions},
         )
         return True
+
+    def _load_legend_reader(self) -> bool:
+        if self._legend_factory is None:
+            return False
+        try:
+            self._legend_reader = self._legend_factory(self.config.government)
+        except Exception:  # pylint: disable=broad-exception-caught
+            # Plates are still read without it; only their kind goes unnamed.
+            log.exception("plate legend reader failed to load", extra={"camera": self.camera_id})
+            return False
+        return True
+
+    def _read_legend(self, plate: Frame, read: PlateRead) -> Legend | None:
+        """Read what is printed on a plate crop and name the plate's kind, if it has one."""
+        reader = self._legend_reader
+        if reader is None:
+            return None
+        government = self.config.government
+        try:
+            reads = reader.read(legend_image(plate, government.crop_width))
+        except Exception:  # pylint: disable=broad-exception-caught
+            # One crop the reader chokes on must not cost the plate event.
+            log.exception("plate legend not read", extra={"camera": self.camera_id})
+            return None
+        plate_class = classify_plate(
+            read.text,
+            reads,
+            serial_confidence=read.ocr_confidence,
+            public_serial_alone=government.public_serial_alone,
+        )
+        if plate_class is None:
+            return None
+        # A frame or a sticker can read STATE POLICE beside an ordinary plate:
+        # the kind is recorded, and it is police only when the serial agrees.
+        police = plate_class.kind in government.police and (
+            plate_class.kind != "state_police" or plate_class.serial_fits
+        )
+        return Legend(plate_class, police=police)
+
+    def _confirm_short(
+        self, recognizer: PlateRecognizer, captured: CapturedFrame
+    ) -> list[PlateRead]:
+        """The too-short reads of this frame whose plate reads STATE POLICE.
+
+        A State Police serial is a troop letter and a car number, shorter
+        than ``plate_rules.min_chars``; so is a fragment of any other plate.
+        The legend tells them apart, and the rest are rejected as before.
+        Reading it costs a text-reader pass, so reads outside the zones are
+        not read at all, and the answer for a text is reused while that
+        text stays in view: a yes at once, a no after
+        :data:`SHORT_LEGEND_TRIES` frames.
+        """
+        height, width = captured.image.shape[:2]
+        kept: list[PlateRead] = []
+        seen: dict[str, tuple[bool, int]] = {}
+        for read in recognizer.short:
+            if not self._zones.allows(read.box, width, height):
+                continue
+            confirmed, tries = seen.get(read.text) or self._short_legends.get(read.text, (False, 0))
+            if not confirmed and tries < SHORT_LEGEND_TRIES:
+                legend = self._read_legend(crop(captured.image, read.box, CROP_PADDING), read)
+                confirmed = legend is not None and legend.plate_class.kind == "state_police"
+                tries += 1
+            seen[read.text] = (confirmed, tries)
+            if confirmed:
+                kept.append(read)
+            else:
+                reason = f"too short ({len(read.text)} < {recognizer.rules.min_chars})"
+                self._log_rejected(read.text, reason, captured.seq)
+        self._short_legends = seen
+        return kept
+
+    def _is_fragment(self, track: TrackedPlate, legend: Legend | None) -> bool:
+        """True for a too-short plate whose best crop does not read STATE POLICE.
+
+        Such a track got past ``plate_rules`` on one frame's legend. Without
+        the legend on the crop the event would keep, it is a fragment of
+        some other plate and is not stored.
+        """
+        if self._recognizer is None:
+            return False
+        if len(track.best.read.text) >= self._recognizer.rules.min_chars:
+            return False
+        return legend is None or legend.plate_class.kind != "state_police"
 
     def process(self, captured: CapturedFrame) -> list[PlateEvent]:  # pylint: disable=too-many-locals
         """Analyse one frame: recognise, track, and write any ended tracks.
@@ -337,6 +504,7 @@ class AlprWorker(threading.Thread):
         recognized = recognizer.recognize(captured.image)
         for text, reason in recognizer.rejected:
             self._log_rejected(text, reason, captured.seq)
+        recognized += self._confirm_short(recognizer, captured)
         for read in recognized:
             if not self._zones.allows(read.box, width, height):
                 log.debug(
@@ -429,6 +597,12 @@ class AlprWorker(threading.Thread):
                     },
                 )
                 continue
+            legend = self._read_legend(track.best.crop, track.best.read)
+            if self._is_fragment(track, legend):
+                self._log_rejected(
+                    track.best.read.text, "too short, legend not read on best crop", track.best.seq
+                )
+                continue
             hits = self._match_hotlists(track)
             try:
                 event = self.store.write(
@@ -438,6 +612,7 @@ class AlprWorker(threading.Thread):
                     thresholds=self._recognizer.thresholds,
                     motion=motion.value,
                     hotlist_hits=[h.record for h in hits],
+                    legend=legend,
                 )
             except OSError:
                 log.exception("plate event write failed", extra={"camera": self.camera_id})
@@ -445,6 +620,7 @@ class AlprWorker(threading.Thread):
             events.append(event)
             with self._lock:
                 self._events += 1
+                self._government_plates += legend is not None
             if self._spool is not None:
                 self._spool.enqueue(event.directory)
             self._alert_hotlists(track, event, hits)
@@ -462,6 +638,7 @@ class AlprWorker(threading.Thread):
                     "hits": track.hits,
                     "ocr_confidence": round(track.best.read.ocr_confidence, 3),
                     "duration_s": round(track.ended_at - track.started_at, 1),
+                    **({"plate_class": legend.plate_class.kind} if legend else {}),
                     "dir": str(event.directory),
                 },
             )

@@ -126,6 +126,25 @@ def test_recognizer_applies_plate_rules(frame: NDArray[np.uint8]) -> None:
     ]
 
 
+def test_recognizer_sets_short_serials_aside_for_the_caller(frame: NDArray[np.uint8]) -> None:
+    backend = FakeBackend(
+        [
+            _raw("A12", 0.9, (0.9,) * 3),
+            _raw("654", 0.9, (0.9,) * 3),
+            _raw("B77", 0.9, (0.9, 0.2, 0.9)),
+            _raw("LA12345", 0.9, (0.9,) * 7),
+        ]
+    )
+    rec = PlateRecognizer(backend, short_serial=lambda text: text[0].isalpha())
+    assert [r.text for r in rec.recognize(frame)] == ["LA12345"]
+    # A12 waits for the caller; 654 is not wanted, and B77 is too weak a read to keep.
+    assert [r.text for r in rec.short] == ["A12"]
+    assert [t for t, _ in rec.rejected] == ["654"]
+    backend.plates = []
+    assert not rec.recognize(frame)
+    assert not rec.short
+
+
 def test_recognizer_reports_model_versions_and_thresholds() -> None:
     rec = PlateRecognizer(FakeBackend([]), min_detection_confidence=0.3, min_ocr_confidence=0.6)
     assert rec.thresholds["min_detection_confidence"] == 0.3
