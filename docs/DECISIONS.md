@@ -1393,3 +1393,47 @@ person and on their identities.
   Nothing is sent while `alerts:` lists no channels. Once channels are
   set, each officer event, with its body crop, goes out before an admin
   can label it.
+
+## 2026-12-09 YouTube live streams: HLS through yt-dlp, one paced rendition
+
+The owner asked for an adapter that ingests live video from YouTube, with
+https://www.youtube.com/watch?v=xqdukYhcGEU as the example feed.
+
+- **Resolver.** A live stream has no fixed video URL: the watch page
+  leads to an HLS manifest whose URLs are signed, bound to the requesting
+  address and short-lived. The edge resolves it with yt-dlp, a new
+  dependency in the `edge` extra that the owner approved over a
+  hand-written parser of the watch page. YouTube changes its player and
+  bot checks often, and with yt-dlp the fix is a version bump.
+- **Own capture.** The adapter is a `CaptureSource` like Nest. Every
+  (re)connect resolves afresh, so an expired URL heals through the
+  reader's normal reconnect. `stream_url` returns `youtube://<video id>`,
+  a log label. The signed URL is never logged by lechuza; FFmpeg itself
+  prints it to stderr when a segment fails to load.
+- **One rendition.** YouTube offers 144p to 1080p, which would map onto
+  sub and main. Two HLS sessions are not frame-aligned, though, so a box
+  found on one could not be cropped from the other. The runner opens one
+  stream, picked by `max_height` (default 1080), H.264 preferred.
+- **Pacing.** HLS delivers a segment at a time. Measured against a local
+  30 fps HLS stream with 5 s segments, OpenCV returned each segment's
+  frames within milliseconds and then waited up to 4.9 s; the detector
+  samples the latest frame and would have seen a few frames per segment.
+  `PacedCapture` hands frames out at the stream's frame rate: the same
+  stream then read at a steady 30 fps with no gap over 0.05 s.
+- **Timeouts.** HLS reads get 20 s and opens 15 s (RTSP: 5 s each), and a
+  YouTube reader gets 90 s to open and deliver a first frame before the
+  supervisor calls it wedged.
+- **Live only.** A video that is not live now is refused; a finished
+  broadcast would replay old footage as current events.
+- **Bot check.** In testing from a data centre address, YouTube answered
+  three resolves and then refused every later one with "Sign in to
+  confirm you're not a bot". Health reports the last resolve's outcome
+  without a request of its own, and a refused resolve is not repeated for
+  30 s, doubling to 15 min. No cookies or account are used.
+- **Not done.** The onboarding form does not offer the adapter; a YouTube
+  camera is listed in the edge config file. Event times are decode times,
+  some tens of seconds after the scene (HLS lag, not measured).
+- **Verified.** yt-dlp 2026.12.6 resolved the example feed (live, eight
+  renditions, 5 s segments) without a JavaScript runtime. Decoding the
+  feed's own video was not verified: the sandbox could not reach the
+  segment hosts before the bot check set in.
