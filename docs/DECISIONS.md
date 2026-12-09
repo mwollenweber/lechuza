@@ -1529,9 +1529,13 @@ https://www.youtube.com/watch?v=xqdukYhcGEU as the example feed.
   confirm you're not a bot". Health reports the last resolve's outcome
   without a request of its own, and a refused resolve is not repeated for
   30 s, doubling to 15 min. No cookies or account are used.
-- **Not done.** The onboarding form does not offer the adapter; a YouTube
-  camera is listed in the edge config file. Event times are decode times,
-  some tens of seconds after the scene (HLS lag, not measured).
+- **Onboarding.** The camera form offers the adapter. It takes the
+  stream's link or its bare video ID and stores the ID, with the tallest
+  rendition to read, in two new `camera` columns (migration 0022). The
+  form refuses URLs everywhere else because they can carry a password; a
+  YouTube link is public, and only the 11-character ID is kept.
+- **Event times.** They are decode times, some tens of seconds after the
+  scene (HLS lag, not measured).
 - **Verified.** yt-dlp 2026.12.6 resolved the example feed (live, eight
   renditions, 5 s segments) without a JavaScript runtime. Decoding the
   feed's own video was not verified: the sandbox could not reach the

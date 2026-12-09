@@ -401,6 +401,7 @@ def delete_camera(session: Session, camera_id: str) -> None:
     camera.sub_url_env = ""
     camera.main_url_env = ""
     camera.device_id = ""
+    camera.video_id = ""
     camera.settings = {}
     camera.face_cluster_unknowns = False
     camera.details_from_ui = False
