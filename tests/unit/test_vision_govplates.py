@@ -44,6 +44,8 @@ def test_state_police_legend_makes_a_state_police_plate() -> None:
     assert (found.kind, found.evidence, found.serial_fits) == ("state_police", "legend", True)
     assert found.confidence == 0.8
     assert found.to_dict()["legend"] == "STATE POLICE"
+    # Only the line the kind rests on is evidence, not the rest of the crop.
+    assert [line.text for line in found.lines] == ["STATE POLICE"]
 
 
 def test_state_police_legend_may_be_split_and_misread_and_the_serial_need_not_fit() -> None:
@@ -81,6 +83,10 @@ def test_stacked_letters_beside_six_digits_make_a_public_plate() -> None:
     backwards = [_line("C", y=0), _line("L", y=20), _line("B", y=40), _line("P", y=60)]
     assert classify_plate("123456", backwards) is None
     assert classify_plate("123ABC", reads) is None
+    # A lone digit, as on a registration sticker, is not its look-alike letter.
+    sticker = [_line("P", y=0), _line("8", y=20), _line("1", y=40), _line("123456")]
+    assert classify_plate("123456", sticker) is None
+    assert [line.text for line in found.lines] == ["P", "U", "B"]
 
 
 def test_six_digits_alone_decide_only_when_asked() -> None:

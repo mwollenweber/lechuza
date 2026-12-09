@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
+from edge import alpr as alpr_module
 from edge.alerts import Alert, AlertDispatcher
 from edge.alpr import AlprWorker, PlateEventStore
 from edge.api_client import EventSpool
@@ -24,7 +25,6 @@ from edge.parking_store import ParkedCarStore
 from vision.alpr import Box, RawPlate
 from vision.image import decode_jpeg
 from vision.text import TextRead
-from vision.zones import Zone, ZoneFilter
 
 
 def _frame(seq: int) -> NDArray[np.uint8]:
@@ -482,11 +482,8 @@ def test_public_plate_is_named_on_its_event(tmp_path: Path) -> None:
         "confidence": 0.9,
         "serial_fits": True,
         "police": True,
-        "reads": [
-            {"text": "Louisiana", "confidence": 0.9},
-            {"text": "PUBLIC", "confidence": 0.9},
-            {"text": "123456", "confidence": 0.9},
-        ],
+        # Only the line the kind rests on is kept, not everything on the crop.
+        "reads": [{"text": "PUBLIC", "confidence": 0.9}],
     }
     assert reader.widths == [480]  # read once, on the best crop, enlarged
     assert worker.stats().government_plates == 1
@@ -518,9 +515,79 @@ def test_short_state_police_serial_is_kept_when_the_plate_reads_state_police(
 
 
 def test_short_read_without_the_legend_is_still_rejected(tmp_path: Path) -> None:
-    worker = _legend_worker(tmp_path, "A12", LegendReader("Louisiana"))
+    reader = LegendReader("Louisiana")
+    worker = _legend_worker(tmp_path, "A12", reader)
     assert not _run(worker)
     assert worker.stats().rejected == 5
+    # The legend is read in two frames, then the answer stands while the text is in view.
+    assert len(reader.widths) == 2
+
+
+def test_confirmed_short_serial_is_read_once_per_pass_and_once_for_the_event(
+    tmp_path: Path,
+) -> None:
+    reader = LegendReader("STATE POLICE")
+    (record,) = _run(_legend_worker(tmp_path, "A12", reader))
+    assert record["plate_class"]["kind"] == "state_police"  # type: ignore[index]
+    assert len(reader.widths) == 2  # the first frame, and the best crop at the end
+
+
+def test_short_read_outside_the_zones_is_not_read(tmp_path: Path) -> None:
+    reader = LegendReader("STATE POLICE")
+    zone = [[0.0, 0.0], [1.0, 0.0], [1.0, 0.2], [0.0, 0.2]]  # the plate passes below it
+    config = AlprConfig(max_missed_frames=2, min_hits=2, every_nth_frame=1, include_zone=zone)
+    worker = AlprWorker(
+        "front",
+        config,
+        lambda: None,
+        PlateEventStore(tmp_path / "alpr", "front"),
+        backend_factory=lambda _c: MovingPlateBackend(frames=5, text="A12"),
+        legend_factory=lambda _c: reader,
+    )
+    assert not _run(worker)
+    assert not reader.widths
+
+
+def test_short_track_whose_best_crop_loses_the_legend_is_not_stored(tmp_path: Path) -> None:
+    class Once(LegendReader):
+        def read(self, image: NDArray[np.uint8]) -> list[TextRead]:
+            reads = super().read(image)
+            return reads if len(self.widths) == 1 else []
+
+    worker = _legend_worker(tmp_path, "A12", Once("STATE POLICE"))
+    assert not _run(worker)
+    assert worker.stats().events == 0
+
+
+def test_state_police_legend_beside_an_ordinary_serial_is_named_but_not_police(
+    tmp_path: Path,
+) -> None:
+    # A dealer's frame or a sticker in the padded crop reads STATE POLICE too.
+    (record,) = _run(_legend_worker(tmp_path, "123ABC", LegendReader("STATE POLICE")))
+    assert record["plate_class"]["kind"] == "state_police"  # type: ignore[index]
+    assert record["plate_class"]["serial_fits"] is False  # type: ignore[index]
+    assert record["plate_class"]["police"] is False  # type: ignore[index]
+
+
+def test_default_legend_reader_is_shared_between_cameras(monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[tuple[float, int]] = []
+
+    class Reader:
+        def __init__(self, *, min_confidence: float, threads: int) -> None:
+            built.append((min_confidence, threads))
+
+        def read(self, image: NDArray[np.uint8]) -> list[TextRead]:
+            return [TextRead("PUBLIC", 0.9, Box(0, 0, 1, 1))]
+
+    monkeypatch.setattr(alpr_module, "RapidOcrBackend", Reader)
+    monkeypatch.setattr(alpr_module, "_SHARED_READERS", {})
+    config = AlprConfig().government
+    first = alpr_module.default_legend_backend(config)
+    assert alpr_module.default_legend_backend(config) is first
+    other = alpr_module.default_legend_backend(config.model_copy(update={"onnx_threads": 1}))
+    assert other is not first
+    assert built == [(0.5, 2), (0.5, 1)]
+    assert first.read(_frame(1))[0].text == "PUBLIC"
 
 
 def test_government_plates_off_reads_no_legend(tmp_path: Path) -> None:
@@ -556,64 +623,35 @@ def _frames_at(worker: AlprWorker, times: list[float]) -> list[dict[str, object]
     return [json.loads((e.directory / "event.json").read_text()) for e in events]
 
 
-def test_confirmed_short_serial_is_read_once_for_its_whole_track(tmp_path: Path) -> None:
-    reader = LegendReader("A 12", "STATE POLICE")
-    worker = _legend_worker(tmp_path, "A12", reader)
-    (record,) = _run(worker)
-    assert record["plate_class"]["kind"] == "state_police"  # type: ignore[index]
-    # Five frames and a track end, one text-reader pass: the frame that confirmed it.
-    assert len(reader.widths) == 1
+class FragmentBackend(MovingPlateBackend):
+    """A too-short read whose text changes every frame, as a fragment's does."""
+
+    def predict(self, frame: NDArray[np.uint8]) -> list[RawPlate]:
+        self.text = f"A{self.calls + 1}"
+        return super().predict(frame)
 
 
-def test_unconfirmed_short_reads_are_read_at_most_once_per_interval(tmp_path: Path) -> None:
+def test_short_reads_are_read_at_most_once_per_interval(tmp_path: Path) -> None:
     reader = LegendReader("Louisiana")
-    worker = _legend_worker(tmp_path, "A12", reader, short_read_interval_s=0.5)
-    # Five frames 0.2 s apart: read at 0.0 and 0.6, not at 0.2, 0.4 or 0.8.
+    config = AlprConfig(max_missed_frames=2, min_hits=2, every_nth_frame=1)
+    worker = AlprWorker(
+        "front",
+        config,
+        lambda: None,
+        PlateEventStore(tmp_path / "alpr", "front"),
+        backend_factory=lambda _c: FragmentBackend(frames=5),
+        legend_factory=lambda _c: reader,
+    )
+    # Five new texts 0.2 s apart: read at 0.0 and 0.6 only, though each text is new.
     assert not _frames_at(worker, [1000.0, 1000.2, 1000.4, 1000.6, 1000.8])
     assert len(reader.widths) == 2
     assert worker.stats().rejected == 5
-
-
-def test_short_reads_outside_the_zones_are_not_read(tmp_path: Path) -> None:
-    reader = LegendReader("A 12", "STATE POLICE")
-    worker = _legend_worker(tmp_path, "A12", reader)
-    worker._zones = ZoneFilter(include=Zone([[0.0, 0.0], [0.1, 0.0], [0.1, 0.1], [0.0, 0.1]]))
-    assert not _run(worker)
-    assert not reader.widths
-    assert worker.stats().rejected == 5
-
-
-def test_short_track_that_loses_its_legend_is_not_written(tmp_path: Path) -> None:
-    class OnceReader(LegendReader):
-        def read(self, image: NDArray[np.uint8]) -> list[TextRead]:
-            reads = super().read(image)
-            return reads if len(self.widths) == 1 else []
-
-    reader = OnceReader("A 12", "STATE POLICE")
-    worker = _legend_worker(tmp_path, "A12", reader)
-    assert worker._load()
-    events = []
-    for seq in range(1, 10):
-        events += worker.process(CapturedFrame(_frame(seq), 1000.0 + seq, float(seq), seq))
-        if seq == 5:
-            # The plate's last frame: as if its confirmation had expired since.
-            worker._short_legends.clear()
-    assert not events
-    assert len(reader.widths) == 2  # the confirming frame, then the track's best crop
-    assert worker.stats().government_plates == 0
 
 
 def test_state_police_legend_off_the_plate_names_nothing(tmp_path: Path) -> None:
     reader = LegendReader("STATE POLICE", off_plate=True)
     (record,) = _run(_legend_worker(tmp_path, "LA12345", reader))
     assert "plate_class" not in record
+    # A fragment fits the State Police serial, so only the position check stops it.
     short = _legend_worker(tmp_path, "A12", LegendReader("STATE POLICE", off_plate=True))
     assert not _run(short)
-
-
-def test_state_police_legend_over_another_serial_is_named_but_not_police(tmp_path: Path) -> None:
-    reader = LegendReader("STATE POLICE")
-    (record,) = _run(_legend_worker(tmp_path, "LA12345", reader))
-    assert record["plate_class"]["kind"] == "state_police"  # type: ignore[index]
-    assert record["plate_class"]["serial_fits"] is False  # type: ignore[index]
-    assert record["plate_class"]["police"] is False  # type: ignore[index]

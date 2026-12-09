@@ -49,11 +49,8 @@ BackendFactory = Callable[[AlprConfig], PlateBackend]
 LegendFactory = Callable[[GovernmentPlatesConfig], TextBackend]
 """Builds the text reader for plate legends; tests inject a fake."""
 
-MAX_LEGEND_READS = 12
-"""Text lines kept on an event from the plate crop; a plate has a handful."""
-
-SHORT_LEGEND_TTL_S = 60.0
-"""A short serial confirmed as STATE POLICE and not seen for this long must be read again."""
+SHORT_LEGEND_TRIES = 2
+"""Frames in which a too-short read's legend is read before the answer stands for the pass."""
 
 EVENT_FILES = ("frame.jpg", "plate.jpg", "annotated.jpg", "event.json")
 STATIONARY_AFTER = 3
@@ -69,9 +66,40 @@ def default_backend(config: AlprConfig) -> PlateBackend:
     return FastAlprBackend(config.detector_model, config.ocr_model, threads=config.onnx_threads)
 
 
+class SharedTextReader:
+    """One text reader used by every camera's plate worker, one crop at a time.
+
+    A legend is read once per plate event, so the workers gain nothing from
+    a reader each and every extra one is two more ONNX sessions in memory.
+    """
+
+    def __init__(self, backend: TextBackend) -> None:
+        self._backend = backend
+        self._lock = threading.Lock()
+
+    def read(self, image: Frame) -> list[TextRead]:
+        """Read ``image``, after any read another worker has under way."""
+        with self._lock:
+            return self._backend.read(image)
+
+
+_SHARED_READERS: dict[tuple[float, int], SharedTextReader] = {}
+_SHARED_READERS_LOCK = threading.Lock()
+
+
 def default_legend_backend(config: GovernmentPlatesConfig) -> TextBackend:
-    """Build the RapidOCR reader that reads what is printed on a plate."""
-    return RapidOcrBackend(min_confidence=config.min_text_confidence, threads=config.onnx_threads)
+    """The process's RapidOCR reader for plate legends, built on first use.
+
+    Cameras with the same ``min_text_confidence`` and ``onnx_threads``, which
+    is all of them unless configured apart, share one reader.
+    """
+    key = (config.min_text_confidence, config.onnx_threads)
+    with _SHARED_READERS_LOCK:
+        if key not in _SHARED_READERS:
+            _SHARED_READERS[key] = SharedTextReader(
+                RapidOcrBackend(min_confidence=key[0], threads=key[1])
+            )
+        return _SHARED_READERS[key]
 
 
 @dataclass(frozen=True)
@@ -79,24 +107,22 @@ class Legend:
     """What the text reader found on a plate crop, and the kind of plate that makes it."""
 
     plate_class: PlateClass
-    reads: list[TextRead]
     police: bool
-    """Whether the camera's config counts this kind as a police vehicle. Never true for a
-    STATE POLICE legend over a serial that is not a troop letter and a car number."""
-
-    @property
-    def confirms_short_serial(self) -> bool:
-        """True when a serial shorter than ``plate_rules.min_chars`` may be kept for this."""
-        return self.plate_class.kind == "state_police" and self.plate_class.serial_fits
+    """Whether this plate counts as a police vehicle: the camera's config lists the
+    kind, and a State Police legend sits beside a serial of the State Police format."""
 
     def to_dict(self) -> dict[str, object]:
-        """The event record's ``plate_class``."""
+        """The event record's ``plate_class``.
+
+        ``reads`` holds only the lines the kind rests on. Whatever else was
+        on the crop (a dealer's frame, a sticker) is not kept.
+        """
         return {
             **self.plate_class.to_dict(),
             "police": self.police,
             "reads": [
                 {"text": r.text[:64], "confidence": round(r.confidence, 4)}
-                for r in self.reads[:MAX_LEGEND_READS]
+                for r in self.plate_class.lines
             ],
         }
 
@@ -258,10 +284,10 @@ class AlprWorker(threading.Thread):
         super().__init__(name=f"alpr:{camera_id}", daemon=True)
         self._legend_factory = legend_factory if config.government.enabled else None
         self._legend_reader: TextBackend | None = None
-        self._government_plates = 0
-        self._short_legends: dict[str, tuple[Legend, float]] = {}
-        """Short serials whose plate read STATE POLICE: the legend and when last seen."""
+        self._short_legends: dict[str, tuple[bool, int]] = {}
+        """Per too-short text in view: whether its plate read STATE POLICE, and the tries."""
         self._last_short_read: float | None = None
+        self._government_plates = 0
         self.camera_id = camera_id
         self.camera_name = camera_name
         self.location = location
@@ -417,13 +443,12 @@ class AlprWorker(threading.Thread):
         )
         if plate_class is None:
             return None
-        # STATE POLICE over a serial of another format is more likely a plate
-        # frame or a sticker on an ordinary plate than a marked unit: name it,
-        # but do not call it police.
+        # A frame or a sticker can read STATE POLICE beside an ordinary plate:
+        # the kind is recorded, and it is police only when the serial agrees.
         police = plate_class.kind in government.police and (
             plate_class.kind != "state_police" or plate_class.serial_fits
         )
-        return Legend(plate_class, reads, police=police)
+        return Legend(plate_class, police=police)
 
     def _confirm_short(
         self, recognizer: PlateRecognizer, captured: CapturedFrame
@@ -433,71 +458,49 @@ class AlprWorker(threading.Thread):
         A State Police serial is a troop letter and a car number, shorter
         than ``plate_rules.min_chars``; so is a fragment of any other plate.
         The legend tells them apart, and the rest are rejected as before.
-
-        The text reader is slow and fragments are common, so it runs on few
-        of them: reads outside the zones are rejected unread, a serial
-        already confirmed is kept without another read, and of the rest at
-        most one, the largest, is read every ``short_read_interval_s``.
+        Reading it costs a text-reader pass, so reads outside the zones are
+        not read at all, and the answer for a text is reused while that
+        text stays in view: a yes at once, a no after
+        :data:`SHORT_LEGEND_TRIES` frames. A fragment's text often changes
+        from frame to frame, so on top of that at most one short read, the
+        largest, is read every ``short_read_interval_s`` per camera.
         """
-        now = captured.captured_at
-        self._short_legends = {
-            text: entry
-            for text, entry in self._short_legends.items()
-            if now - entry[1] <= SHORT_LEGEND_TTL_S
-        }
         height, width = captured.image.shape[:2]
+        now = captured.captured_at
+        interval = self.config.government.short_read_interval_s
         kept: list[PlateRead] = []
-        unconfirmed: list[PlateRead] = []
-        for read in recognizer.short:
-            entry = self._short_legends.get(read.normalized)
-            if entry is not None and self._zones.allows(read.box, width, height):
-                self._short_legends[read.normalized] = (entry[0], now)
+        seen: dict[str, tuple[bool, int]] = {}
+        for read in sorted(recognizer.short, key=lambda r: r.box.area, reverse=True):
+            if not self._zones.allows(read.box, width, height):
+                continue
+            confirmed, tries = seen.get(read.text) or self._short_legends.get(read.text, (False, 0))
+            due = self._last_short_read is None or now - self._last_short_read >= interval
+            if not confirmed and tries < SHORT_LEGEND_TRIES and due:
+                self._last_short_read = now
+                legend = self._read_legend(captured.image, read)
+                confirmed = legend is not None and legend.plate_class.kind == "state_police"
+                tries += 1
+            seen[read.text] = (confirmed, tries)
+            if confirmed:
                 kept.append(read)
             else:
-                unconfirmed.append(read)
-        candidate = self._short_candidate(unconfirmed, now, width, height)
-        if candidate is not None:
-            self._last_short_read = now
-            legend = self._read_legend(captured.image, candidate)
-            if legend is not None and legend.confirms_short_serial:
-                self._short_legends[candidate.normalized] = (legend, now)
-                kept.append(candidate)
-                unconfirmed.remove(candidate)
-        for read in unconfirmed:
-            reason = f"too short ({len(read.text)} < {recognizer.rules.min_chars})"
-            self._log_rejected(read.text, reason, captured.seq)
+                reason = f"too short ({len(read.text)} < {recognizer.rules.min_chars})"
+                self._log_rejected(read.text, reason, captured.seq)
+        self._short_legends = seen
         return kept
 
-    def _short_candidate(
-        self, reads: list[PlateRead], now: float, width: int, height: int
-    ) -> PlateRead | None:
-        """The short read to spend a legend read on this frame, if any is due."""
-        interval = self.config.government.short_read_interval_s
-        if self._last_short_read is not None and now - self._last_short_read < interval:
-            return None
-        inside = [r for r in reads if self._zones.allows(r.box, width, height)]
-        return max(inside, key=lambda r: r.box.area, default=None)
+    def _is_fragment(self, track: TrackedPlate, legend: Legend | None) -> bool:
+        """True for a too-short plate whose best crop does not read STATE POLICE.
 
-    def _track_legend(self, track: TrackedPlate) -> tuple[Legend | None, bool]:
-        """The legend for a finished track's event, and whether the event is written at all.
-
-        A track whose best read is a short serial carries the legend that
-        confirmed it, so it is not read again. If that legend is gone, the
-        best crop is read once more, and a short serial whose plate does
-        not read STATE POLICE is not written: it would bypass ``min_chars``.
+        Such a track got past ``plate_rules`` on one frame's legend. Without
+        the legend on the crop the event would keep, it is a fragment of
+        some other plate and is not stored.
         """
-        best = track.best.read
-        carried = None
-        for summary in track.reads:
-            entry = self._short_legends.pop(summary.normalized, None)
-            if entry is not None and (carried is None or summary.normalized == best.normalized):
-                carried = entry[0]
-        if len(best.text) >= self.config.plate_rules.min_chars:
-            return self._read_legend(track.best.frame, best), True
-        legend = carried or self._read_legend(track.best.frame, best)
-        if legend is None or not legend.confirms_short_serial:
-            return None, False
-        return legend, True
+        if self._recognizer is None:
+            return False
+        if len(track.best.read.text) >= self._recognizer.rules.min_chars:
+            return False
+        return legend is None or legend.plate_class.kind != "state_police"
 
     def process(self, captured: CapturedFrame) -> list[PlateEvent]:  # pylint: disable=too-many-locals
         """Analyse one frame: recognise, track, and write any ended tracks.
@@ -519,7 +522,6 @@ class AlprWorker(threading.Thread):
         recognized = recognizer.recognize(captured.image)
         for text, reason in recognizer.rejected:
             self._log_rejected(text, reason, captured.seq)
-        # Before the zone check below, which then drops nothing it adds.
         recognized += self._confirm_short(recognizer, captured)
         for read in recognized:
             if not self._zones.allows(read.box, width, height):
@@ -613,10 +615,11 @@ class AlprWorker(threading.Thread):
                     },
                 )
                 continue
-            legend, keep = self._track_legend(track)
-            if not keep:
-                reason = "short serial without a STATE POLICE legend"
-                self._log_rejected(track.best.read.text, reason, track.best.seq)
+            legend = self._read_legend(track.best.frame, track.best.read)
+            if self._is_fragment(track, legend):
+                self._log_rejected(
+                    track.best.read.text, "too short, legend not read on best crop", track.best.seq
+                )
                 continue
             hits = self._match_hotlists(track)
             try:

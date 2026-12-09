@@ -316,7 +316,7 @@ def mark_government_plate(
     names = {tag.name for tag in event.tags}
     if kind_tag not in names:
         event.tags.append(Tag(name=kind_tag, auto=True))
-    if not police or event.police is not None or event.plate is None:
+    if not police or event.police is not None:
         return
     event.police = PoliceMatch(
         score=score,
@@ -338,9 +338,11 @@ def plate_not_police(session: Session, normalized: str) -> None:
     The verdicts :func:`mark_government_plate` put on the plate's stored
     sightings come off, with the ``police`` tag each added. The kind's tag
     stays: the plate is still a public plate. Taking ``not police`` off
-    again changes later sightings only.
+    again changes later sightings only. A plate an admin also tagged
+    ``police`` keeps its sightings police, for the tag, as a sighting
+    arriving now would be.
     """
-    _lock_plate(session, normalized)
+    tagged = plate_is_police(session, normalized)
     for event in session.scalars(_sightings_of(normalized)).unique():
         verdict = event.police
         if verdict is None or verdict.reason not in GOVERNMENT_REASONS:
@@ -349,6 +351,10 @@ def plate_not_police(session: Session, normalized: str) -> None:
         if verdict.tag_added:
             for tag in [t for t in event.tags if t.name == POLICE_TAG]:
                 event.tags.remove(tag)
+        if tagged:
+            # Flushed first: the verdict taken off and the one put on share a primary key.
+            session.flush()
+            mark_police_plate(event)
 
 
 def _sightings_of(normalized: str) -> Select[Event]:

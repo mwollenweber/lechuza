@@ -1443,11 +1443,7 @@ What was built on it.
   plate crop of each finished plate track with the scene text reader
   already used for vehicle lettering, enlarged to 480 px wide
   (`vision/govplates.py`, `alpr.government`). STATE and POLICE read on the
-  plate make a State Police plate. They count only from lines whose centre
-  lies inside the detector's plate box: the crop is padded by 15%, and a
-  plate frame or a sticker beside an ordinary plate can carry the same
-  words. Over a serial that is not a troop letter and a car number the
-  plate is still named and tagged, but the edge does not call it police. PUBLIC read as a word makes a public
+  plate make a State Police plate. PUBLIC read as a word makes a public
   plate; so do three or more of its letters read singly, top to bottom,
   beside a six-digit serial, because the text reader finds lines and
   returns a stacked word as a few single letters. On drawn plates it read
@@ -1461,15 +1457,8 @@ What was built on it.
   the letters are never read.
 - A State Police serial is two to five characters and `plate_rules`
   rejects anything under four. A read of a letter and one to four digits
-  that fails only for length is kept when its plate reads STATE POLICE.
-  Fragments of ordinary plates look the same and are common, and the text
-  reader is slow on a CPU, so: short reads outside the zones are rejected
-  unread; of the rest, the largest is read at most once every
-  `short_read_interval_s` (0.5 s) per camera; and a serial once confirmed
-  is kept in later frames without another read, its legend carried to the
-  track's event. A short track whose confirmation was lost has its best
-  crop read once more and is not written unless that reads STATE POLICE,
-  so no short serial reaches the API without a plate class.
+  that fails only for length has its legend read in that frame and is kept
+  when the plate reads STATE POLICE.
 - The edge sends `plate_class` on the plate event. The API tags the
   sighting `state police plate` or `public plate` and, when the camera's
   `alpr.government.police` lists the kind, makes it a police vehicle
@@ -1484,6 +1473,33 @@ What was built on it.
 - Like a sighting of a plate tagged `police`, these are plate reads and
   take the plate verdicts, so they stay out of the police view's accuracy
   figure, which measures the lettering and lights detector.
+- Revised after review the same day. The legend match has no position
+  check and the crop is padded by 15%, so STATE POLICE on a dealer's
+  frame or a sticker beside an ordinary plate would match: such a plate
+  is named and tagged but is police only when its serial is a letter and
+  one to four digits. Whether Louisiana issues a specialty plate that
+  reads STATE POLICE (a retired trooper or supporter plate) was not
+  checked; one with a serial of that format would be called a marked
+  unit. A lone digit no longer counts as a letter of the stacked PUBLIC.
+  The event keeps only the text lines the kind rests on, not everything
+  read on the crop. Too-short reads outside the zones are not read, the
+  legend's answer for a too-short text is reused while it stays in view
+  (a no after two frames), and a too-short track whose best crop does
+  not read STATE POLICE is dropped instead of stored as a plain plate.
+  The plate workers share one text reader per process behind a lock. A
+  plate tagged both `police` and `not police` keeps its stored sightings
+  police for the tag, as a new sighting would be.
+- Revised again the same day. The serial check does nothing for a
+  too-short read: a fragment of any plate that reads as a letter and a few
+  digits fits the State Police format, so STATE POLICE on a frame beside it
+  still made a stored State Police sighting. STATE and POLICE now count
+  only from text lines whose centre lies inside the detector's plate box,
+  mapped into the padded and enlarged crop. This assumes the detector's
+  box covers the printed legend; that was checked on drawn plates only.
+  The answer per too-short text is reused only while that exact text stays
+  in view, and a fragment's text changes from frame to frame, so at most
+  one too-short read per camera, the largest, is read every
+  `short_read_interval_s` (0.5 s).
 - Not done: no police alert is sent for these sightings (hot lists still
   alert on the plate), and sightings stored before this change are not
   reclassified, since their legends were never read.

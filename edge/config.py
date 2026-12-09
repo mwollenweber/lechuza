@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator,
 
 from vision.appearance import DEFAULT_MODEL as DEFAULT_APPEARANCE_MODEL
 from vision.appearance import MODELS as APPEARANCE_MODELS
+from vision.govplates import LEGEND_WIDTH
 from vision.plates import PlateRules
 from vision.zones import Zone
 
@@ -163,11 +164,10 @@ class GovernmentPlatesConfig(BaseModel):
     min_text_confidence: float = Field(default=0.5, ge=0, le=1)
     """Lines the text reader scores below this are not read as a legend."""
     short_read_interval_s: float = Field(default=0.5, ge=0)
-    """Least time between legend reads of a too-short plate read not yet known to read
-    STATE POLICE. Fragments of ordinary plates are short too, and each would cost a
-    text-reader pass in the frame loop; once a short serial reads STATE POLICE, later
-    frames of it are kept without another read."""
-    crop_width: int = Field(default=480, ge=64, le=1920)
+    """Least time between legend reads of too-short plate reads not yet known to read
+    STATE POLICE. Fragments of ordinary plates are short too, their text changes from
+    frame to frame, and each read is a text-reader pass in the frame loop."""
+    crop_width: int = Field(default=LEGEND_WIDTH, ge=64, le=1920)
     """Plate crops narrower than this are enlarged before the legend is read."""
     onnx_threads: int = Field(default=2, ge=0)
     """ONNX Runtime threads for the text reader; 0 keeps its default."""
