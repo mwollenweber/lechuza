@@ -160,10 +160,41 @@ To turn it off, remove the `COMPOSE_FILE` line and run `docker compose up
 
 ## Updating
 
-`infra/edge/build.sh` on the Mac builds amd64 and arm64 images and pushes
-them as `:<commit>` and `:latest`. On each box, `./update.sh` pulls and
-restarts. A box that builds its own image updates with `setup --build`
-(above). Pin a commit tag in `EDGE_IMAGE` to hold a site back.
+Every production deploy also builds the edge image for amd64 and arm64,
+pushes it to ECR as `:<commit>`, and, once the API is running that commit,
+moves `:stable` to it (`.github/workflows/deploy.yml`). A site whose
+`EDGE_IMAGE` ends in `:stable` takes it with `./update.sh`, by hand or on
+its own:
+
+```sh
+./edge.sh autoupdate on       # hourly, at a minute of this site's own
+./edge.sh autoupdate status   # on or off, a held image, the last runs
+./edge.sh autoupdate off
+```
+
+`on` adds one line to the user's crontab, which runs `./update.sh --auto`.
+A run pulls `:stable` and, when it is a new image, keeps the running one
+as `lechuza-edge:previous`, recreates the edge, and waits up to 5 minutes
+for it to report healthy without a watchdog restart. If it does not, the
+run puts the previous image back and writes the new one's ID to `.hold`;
+later runs skip that image until a newer one is released. A new image
+reaches every site within an hour of the deploy, while the box is awake.
+
+A run does nothing when the edge is not running (stopped by hand or
+retired, so a run never starts a second box on the same cameras), with
+`AUTOUPDATE=off` in `.env`, or for an image built on the box. Each run
+appends a line or two to `autoupdate.log` in the site directory, kept to
+its last 2,000 lines. After a rollback the edge runs
+`lechuza-edge:previous`; `./edge.sh restart` would start the held image
+again, so leave it until a newer one is released or pin a commit tag.
+
+The edge reports the commit it was built from with each heartbeat;
+`python -m api.agents list` on the API host shows it beside "last seen".
+
+`infra/edge/build.sh` on the Mac still builds and pushes `:<commit>` and
+`:latest` by hand, outside a deploy; sites on `:stable` do not take those.
+A box that builds its own image updates with `setup --build` (above). Pin
+a commit tag in `EDGE_IMAGE` to hold a site back.
 
 ## When something is wrong
 

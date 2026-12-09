@@ -1393,3 +1393,44 @@ person and on their identities.
   Nothing is sent while `alerts:` lists no channels. Once channels are
   set, each officer event, with its body crop, goes out before an admin
   can label it.
+
+## 2026-12-09 Edge sites update themselves from each production deploy
+
+The owner asked for edge boxes to take each update pushed to production
+on their own, within a day at most.
+
+- The deploy builds the edge image beside the API's and tags it with the
+  commit in ECR. Only after the API rollout has succeeded does it move
+  `:stable` to that commit, so an edge never runs code newer than the API
+  it posts to. A failed rollout leaves `:stable` where it was.
+- Each site pulls; nothing pushes to a site. A cron line on the box runs
+  `update.sh --auto` hourly, at a minute derived from the site's path so
+  sites spread out. Cron over launchd or systemd timers: it exists on
+  macOS and Linux alike and needs no root. A sleeping laptop misses runs
+  and catches up within the hour after waking, inside the daily bound.
+- The container is not given the Docker socket to update itself: that
+  would let the agent take over its host.
+- A run never starts an edge that is stopped. A box stopped by hand or
+  retired by `MOVING.md` would otherwise come back and post the same
+  cameras twice.
+- A new image must report healthy within 5 minutes with no watchdog
+  restart, or the run restores the previous image and holds the new one
+  back until a newer one is released. The check is the image's own
+  `edge health`, so an image that starts but misbehaves (drops events,
+  sends wrong alerts) is not caught.
+- The heartbeat's `agent.version` now carries the commit
+  (`0.1.0+564c992`), so `python -m api.agents list` shows which build
+  each site runs. No new data leaves the site.
+
+What this changes: a commit merged to `main` reaches the cameras with no
+one at the site, including changes of behaviour such as a new default
+(personnel alerts were turned on by default on 2026-12-08). Anyone who
+can push to `main` gets code onto every box on the camera networks, with
+the camera credentials in its `.env`. ECR scans each image on push.
+
+Not yet in place: the ECR edge repository and its pull user
+(`infra/aws/terraform/edge.tf`) were never applied, and the GitHub deploy
+role needs the push permission added here. Until both are applied and
+`infra/aws/github-vars.sh` rerun, the deploy warns and skips the edge.
+The front gate builds its own image and does not update itself until it
+moves to `:stable`.

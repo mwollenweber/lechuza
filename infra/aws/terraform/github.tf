@@ -57,7 +57,9 @@ data "aws_iam_policy_document" "github_deploy" {
       "ecr:PutImage",
       "ecr:UploadLayerPart",
     ]
-    resources = [for r in aws_ecr_repository.app : r.arn]
+    # The edge image too: the deploy pushes it and moves its stable tag, which
+    # sites with automatic updates pull (infra/edge/README.md).
+    resources = concat([for r in aws_ecr_repository.app : r.arn], [aws_ecr_repository.edge.arn])
   }
 
   statement {

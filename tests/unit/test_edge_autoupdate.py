@@ -1,0 +1,266 @@
+"""Exercise the edge site's automatic update with doubles for docker, crontab and sleep."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+EDGE_DIR = ROOT / "infra/edge"
+ECR_IMAGE = "123456789012.dkr.ecr.us-east-1.amazonaws.com/lechuza/edge:stable"
+OLD = "sha256:" + "a" * 64
+NEW = "sha256:" + "b" * 64
+
+# A docker double: answers from state.json, records each call in calls.jsonl.
+DOCKER = """#!/usr/bin/env python3
+import json, os, pathlib, sys
+root = pathlib.Path(os.environ["MOCK_ROOT"])
+state = json.loads((root / "state.json").read_text())
+args = sys.argv[1:]
+with (root / "calls.jsonl").open("a") as f:
+    f.write(json.dumps({"args": args, "EDGE_IMAGE": os.environ.get("EDGE_IMAGE")}) + "\\n")
+
+def save():
+    (root / "state.json").write_text(json.dumps(state))
+
+if args[:1] == ["compose"]:
+    rest = args[1:]
+    if rest[:1] == ["ps"]:
+        if "--status" in rest:
+            print(state["container"] if state["running"] else "")
+        else:
+            print(state["container"])
+    elif rest[:1] == ["up"]:
+        state["running"] = True
+        state["container"] = "c%d" % (int(state["container"][1:]) + 1)
+        save()
+elif args[:1] == ["inspect"]:
+    fmt = args[args.index("--format") + 1]
+    if fmt == "{{.Image}}":
+        print(state["running_image"])
+    else:
+        health = state["health"]
+        print(health.pop(0) if health else "starting 0")
+        save()
+elif args[:2] == ["image", "inspect"]:
+    print(state["pulled"])
+elif args[:1] == ["run"]:
+    print("password")
+sys.exit(0)
+"""
+CRONTAB = """#!/bin/sh
+f="$MOCK_ROOT/crontab"
+if [ "$1" = "-l" ]; then
+  [ -f "$f" ] && cat "$f"
+  exit 0
+fi
+cat >"$f"
+"""
+
+
+@dataclass
+class Site:
+    """A site directory with its doubles."""
+
+    dir: Path
+    root: Path
+    env: dict[str, str]
+
+    def state(self, **values: object) -> None:
+        """Set what the docker double answers."""
+        base: dict[str, object] = {
+            "running": True,
+            "container": "c1",
+            "running_image": OLD,
+            "pulled": OLD,
+            "health": [],
+        }
+        (self.root / "state.json").write_text(json.dumps({**base, **values}))
+
+    def run(self, *args: str) -> subprocess.CompletedProcess[str]:
+        """Run a script of the site directory."""
+        return subprocess.run(  # noqa: S603 - our own scripts, fixed arguments
+            [str(self.dir / args[0]), *args[1:]],
+            cwd=self.dir,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def calls(self) -> list[dict[str, object]]:
+        """Every docker call, in order."""
+        path = self.root / "calls.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines()]
+
+    def ups(self) -> list[object]:
+        """The EDGE_IMAGE each ``docker compose up`` ran with."""
+        return [c["EDGE_IMAGE"] for c in self.calls() if c["args"][:2] == ["compose", "up"]]
+
+    def log(self) -> str:
+        """The automatic update's log."""
+        path = self.dir / "autoupdate.log"
+        return path.read_text() if path.exists() else ""
+
+
+@pytest.fixture(name="site")
+def make_site(tmp_path: Path) -> Site:
+    """A site directory as ``edge.sh setup`` leaves it, with an ECR image."""
+    root = tmp_path / "mock"
+    bin_dir = root / "bin"
+    bin_dir.mkdir(parents=True)
+    for name, body in (("docker", DOCKER), ("crontab", CRONTAB), ("sleep", "#!/bin/sh\n")):
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    directory = tmp_path / "site"
+    directory.mkdir()
+    for name in ("update.sh", "edge.sh", "compose.yml"):
+        shutil.copy2(EDGE_DIR / name, directory / name)
+    (directory / ".env").write_text(f"EDGE_IMAGE={ECR_IMAGE}\nLECHUZA_AGENT_KEY=k\n")
+    (directory / ".env").chmod(0o600)
+    (directory / "pull.env").write_text(
+        "ECR_REGION=us-east-1\nECR_ACCESS_KEY_ID=AKIDTEST\nECR_SECRET_ACCESS_KEY=s\n"
+    )
+    (directory / "edge.yaml").write_text("cameras: []\n")
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "MOCK_ROOT": str(root),
+        "HOME": str(tmp_path),
+    }
+    created = Site(dir=directory, root=root, env=env)
+    created.state()
+    return created
+
+
+def test_an_edge_already_on_the_latest_image_is_left_alone(site: Site) -> None:
+    result = site.run("update.sh", "--auto")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert site.ups() == []
+    assert f"up to date: {OLD}" in site.log()
+
+
+def test_a_stopped_edge_is_never_started(site: Site) -> None:
+    # Stopped by hand, or retired when the site moved: two boxes must not post the same cameras.
+    site.state(running=False, pulled=NEW)
+    assert site.run("update.sh", "--auto").returncode == 0
+    assert site.ups() == []
+    assert not any(c["args"][:2] == ["compose", "pull"] for c in site.calls())
+    assert "never starts it" in site.log()
+
+
+def test_a_new_image_that_comes_up_healthy_stays(site: Site) -> None:
+    site.state(pulled=NEW, health=["starting 0", "starting 0", "healthy 0"])
+    result = site.run("update.sh", "--auto")
+    assert result.returncode == 0, site.log()
+    assert site.ups() == [None]  # the image .env names
+    tagged = [c["args"] for c in site.calls() if c["args"][:1] == ["tag"]]
+    assert tagged == [["tag", OLD, "lechuza-edge:previous"]]
+    assert f"updated: {NEW} is healthy" in site.log()
+    assert not (site.dir / ".hold").exists()
+
+
+@pytest.mark.parametrize(
+    "health",
+    [
+        ["starting 0", "unhealthy 0"],
+        ["starting 1"],  # the watchdog restarted it while starting
+        ["starting 0"] * 40,  # never healthy within the wait
+    ],
+)
+def test_a_new_image_that_fails_is_rolled_back_and_held(site: Site, health: list[str]) -> None:
+    site.state(pulled=NEW, health=health)
+    result = site.run("update.sh", "--auto")
+    assert result.returncode == 1
+    assert site.ups() == [None, "lechuza-edge:previous"]
+    assert (site.dir / ".hold").read_text().strip() == NEW
+    assert "rolling back" in site.log()
+
+    # The next hourly run skips the held image instead of trying it again.
+    site.state(running_image=OLD, pulled=NEW, container="c3")
+    calls = len(site.calls())
+    assert site.run("update.sh", "--auto").returncode == 0
+    assert all(c["args"][:2] != ["compose", "up"] for c in site.calls()[calls:])
+    assert "failed its health check before" in site.log()
+
+
+def test_a_newer_image_than_the_held_one_is_tried(site: Site) -> None:
+    (site.dir / ".hold").write_text(NEW + "\n")
+    newer = "sha256:" + "c" * 64
+    site.state(pulled=newer, health=["healthy 0"])
+    assert site.run("update.sh", "--auto").returncode == 0
+    assert site.ups() == [None]
+    assert not (site.dir / ".hold").exists()
+
+
+def test_paused_and_local_builds_are_not_updated(site: Site) -> None:
+    env = site.dir / ".env"
+    env.write_text(env.read_text() + "AUTOUPDATE=off\n")
+    site.state(pulled=NEW)
+    assert site.run("update.sh", "--auto").returncode == 0
+    assert site.calls() == []
+    assert "AUTOUPDATE=off" in site.log()
+
+    env.write_text("EDGE_IMAGE=lechuza-edge:local\nLECHUZA_AGENT_KEY=k\n")
+    assert site.run("update.sh", "--auto").returncode == 0
+    assert site.calls() == []
+    assert "not an ECR image" in site.log()
+
+
+def test_a_second_run_waits_for_the_first(site: Site) -> None:
+    (site.dir / ".autoupdate.lock").mkdir()
+    site.state(pulled=NEW)
+    assert site.run("update.sh", "--auto").returncode == 0
+    assert site.calls() == []
+    assert "another update is running" in site.log()
+    assert (site.dir / ".autoupdate.lock").is_dir()  # not ours to remove
+
+
+def test_autoupdate_on_and_off_edit_only_this_sites_cron_line(site: Site) -> None:
+    other = "5 4 * * * /usr/bin/true\n"
+    (site.root / "crontab").write_text(other)
+    result = site.run("edge.sh", "autoupdate", "on")
+    assert result.returncode == 0, result.stderr
+    lines = (site.root / "crontab").read_text().splitlines()
+    assert lines[0] == other.strip()
+    minute, hour, *_ = lines[1].split()
+    assert 0 <= int(minute) < 60
+    assert hour == "*"
+    assert f"'{site.dir}/update.sh' --auto" in lines[1]
+
+    # Turning it on again does not add a second line.
+    assert site.run("edge.sh", "autoupdate", "on").returncode == 0
+    assert len((site.root / "crontab").read_text().splitlines()) == 2
+    assert "autoupdate: on" in site.run("edge.sh", "autoupdate", "status").stdout
+
+    assert site.run("edge.sh", "autoupdate", "off").returncode == 0
+    assert (site.root / "crontab").read_text() == other
+    assert "autoupdate: off" in site.run("edge.sh", "autoupdate", "status").stdout
+
+
+def test_autoupdate_needs_an_ecr_image(site: Site) -> None:
+    (site.dir / ".env").write_text("EDGE_IMAGE=lechuza-edge:local\nLECHUZA_AGENT_KEY=k\n")
+    result = site.run("edge.sh", "autoupdate", "on")
+    assert result.returncode != 0
+    assert "not an ECR image" in result.stderr
+    assert not (site.root / "crontab").exists()
+
+
+def test_the_heartbeat_names_the_commit_the_image_was_built_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from edge.agent import REVISION_ENV, agent_version  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+    monkeypatch.delenv(REVISION_ENV, raising=False)
+    plain = agent_version()
+    assert "+" not in plain
+    monkeypatch.setenv(REVISION_ENV, "564c992")
+    assert agent_version() == f"{plain}+564c992"
+    assert os.environ[REVISION_ENV] == "564c992"
