@@ -606,6 +606,10 @@ def test_a_police_vehicles_other_pictures_are_shown_on_its_page(
         assert places == sorted(places)
         assert "vehicle-4.jpg" not in detail
         assert "pictures of this pass" not in reader.get(f"/event/{one}").text
+    # A visitor's images count against the day's allowance: the strip loads none of
+    # them until clicked. An account's come from the bucket and are shown inline.
+    assert f'<img src="/img/{three}/vehicle-2.jpg"' in client.get(f"/event/{three}").text
+    assert f'<img src="/img/{three}/vehicle-2.jpg"' not in anon.get(f"/event/{three}").text
 
 
 def test_a_police_vehicles_other_pictures_are_served_and_deleted_with_it(

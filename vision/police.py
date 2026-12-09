@@ -476,9 +476,13 @@ class BestCrop:
     quality: float
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class Shot:
-    """One of the pictures kept of a track: a crop without its frame."""
+    """One of the pictures kept of a track: a crop without its frame.
+
+    Compared by identity: the generated equality would compare ``crop``, a
+    numpy array, whose truth value is ambiguous.
+    """
 
     detection: ObjectDetection
     seq: int
