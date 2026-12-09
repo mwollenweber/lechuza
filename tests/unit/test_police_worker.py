@@ -204,8 +204,16 @@ def test_lettering_on_a_vehicle_writes_one_police_event(
     assert record["model_versions"]["text_reader"] == "fake-ocr"
     assert record["model_versions"]["object_detector"] == "rf-detr-nano-384-coco"
     assert record["thresholds"]["min_text_confidence"] == 0.5
-    assert record["files"] == {n: n for n in ("vehicle.jpg", "frame.jpg", "annotated.jpg")}
-    for name in ("vehicle.jpg", "frame.jpg", "annotated.jpg"):
+    # The four frames are a second apart, so each is a picture of its own: the best
+    # as vehicle.jpg and the other three beside it.
+    pictures = [p["file"] for p in record["pictures"]]
+    assert pictures == ["vehicle.jpg", "vehicle-2.jpg", "vehicle-3.jpg", "vehicle-4.jpg"]
+    assert record["pictures"][0]["frame_seq"] == record["frame_seq"]
+    assert len({p["frame_seq"] for p in record["pictures"]}) == 4
+    assert record["files"] == {
+        n: n for n in ("vehicle.jpg", "frame.jpg", "annotated.jpg", *pictures)
+    }
+    for name in record["files"]:
         assert (events[0].directory / name).stat().st_size > 0
     assert spool.pending() == 1
     stats = worker.stats()

@@ -81,7 +81,17 @@ class UploadRequest(BaseModel):
     event_id: uuid.UUID
     started_at: datetime
     files: list[
-        Literal["plate.jpg", "face.jpg", "vehicle.jpg", "person.jpg", "frame.jpg", "annotated.jpg"]
+        Literal[
+            "plate.jpg",
+            "face.jpg",
+            "vehicle.jpg",
+            "person.jpg",
+            "frame.jpg",
+            "annotated.jpg",
+            "vehicle-2.jpg",
+            "vehicle-3.jpg",
+            "vehicle-4.jpg",
+        ]
     ]
 
 

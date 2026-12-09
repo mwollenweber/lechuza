@@ -49,6 +49,10 @@
   .event { display:grid; grid-template-columns: minmax(260px, 440px) minmax(260px, 1fr) 280px; gap:16px; }
   .card img { max-width:100%; border-radius:6px; background:#000; }
   .card.person .plate img.face { max-width:260px; }
+  .shots { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0; }
+  .shots a { border:2px solid transparent; border-radius:4px; line-height:0; }
+  .shots a.on { border-color:currentColor; }
+  .shots img { height:56px; width:auto; max-width:94px; object-fit:cover; border-radius:2px; }
   .card select.plain { padding:8px 10px; border-radius:8px; border:1px solid var(--line); background:#0f1216; color:var(--fg); font-size:14px; }
   .text { font: 700 34px/1.1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing:2px; margin:8px 0 2px; }
   .text a { color:var(--fg); text-decoration:none; border-bottom:2px dotted var(--accent); }

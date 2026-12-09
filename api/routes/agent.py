@@ -38,7 +38,7 @@ from api.schemas import (
     UploadOut,
     UploadRequest,
 )
-from api.storage import Storage, event_key
+from api.storage import MORE_PICTURES, Storage, event_key
 from common.nest.http import HttpError
 from common.nest.sdm import CameraUnavailableError
 
@@ -46,7 +46,7 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/agent", tags=["agent"])
 IMAGE_NAMES = frozenset(
     {"plate.jpg", "face.jpg", "vehicle.jpg", "person.jpg", "frame.jpg", "annotated.jpg"}
-)
+) | frozenset(MORE_PICTURES)
 """The files an event may carry; the same names ``UploadRequest`` accepts."""
 
 
@@ -243,6 +243,7 @@ def create_event(
         or body.keys.get("person.jpg"),
         frame_s3_key=body.keys.get("frame.jpg"),
         annotated_s3_key=body.keys.get("annotated.jpg"),
+        more_s3_keys={name: body.keys[name] for name in MORE_PICTURES if name in body.keys},
         model_versions={**body.model_versions, "motion": body.motion},
         thresholds=body.thresholds,
         expires_at=expires,
