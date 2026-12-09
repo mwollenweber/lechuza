@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from itertools import pairwise
+
 import cv2
 import numpy as np
 from numpy.typing import NDArray
@@ -16,9 +18,13 @@ from vision.police import (
     LAMP_SATURATION,
     LIGHTS_ONLY_SCORE,
     MAX_SAMPLES_KEPT,
+    MAX_SHOTS,
+    SHOT_GAP_S,
     LightSample,
     Marking,
     Observation,
+    Shot,
+    TrackedVehicle,
     VehicleTracker,
     find_markings,
     fold,
@@ -557,3 +563,88 @@ def test_looks_alone_never_make_a_police_vehicle() -> None:
     # Without the signal the record says so.
     assert judge([], nothing).appearance is None
     assert judge([], nothing).to_dict()["appearance"] is None
+
+
+def _shot(x: int, detail: int, *, marking: bool = False, confidence: float = 0.9) -> Observation:
+    """A vehicle at ``x`` whose crop has finer texture the smaller ``detail`` is."""
+    cells = np.random.default_rng(1).integers(0, 256, size=(200 // detail, 400 // detail, 1))
+    pixels = np.kron(cells, np.ones((detail, detail, 3))).astype(np.uint8)
+    reads = [_read("NOPD")] if marking else []
+    return Observation(
+        detection=_vehicle(x, confidence=confidence),
+        crop=pixels,
+        reads=reads,
+        markings=find_markings(reads, MARKINGS),
+        light=None,
+    )
+
+
+def _pass(shots: list[tuple[float, Observation]]) -> TrackedVehicle:
+    frame = np.zeros((1440, 2560, 3), dtype=np.uint8)
+    tracker = VehicleTracker(max_missed_frames=2, min_hits=2)
+    for seq, (at, obs) in enumerate(shots, start=1):
+        tracker.update([obs], frame, captured_at=at, seq=seq)
+    (track,) = tracker.flush()
+    return track
+
+
+def test_the_best_picture_is_the_sharpest_view_and_the_others_are_other_moments() -> None:
+    # Frames 0.25 s apart, most of them smeared; sharp ones at 0.75 s, 1.0 s and 2.25 s.
+    detail = {3: 2, 4: 4, 9: 5}
+    track = _pass(
+        [(seq * 0.25, _shot(300 + 40 * seq, detail.get(seq, 40))) for seq in range(1, 13)]
+    )
+    assert track.best.seq == 3
+    others = track.alternates
+    # The next sharpest frame is a quarter second from the best: the same view, so not
+    # kept. The pictures kept are at least a second apart, best first.
+    assert others[0].seq == 9
+    assert 4 not in [s.seq for s in others]
+    assert 1 <= len(others) <= MAX_SHOTS - 1
+    assert [s.quality for s in others] == sorted((s.quality for s in others), reverse=True)
+    times = sorted([track.best.captured_at, *(s.captured_at for s in others)])
+    assert all(later - earlier >= SHOT_GAP_S for earlier, later in pairwise(times))
+
+
+def test_a_long_pass_keeps_only_its_best_pictures() -> None:
+    # The same view twenty times, the detector surer of each than of the one before.
+    track = _pass([(float(seq), _shot(300, 5, confidence=seq / 20)) for seq in range(1, 21)])
+    assert track.best.seq == 20
+    assert [s.seq for s in track.alternates] == [19, 18, 17]
+
+
+def test_a_vehicle_cut_by_the_frames_edge_is_not_the_picture_to_show() -> None:
+    entering = _shot(0, 4)  # its box starts at the frame's left edge
+    whole = _shot(600, 5)  # a little less sharp, all of it in view
+    track = _pass([(1.0, entering), (2.5, whole)])
+    assert track.best.seq == 2
+    assert [s.seq for s in track.alternates] == [1]
+
+
+def test_the_frame_the_lettering_was_read_in_beats_a_somewhat_sharper_one() -> None:
+    track = _pass([(1.0, _shot(300, 4)), (2.5, _shot(340, 5, marking=True))])
+    assert track.best.seq == 2
+
+
+def test_only_the_subject_inside_a_padded_crop_is_ranked() -> None:
+    def padded(x: int, *, sharp: bool) -> Observation:
+        seen = _shot(x, 4 if sharp else 40)
+        busy = np.random.default_rng(2).integers(0, 256, size=(280, 480, 3), dtype=np.uint8)
+        image = np.full((280, 480, 3), 90, dtype=np.uint8) if sharp else busy
+        image[40:240, 40:440] = seen.crop
+        return Observation(seen.detection, image, [], [], light=None, subject=Box(40, 40, 440, 240))
+
+    # A smeared vehicle in front of a busy background, then a sharp one in front of a wall.
+    track = _pass([(1.0, padded(300, sharp=False)), (2.5, padded(340, sharp=True))])
+    assert track.best.seq == 2
+
+
+def test_two_shots_of_the_same_frame_compare_by_identity() -> None:
+    detection = ObjectDetection("vehicle", "car", 0.9, Box(0, 0, 4, 4))
+    pixels = np.zeros((4, 4, 3), dtype=np.uint8)
+    one = Shot(detection, 7, 1.0, pixels, 2.0)
+    other = Shot(detection, 7, 1.0, pixels.copy(), 2.0)
+    # The generated equality reached the crop and raised on the array's truth value.
+    assert one != other
+    assert one in [one]
+    assert other not in [one]

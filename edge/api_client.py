@@ -1,6 +1,6 @@
 """Edge to cloud: heartbeat, presigned uploads, event posts, and a disk spool.
 
-Everything the edge sends is small: JSON and three JPEGs per event. If the
+Everything the edge sends is small: JSON and a few JPEGs per event. If the
 API is unreachable the event stays in the spool and is retried with
 backoff, so a Wi-Fi outage delays sightings rather than losing them. The
 API key is read from an environment variable named in the config.
@@ -22,6 +22,9 @@ import httpx
 log = logging.getLogger(__name__)
 
 EVENT_IMAGES = ("plate.jpg", "face.jpg", "vehicle.jpg", "person.jpg", "frame.jpg", "annotated.jpg")
+MORE_IMAGES = ("vehicle-2.jpg", "vehicle-3.jpg", "vehicle-4.jpg")
+"""Further pictures a police vehicle event may carry (``edge.police.MORE_PICTURES``)."""
+UNPROCESSABLE = 422
 SENT_MARKER = ".sent"
 
 
@@ -175,7 +178,7 @@ class ApiClient:
         """Upload an event directory's images, then post its record.
 
         Args:
-            directory: Holds ``event.json`` and the three JPEGs.
+            directory: Holds ``event.json`` and its JPEGs.
 
         Returns:
             The event id.
@@ -185,15 +188,27 @@ class ApiClient:
         """
         record = json.loads((directory / "event.json").read_text(encoding="utf-8"))
         present = [name for name in EVENT_IMAGES if (directory / name).is_file()]
-        upload = self._post(
-            "/v1/agent/uploads",
-            {
-                "camera_id": record["camera_id"],
-                "event_id": record["event_id"],
-                "started_at": record["started_at"],
-                "files": present,
-            },
-        )
+        more = [name for name in MORE_IMAGES if (directory / name).is_file()]
+        request: dict[str, object] = {
+            "camera_id": record["camera_id"],
+            "event_id": record["event_id"],
+            "started_at": record["started_at"],
+            "files": present + more,
+        }
+        try:
+            upload = self._post("/v1/agent/uploads", request)
+        except ApiRejectedError as exc:
+            if exc.status != UNPROCESSABLE or not more:
+                raise
+            # An API older than the extra pictures refuses their names. The event
+            # goes with its best picture rather than waiting in the spool for good.
+            log.warning(
+                "the API refused the event's extra pictures; sending it without them",
+                extra={"event_id": record["event_id"], "pictures": more},
+            )
+            upload = self._post("/v1/agent/uploads", {**request, "files": present})
+            more = []
+        present += more
         urls = upload["urls"]
         assert isinstance(urls, dict)  # noqa: S101 - shape is set by the API contract
         for name in present:
