@@ -304,8 +304,9 @@ def _attach_police(session: Session, event: Event, body: EventIn) -> None:
     """Store the police verdict, if any, and tag the event so search and the tag pages find it.
 
     The edge's verdict (a marking read, flashing blue lights, a uniform)
-    comes first; without one, a sighting whose plate an admin tagged
-    ``police`` is a police vehicle sighting for that. A verdict whose
+    comes first; without one, a sighting whose plate the edge read as a
+    State Police or a public plate, or whose plate an admin tagged
+    ``police``, is a police vehicle sighting for that. A verdict whose
     subject does not belong on this kind of event is dropped, and a face
     verdict needs a face.
     """
@@ -317,7 +318,21 @@ def _attach_police(session: Session, event: Event, body: EventIn) -> None:
         police = None
     if police is None:
         plate = event.plate
-        if plate is not None and police_rules.plate_is_police(session, plate.normalized):
+        if plate is None:
+            return
+        tagged = police_rules.plate_is_police(session, plate.normalized)
+        seen = body.plate_class
+        if seen is not None:
+            # First, so the verdict rests on the plate itself and outlives an admin's tag.
+            police_rules.mark_government_plate(
+                event,
+                seen.kind,
+                score=seen.confidence,
+                reads=[r.model_dump() for r in seen.reads],
+                police=seen.police
+                and not police_rules.plate_is_not_police(session, plate.normalized),
+            )
+        if tagged:
             police_rules.mark_police_plate(event)
         return
     event.police = PoliceMatch(
