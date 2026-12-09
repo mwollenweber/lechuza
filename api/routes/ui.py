@@ -37,7 +37,7 @@ from api.models import Camera, Event, Identity
 from api.nest import NestAccount, NestNotReadyError, NestStore, NestStoreError
 from api.routes.agent import get_jobs, get_nest, get_storage
 from api.schemas import CameraDetailsForm, CameraForm
-from api.storage import Storage
+from api.storage import MORE_PICTURES, Storage
 from common.nest import auth as nest_auth
 from common.nest.http import HttpError
 from common.nest.sdm import Device
@@ -1371,13 +1371,14 @@ def image(
     """
     column = _IMAGES.get(name)
     event = session.get(Event, event_id)
-    if column is None or event is None:
+    if event is None or (column is None and name not in MORE_PICTURES):
         raise HTTPException(404)
     user = users.current_user(request)
     signed_in = user is not None
     if not signed_in and queries.event_hidden(session, event_id):
         raise HTTPException(404)
-    key = getattr(event, column)
+    # One of the further pictures of a police vehicle's pass is found by its name.
+    key = getattr(event, column) if column else (event.more_s3_keys or {}).get(name)
     if not key and name == images.THUMB:
         key = event.frame_s3_key
     if not key:

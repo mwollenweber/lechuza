@@ -986,7 +986,7 @@ def delete_event(session: Session, event_id: uuid.UUID) -> list[str]:
     if event is None:
         msg = "unknown event"
         raise ValueError(msg)
-    keys = [k for k in (event.crop_s3_key, event.frame_s3_key, event.annotated_s3_key) if k]
+    keys = event.s3_keys
     if event.crop_s3_key:
         for emb in session.scalars(
             select(Embedding).where(Embedding.source_key == event.crop_s3_key)

@@ -135,6 +135,9 @@ class Event(Base):
     crop_s3_key: Mapped[str | None] = mapped_column(String(256))
     frame_s3_key: Mapped[str | None] = mapped_column(String(256))
     annotated_s3_key: Mapped[str | None] = mapped_column(String(256))
+    more_s3_keys: Mapped[dict[str, str]] = mapped_column(JSON, default=dict, server_default="{}")
+    """Further pictures of the same pass, by file name (``vehicle-2.jpg``): the other
+    views the edge kept of a police vehicle, best first by name."""
     model_versions: Mapped[dict[str, str]] = mapped_column(JSON)
     thresholds: Mapped[dict[str, float]] = mapped_column(JSON)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -167,6 +170,12 @@ class Event(Base):
     def label(self) -> Label | None:
         """The latest verdict, if any."""
         return self.labels[0] if self.labels else None
+
+    @property
+    def s3_keys(self) -> list[str]:
+        """Every object stored for the event; what deleting it must remove."""
+        own = (self.crop_s3_key, self.frame_s3_key, self.annotated_s3_key)
+        return [k for k in own if k] + list((self.more_s3_keys or {}).values())
 
 
 class PlateRead(Base):

@@ -1393,3 +1393,38 @@ person and on their identities.
   Nothing is sent while `alerts:` lists no channels. Once channels are
   set, each officer event, with its body crop, goes out before an admin
   can label it.
+
+## 2026-12-09 Police vehicles: the picture is ranked by the vehicle, and a pass keeps up to four
+
+- The owner reported that the picture on police vehicle alerts was
+  blurred. The tracker chose it with `vision.crops.crop_quality`: the
+  variance of the Laplacian over the whole padded crop, at the crop's own
+  size, times the square root of its area. Three things in that let a
+  blurred vehicle win. The padding (`vehicle_padding`, 10% a side) is
+  background, and a still background around a vehicle smeared by its own
+  motion scores as detail. Sensor grain and compression blocks score as
+  detail at full size. The area term favours the frames in which the
+  vehicle is nearest, where it also moves most pixels per frame.
+- `vision.crops.subject_quality` measures only the pixels inside the
+  detection's box, scaled so its longer side is 256 px, with a gain for
+  size capped at 2. A view whose box touches the frame's edge keeps half
+  its score: part of the vehicle is not in it. A frame the lettering was
+  read in still counts double. The officer tracker shares the code and is
+  ranked the same way.
+- This is reasoned from the code and checked on synthetic crops
+  (`tests/unit/test_vision_crops.py`), not measured on the site's
+  recordings. If pictures stay blurred after it, the stream itself is
+  the next thing to look at: the camera's shutter time and bitrate.
+- A pass now keeps up to four pictures, at least a second apart, the best
+  among them (`vision.police.MAX_SHOTS`, `SHOT_GAP_S`). The best is
+  `vehicle.jpg` as before and is what the alert attaches; the others are
+  `vehicle-2.jpg` to `vehicle-4.jpg`. The API stores their keys in
+  `event.more_s3_keys` (migration 0022), the event page shows them in a
+  strip under the crop, and deleting the event or its retention removes
+  them with it. Visitors are sent them through the API under the same
+  daily byte limit as every other image.
+- Retention: a police vehicle event stores up to three more crops than
+  before, for the same time. Officer events keep one picture.
+- An edge that runs this against an API from before migration 0022 has
+  the extra names refused (422) by `/v1/agent/uploads`; it then sends the
+  event with the best picture alone, so nothing waits in the spool.

@@ -6,6 +6,7 @@ import threading
 import uuid
 from datetime import datetime, timedelta
 
+import boto3
 import httpx
 import pytest
 from fastapi import FastAPI
@@ -14,6 +15,7 @@ from api import police as police_rules
 from api import queries, tags
 from api.models import Event, PlateRead
 from api.storage import event_key
+from tests.api.conftest import BUCKET
 from tests.api.test_agent_api import CAMERAS, EVENT
 from tests.api.test_plate_rules import _post
 
@@ -40,6 +42,7 @@ def _police_event(
     headers: dict[str, str],
     police: dict[str, object] | None = None,
     camera: str = "front-gate",
+    more: tuple[str, ...] = (),
 ) -> str:
     """Post a vehicle sighting carrying a police verdict and the vehicle crop; returns its id."""
     event_id = str(uuid.uuid7())
@@ -66,7 +69,7 @@ def _police_event(
         "hotlist_hits": [],
         "keys": {
             name: event_key(camera, started, event_id, name)
-            for name in ("vehicle.jpg", "frame.jpg", "annotated.jpg")
+            for name in ("vehicle.jpg", "frame.jpg", "annotated.jpg", *more)
         },
     }
     response = client.post("/v1/agent/events", json=body, headers=headers)
@@ -561,3 +564,95 @@ def test_a_sighting_stored_while_its_plate_is_tagged_still_becomes_police(
     view = client.get("/timeline?kind=police").text
     assert f'id="{event_id}"' in view
     assert "plate tagged police" in view
+
+
+PICTURES = ("vehicle.jpg", "frame.jpg", "annotated.jpg", "vehicle-2.jpg", "vehicle-3.jpg")
+
+
+def test_the_edge_is_given_somewhere_to_put_a_vehicles_other_pictures(
+    client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    asked = {
+        "camera_id": "front-gate",
+        "event_id": str(uuid.uuid7()),
+        "started_at": STARTED,
+        "files": list(PICTURES),
+    }
+    upload = client.post("/v1/agent/uploads", json=asked, headers=agent_headers)
+    assert upload.status_code == 200, upload.text
+    assert set(upload.json()["urls"]) == set(PICTURES)
+
+
+def _in_bucket(event_id: str) -> None:
+    """Put a stand-in for each of the event's pictures in the bucket."""
+    started = datetime.fromisoformat(STARTED)
+    for name in PICTURES:
+        key = event_key("front-gate", started, event_id, name)
+        boto3.client("s3").put_object(Bucket=BUCKET, Key=key, Body=b"\xff\xd8" + name.encode())
+
+
+def test_a_police_vehicles_other_pictures_are_shown_on_its_page(
+    client: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    one = _police_event(client, agent_headers)
+    three = _police_event(client, agent_headers, more=PICTURES[3:])
+    # The detail view offers every picture, the best first; a sighting with one has no strip.
+    for reader in (client, anon):
+        detail = reader.get(f"/event/{three}").text
+        assert "3 pictures of this pass" in detail
+        shown = [f"/img/{three}/{n}" for n in ("plate.jpg", "vehicle-2.jpg", "vehicle-3.jpg")]
+        places = [detail.index(f'href="{url}" target="_blank" data-shows="crop"') for url in shown]
+        assert places == sorted(places)
+        assert "vehicle-4.jpg" not in detail
+        assert "pictures of this pass" not in reader.get(f"/event/{one}").text
+
+
+def test_a_police_vehicles_other_pictures_are_served_and_deleted_with_it(
+    client: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    one = _police_event(client, agent_headers)
+    three = _police_event(client, agent_headers, more=PICTURES[3:])
+    _in_bucket(three)
+
+    # A visitor is sent the bytes, an account a presigned URL, as for the other images.
+    seen = anon.get(f"/img/{three}/vehicle-2.jpg", follow_redirects=False)
+    assert seen.status_code == 200
+    assert seen.content == b"\xff\xd8vehicle-2.jpg"
+    account = client.get(f"/img/{three}/vehicle-3.jpg", follow_redirects=False)
+    assert account.status_code == 302
+    assert "vehicle-3.jpg" in account.headers["location"]
+    for reader in (client, anon):
+        assert reader.get(f"/img/{three}/vehicle-4.jpg", follow_redirects=False).status_code == 404
+        assert reader.get(f"/img/{one}/vehicle-2.jpg", follow_redirects=False).status_code == 404
+        assert reader.get(f"/img/{three}/vehicle-5.jpg", follow_redirects=False).status_code == 404
+
+    # Deleting the sighting removes every picture of it from the bucket.
+    prefix = f"crops/front-gate/2026/12/04/{three}/"
+    bucket = boto3.client("s3")
+    assert bucket.list_objects_v2(Bucket=BUCKET, Prefix=prefix)["KeyCount"] == len(PICTURES)
+    assert client.post(f"/event/{three}/delete", follow_redirects=False).status_code == 303
+    assert bucket.list_objects_v2(Bucket=BUCKET, Prefix=prefix).get("KeyCount", 0) == 0
+
+
+def test_an_extra_picture_must_be_under_the_events_own_key(
+    client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    other = _police_event(client, agent_headers, more=("vehicle-2.jpg",))
+    started = datetime.fromisoformat(STARTED)
+    event_id = str(uuid.uuid7())
+    body = {
+        "event_id": event_id,
+        "camera_id": "front-gate",
+        "kind": "vehicle",
+        "started_at": STARTED,
+        "ended_at": STARTED,
+        "police": POLICE,
+        "keys": {
+            "vehicle.jpg": event_key("front-gate", started, event_id, "vehicle.jpg"),
+            "vehicle-2.jpg": event_key("front-gate", started, other, "vehicle-2.jpg"),
+        },
+    }
+    assert client.post("/v1/agent/events", json=body, headers=agent_headers).status_code == 422

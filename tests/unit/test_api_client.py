@@ -41,6 +41,8 @@ class FakeApi:
         self.registry: list[dict[str, object]] = []
         self.heartbeat_status = 200
         self.fail = False
+        self.refuse_files: set[str] = set()
+        """File names ``/uploads`` answers 422 to, as an API that does not know them does."""
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if self.fail:
@@ -60,6 +62,8 @@ class FakeApi:
         if path == "/v1/agent/uploads":
             body = json.loads(request.content)
             files = body["files"]
+            if self.refuse_files & set(files):
+                return httpx.Response(422)
             return httpx.Response(
                 200,
                 json={
@@ -106,6 +110,45 @@ def test_send_event_uploads_images_then_posts_record(
         record["keys"]["plate.jpg"] == "crops/front/01a1a83b-512b-7635-a7f7-ff282a5c8a15/plate.jpg"
     )
     assert record["plate"]["text"] == "995GXB"
+
+
+def _police_dir(root: Path, event_id: str) -> Path:
+    """A police vehicle event with its best picture and two more."""
+    directory = _event_dir(root, "front", event_id)
+    (directory / "plate.jpg").rename(directory / "vehicle.jpg")
+    for name in ("vehicle-2.jpg", "vehicle-3.jpg"):
+        (directory / name).write_bytes(b"\xff\xd8" + name.encode() + b"\xff\xd9")
+    return directory
+
+
+def test_send_event_uploads_a_police_vehicles_other_pictures(
+    tmp_path: Path, api: tuple[FakeApi, ApiClient]
+) -> None:
+    fake, client = api
+    client.send_event(_police_dir(tmp_path, "01a1a83b-512b-7635-a7f7-ff282a5c8a17"))
+    assert len(fake.puts) == 5
+    assert set(fake.events[0]["keys"]) == {
+        "vehicle.jpg",
+        "frame.jpg",
+        "annotated.jpg",
+        "vehicle-2.jpg",
+        "vehicle-3.jpg",
+    }
+
+
+def test_an_api_that_refuses_the_other_pictures_still_gets_the_event(
+    tmp_path: Path, api: tuple[FakeApi, ApiClient]
+) -> None:
+    # An API deployed before the extra pictures answers 422 to their names.
+    fake, client = api
+    fake.refuse_files = {"vehicle-2.jpg", "vehicle-3.jpg", "vehicle-4.jpg"}
+    client.send_event(_police_dir(tmp_path, "01a1a83b-512b-7635-a7f7-ff282a5c8a18"))
+    assert len(fake.puts) == 3
+    assert set(fake.events[0]["keys"]) == {"vehicle.jpg", "frame.jpg", "annotated.jpg"}
+    # Any other refusal is still an error: nothing was left out to try again without.
+    fake.refuse_files = {"plate.jpg"}
+    with pytest.raises(ApiError, match="422"):
+        client.send_event(_event_dir(tmp_path, "front", "01a1a83b-512b-7635-a7f7-ff282a5c8a19"))
 
 
 def test_failures_raise_api_error(tmp_path: Path, api: tuple[FakeApi, ApiClient]) -> None:
