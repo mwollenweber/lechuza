@@ -12,9 +12,12 @@ this replaced the Fargate and ALB plan in `docs/DESIGN.md`.
 Live in AWS: the host, RDS (migrated from local on 2026-11-07), S3, SQS
 and secrets, served at `https://lechuza.perdidoinstitute.com` with a
 Let's Encrypt certificate. 443 is open to the home IP only, and 80 to all
-for the ACME challenge. Merges to `main` deploy themselves ("Deploying
-from GitHub Actions" below), so the host runs `main`'s api and worker
-images and its `compose.yml` and `Caddyfile`, including the `X-Agent-Key`
+for the ACME challenge. Production deploys from the private repository
+`mwollenweber/lechuza-prod`, not from this one: pushes to its `main` deploy
+themselves ("Deploying from GitHub Actions" below), and a release reaches
+it when lechuza `main` is merged in (`/update-production`). The host runs
+lechuza-prod `main`'s api and worker images and its `compose.yml` and
+`Caddyfile`, including the `X-Agent-Key`
 log filter and the rule that answers the UI only for `allowed_cidrs`.
 
 Committed but **not applied**, by the owner's choice: the rest of the
@@ -45,7 +48,7 @@ rest.
    addresses, the S3 policy that allows uploads from anywhere, and the
    budget's `Project` tag filter. Read the plan: it should change nothing
    else.
-3. **Deploy:** done; merges to `main` deploy the pool fix, the Caddy log
+3. **Deploy:** done; merges to lechuza-prod `main` deploy the pool fix, the Caddy log
    filter and the per-path UI rule. Restart each site's edge so it uses the
    new key (`docker compose up -d` in its directory).
 4. **Delete the leaked log stream:** `aws logs delete-log-stream
@@ -296,11 +299,10 @@ bundle from the edges and change their `api.url` to the domain.
 
 | Task | Command |
 |------|---------|
-| Ship code | merge a PR; `.github/workflows/deploy.yml` deploys main once CI passes (see "Deploying from GitHub Actions") |
-| Update production from lechuza | `/update-production` in Claude Code (`.claude/skills/update-production/SKILL.md`): merges lechuza `main` into lechuza-prod, follows its CI and Deploy, and lists migrations, edge rebuilds and other manual steps |
+| Ship code | merge a PR into lechuza `main` (this deploys nothing), then `/update-production` in Claude Code (`.claude/skills/update-production/SKILL.md`): it merges lechuza `main` into lechuza-prod, whose Deploy workflow ships it, and lists migrations, edge rebuilds and other manual steps |
 | Ship from the Mac | `infra/aws/deploy.sh` (uses a unique tag including the commit) |
 | Roll out config with a complete image set | `SKIP_BUILD=1 IMAGE_TAG=<release> infra/aws/deploy.sh` |
-| Home IP changed | edit `allowed_cidrs` (and `agent_cidrs` if set), `terraform apply`, deploy (rerun the Deploy workflow from the Actions tab) |
+| Home IP changed | edit `allowed_cidrs` (and `agent_cidrs` if set), `terraform apply`, deploy (rerun the Deploy workflow from lechuza-prod's Actions tab) |
 | Logs | `aws logs tail /lechuza/app --follow` |
 | Edge site logs | `aws logs tail /lechuza/edge --follow` (sites that ship them; `infra/edge/README.md`, "Logs in AWS") |
 | Spend against the estimate | `infra/aws/costs.sh` |
@@ -311,14 +313,16 @@ bundle from the edges and change their `api.url` to the domain.
 
 ## Deploying from GitHub Actions
 
-`.github/workflows/deploy.yml` deploys every merge to `main`: when the CI
-workflow finishes green on main, it builds the api, worker and caddy images for
+`.github/workflows/deploy.yml` deploys every push to `main` of
+lechuza-prod: when the CI workflow finishes green there, it builds the api, worker and caddy images for
 arm64 (under QEMU, cached between runs), pushes them to ECR tagged with the
 short commit, and runs `SKIP_BUILD=1 IMAGE_TAG=<commit> infra/aws/deploy.sh`,
 which copies the repo's `compose.yml` and `Caddyfile` to the host and
 restarts it; the api migrates on start. Deploys run one at a time and are
-never cancelled midway. "Run workflow" on the Deploy workflow in the
-Actions tab redeploys main by hand. The worker image compiles insightface,
+never cancelled midway. "Run workflow" on the Deploy workflow in
+lechuza-prod's Actions tab redeploys its main by hand. The same workflow is
+in this repository, but the deploy role trusts only the repository named in
+`github_repo`, which is lechuza-prod, so it does not deploy from here. The worker image compiles insightface,
 so a run with a cold cache takes much longer than one with a warm cache.
 
 Without `IMAGE_TAG`, `SKIP_BUILD=1` succeeds only if all complete tags in the
@@ -336,8 +340,8 @@ files unchanged. Promotion and `compose up` are not transactional: a failure
 there can leave a partial rollout, and database migrations are not undone.
 
 AWS access is the `lechuza-github-deploy` role (`infra/aws/terraform/github.tf`)
-through GitHub's OIDC provider; no AWS keys are stored in GitHub. Only runs
-on `main` may assume it. It may push the api, worker and caddy images and run
+through GitHub's OIDC provider; no AWS keys are stored in GitHub. Only runs on
+lechuza-prod's `main` may assume it. It may push the api, worker and caddy images and run
 commands on the host through Session Manager (root on the host), nothing
 else; it cannot read the Terraform state. The runner gets the
 non-sensitive Terraform outputs from the repository variable
@@ -373,7 +377,7 @@ Deploy workflow fails before it signs in to AWS, with an annotation
 naming what is missing; without the other two it fails at the sign-in.
 Either way it changes nothing. Each deploy copies `main`'s `Caddyfile` and `compose.yml`
 and rewrites the host's `.env`, so a hand edit on the host lasts only
-until the next merge.
+until the next release.
 
 ## What changes between local and AWS
 
