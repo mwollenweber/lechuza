@@ -297,6 +297,7 @@ bundle from the edges and change their `api.url` to the domain.
 | Task | Command |
 |------|---------|
 | Ship code | merge a PR; `.github/workflows/deploy.yml` deploys main once CI passes (see "Deploying from GitHub Actions") |
+| Update production from lechuza | `/update-production` in Claude Code (`.claude/skills/update-production/SKILL.md`): merges lechuza `main` into lechuza-prod, follows its CI and Deploy, and lists migrations, edge rebuilds and other manual steps |
 | Ship from the Mac | `infra/aws/deploy.sh` (uses a unique tag including the commit) |
 | Roll out config with a complete image set | `SKIP_BUILD=1 IMAGE_TAG=<release> infra/aws/deploy.sh` |
 | Home IP changed | edit `allowed_cidrs` (and `agent_cidrs` if set), `terraform apply`, deploy (rerun the Deploy workflow from the Actions tab) |
