@@ -129,6 +129,76 @@ Things to know:
   repeat steps 1 and 2. Onboarded cameras keep their rows and resume once
   the account is connected again.
 
+### Adding an EarthCam webcam
+
+EarthCam's public webcams stream HLS from `videos-N.earthcam.com`. The
+playlist URL carries a token that expires, and the server answers 403
+unless the request carries the camera's page as Referer. The `earthcam`
+adapter fetches the camera's page each time a reader opens, takes the
+current playlist URL from it, and opens that URL with the page as Referer.
+Nothing secret is involved and nothing goes in `.env`. EarthCam owns these
+feeds; use them only as its terms or its permission allow.
+
+Add the camera to `edge.local.yaml` with the path of its page under
+`www.earthcam.com` and its `cam` name (the `?cam=` in its link). EarthCam's
+own Louisiana listing has four New Orleans cameras, all at the Cat's Meow,
+Bourbon St and St Peter St:
+
+```yaml
+  - id: nola-bourbon
+    name: Bourbon St at St Peter (EarthCam)
+    adapter: earthcam
+    page: usa/louisiana/neworleans/bourbonstreet
+    cam: bourbonstreet            # street view across the intersection
+    analytics: {alpr: true, police: true, face: false}
+  - id: nola-catsmeow-balcony
+    name: Cat's Meow balcony (EarthCam)
+    adapter: earthcam
+    page: usa/louisiana/neworleans/bourbonstreet
+    cam: catsmeow2                # the same corner from the bar's balcony
+    analytics: {alpr: true, police: true, face: false}
+  - id: nola-catsmeow-karaoke
+    name: Cat's Meow karaoke (EarthCam)
+    adapter: earthcam
+    page: usa/louisiana/neworleans/bourbonstreet
+    cam: catsmeowkaraoke          # indoors, the stage: no vehicles
+    analytics: {alpr: false, police: false, face: false}
+  - id: nola-catsmeow-stage
+    name: Cat's Meow stage cam (EarthCam)
+    adapter: earthcam
+    page: usa/louisiana/neworleans/bourbonstreet
+    cam: catsmeow                 # indoors, the bar floor: no vehicles
+    analytics: {alpr: false, police: false, face: false}
+```
+
+Things to know:
+
+- EarthCam has one stream per camera, so detection, plates, police and
+  faces all read it. These four are 1920x1080 at 20 or 30 fps.
+- HLS delivers a segment at a time, faster than real time. The adapter
+  hands frames out at the pace of their timestamps, so the workers see
+  the stream as they would a camera's. The video runs several seconds
+  behind real time.
+- Face recognition is off on EarthCam cameras unless `analytics.face` is
+  set, because they watch public places full of passers-by.
+- Measured on 10 minutes of each camera in daylight on 2026-12-09:
+  vehicles on the street cameras were a median 311 to 392 px tall, and the
+  police text reader read their lettering (phone numbers, company names).
+  There were no police markings or lights on 37 to 88 vehicle tracks per
+  camera. One plate was partly readable. Faces on `bourbonstreet` reached
+  104 px for people walking close under it; faces on `catsmeow2` stayed
+  under 23 px.
+- The two indoor cameras run no plate, police or face analytics. There
+  are no vehicles, and the stage decor gives false plate and person
+  detections. Police detection indoors could look only for lettering on
+  people (`police.personnel`), and a bar patron in a POLICE or SECURITY
+  costume would be stored and sent as an officer, with a crop of their
+  body. No police were seen indoors in the test, so only object
+  detection and its thumbnails run.
+- The page metadata titles `catsmeow` "Las Vegas Karaoke Cam", while
+  EarthCam's listing places it in New Orleans; check its view before
+  relying on its location.
+
 Metrics are at http://127.0.0.1:9100/metrics. Logs are JSON lines on
 stderr; `--text-logs` gives a readable format and `--run-for 60` exits
 after a test run.
@@ -194,6 +264,31 @@ A plate can be labeled too: tag a plate `police` on its page and every
 sighting of it, stored or still to come, is a police vehicle sighting
 ("plate tagged police"), with no lettering or lights needed. Take the tag
 off and they are plain plate reads again.
+
+The plate itself can say it too. With plate recognition on, the edge reads
+what is printed on the crop of every plate it reports
+(`alpr.government`, on by default) and names two Louisiana series that only
+government vehicles carry: a State Police plate, which reads STATE POLICE
+under a troop letter and a car number, and a public plate, six digits with
+PUBLIC stacked to the left. A sighting of either is tagged
+`state police plate` or `public plate` and, by default, is a police vehicle
+sighting ("State Police plate", "public plate"). A State Police serial is
+shorter than `plate_rules.min_chars` allows; it is kept when the plate
+reads STATE POLICE. The crop is padded, so a dealer's frame or a sticker
+can read STATE POLICE beside an ordinary plate: that sighting is tagged
+`state police plate` but is police only when the serial is a letter and a
+car number. Of the text on the crop, the event keeps only the lines the
+kind rests on.
+
+A public plate is on every government vehicle, a water board truck or a
+school bus as well as a patrol car, so two things undo that half: take
+`public` out of `alpr.government.police` and public plates are tagged but
+never police, or tag one plate `not police` on its page and its sightings,
+stored and later, stop being police sightings. The stacked PUBLIC is hard
+for the text reader, which finds lines: three of its letters read in order
+beside six digits count. `public_serial_alone: true` lets six digits
+decide with nothing read; other states' plates are six digits too. This
+was tested on drawn plates, not yet on camera footage.
 
 Nothing is sent about a police vehicle unless the camera has
 `police: {alert: true}`. Then each police vehicle event goes to the

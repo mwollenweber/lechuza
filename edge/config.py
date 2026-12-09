@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator,
 
 from vision.appearance import DEFAULT_MODEL as DEFAULT_APPEARANCE_MODEL
 from vision.appearance import MODELS as APPEARANCE_MODELS
+from vision.govplates import LEGEND_WIDTH
 from vision.plates import PlateRules
 from vision.zones import Zone
 
@@ -140,6 +141,34 @@ class ParkingConfig(BaseModel):
     """Forget a parked car not seen for this long."""
 
 
+class GovernmentPlatesConfig(BaseModel):
+    """Government plates: State Police and public plates, told by their legend.
+
+    The edge reads what is printed on the plate crop of each finished plate
+    track with the scene text reader and names the plate's kind
+    (``vision.govplates``). The API makes a sighting of a kind listed under
+    ``police`` a police vehicle sighting.
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    enabled: bool = True
+    """False loads no text reader in the plate worker and names no plate."""
+    police: list[Literal["state_police", "public"]] = ["state_police", "public"]
+    """The kinds that make a police vehicle sighting. A public plate is on every
+    government vehicle, a city truck or a school bus as well as a patrol car: take
+    ``public`` out to have those plates named and tagged but not called police."""
+    public_serial_alone: bool = False
+    """True names a six-digit read a public plate with none of ``PUBLIC`` read beside
+    it. Other states' plates, and a read that lost its letters, are six digits too."""
+    min_text_confidence: float = Field(default=0.5, ge=0, le=1)
+    """Lines the text reader scores below this are not read as a legend."""
+    crop_width: int = Field(default=LEGEND_WIDTH, ge=64, le=1920)
+    """Plate crops narrower than this are enlarged before the legend is read."""
+    onnx_threads: int = Field(default=2, ge=0)
+    """ONNX Runtime threads for the text reader; 0 keeps its default."""
+
+
 class AlprConfig(BaseModel):
     """Plate recognition settings; used only when ``analytics.alpr`` is on."""
 
@@ -157,6 +186,7 @@ class AlprConfig(BaseModel):
     min_ocr_confidence: float = Field(default=0.5, ge=0, le=1)
     """A read is kept only if its weakest character clears this."""
     plate_rules: PlateRulesConfig = PlateRulesConfig()
+    government: GovernmentPlatesConfig = GovernmentPlatesConfig()
     parking: ParkingConfig = ParkingConfig()
     max_missed_frames: int = Field(default=10, ge=1)
     """Analysed frames without a match before a track ends and its event is written."""
@@ -586,8 +616,40 @@ class NestCameraConfig(_CameraBase):
     """SDM device ID, as the UI's Google Nest page lists it; not a secret."""
 
 
+class EarthCamCameraConfig(_CameraBase):
+    """A public EarthCam webcam, read over HLS from the camera's EarthCam page.
+
+    EarthCam offers a single stream, so ``sub`` and ``main`` both read it and
+    ``main_stream`` has no effect. Nothing secret is involved: the stream
+    token comes from the public page each time a reader opens.
+
+    Face recognition is off unless ``analytics.face`` is set: these cameras
+    watch public places full of passers-by.
+    """
+
+    adapter: Literal["earthcam"]
+    page: str = Field(pattern=r"^[a-z0-9_-]+(/[a-z0-9_-]+)*$", max_length=200)
+    """Path of the camera's page under www.earthcam.com,
+    e.g. ``usa/louisiana/neworleans/bourbonstreet``."""
+    cam: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    """The camera's name on that page, as in its ``?cam=`` query, e.g. ``bourbonstreet``."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _face_off_unless_asked(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        analytics = data.get("analytics")
+        if analytics is None:
+            return {**data, "analytics": {"face": False}}
+        if isinstance(analytics, dict) and "face" not in analytics:
+            return {**data, "analytics": {**analytics, "face": False}}
+        return data
+
+
 CameraConfig = Annotated[
-    DahuaCameraConfig | GenericCameraConfig | NestCameraConfig, Field(discriminator="adapter")
+    DahuaCameraConfig | GenericCameraConfig | NestCameraConfig | EarthCamCameraConfig,
+    Field(discriminator="adapter"),
 ]
 
 

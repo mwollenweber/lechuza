@@ -29,10 +29,18 @@ from edge.adapters.base import (
     mask_url,
 )
 from edge.adapters.dahua import DahuaCamera
+from edge.adapters.earthcam import EarthCamCamera
 from edge.adapters.generic import GenericCamera
 from edge.adapters.nest import ApiSdm, NestCamera
 from edge.alerts import AlertDispatcher, AlertSender, EmailSender, SlackSender, WebhookSender
-from edge.alpr import AlprWorker, BackendFactory, PlateEventStore, default_backend
+from edge.alpr import (
+    AlprWorker,
+    BackendFactory,
+    LegendFactory,
+    PlateEventStore,
+    default_backend,
+    default_legend_backend,
+)
 from edge.api_client import ApiClient, EventSpool, Uplink
 from edge.capture import CaptureFactory, StreamReader, open_ffmpeg_capture
 from edge.config import (
@@ -41,6 +49,7 @@ from edge.config import (
     ApiConfig,
     CameraConfig,
     DahuaCameraConfig,
+    EarthCamCameraConfig,
     EdgeConfig,
     EmailAlertConfig,
     GenericCameraConfig,
@@ -142,6 +151,8 @@ def build_adapter(config: CameraConfig, api: ApiConfig | None = None) -> CameraA
             msg = f"camera {config.id}: Nest cameras stream through the API; set api"
             raise MissingCredentialsError(msg)
         return NestCamera(config.id, config.device_id, nest_source(api))
+    if isinstance(config, EarthCamCameraConfig):
+        return EarthCamCamera(config.id, config.page, config.cam)
     assert_never(config)
 
 
@@ -256,6 +267,8 @@ class CameraRunner(threading.Thread):
         object_backend_factory: Builds the vehicle/person detector.
         face_backend_factory: Builds the face detector when ``analytics.face`` is on.
         text_backend_factory: Builds the text reader when ``analytics.police`` is on.
+        legend_backend_factory: Builds the text reader that reads plate legends
+            when ``analytics.alpr`` is on and ``alpr.government`` is enabled.
         spool: Shared queue of events to send to the API.
         hotlists: Shared hot list source.
         alerts: Shared alert dispatcher.
@@ -276,6 +289,7 @@ class CameraRunner(threading.Thread):
         object_backend_factory: ObjectBackendFactory = default_object_backend,
         face_backend_factory: FaceBackendFactory = default_face_backend,
         text_backend_factory: TextBackendFactory = default_text_backend,
+        legend_backend_factory: LegendFactory = default_legend_backend,
         spool: EventSpool | None = None,
         hotlists: HotlistWatcher | None = None,
         alerts: AlertDispatcher | None = None,
@@ -294,8 +308,8 @@ class CameraRunner(threading.Thread):
         if isinstance(adapter, CaptureSource) and capture_factory is open_ffmpeg_capture:
             capture_factory = adapter.open_capture
         self._factory = capture_factory
-        # Nest has one stream; every profile reads the sub reader.
-        self.single_stream = isinstance(config, NestCameraConfig)
+        # Nest and EarthCam have one stream; every profile reads the sub reader.
+        self.single_stream = isinstance(config, NestCameraConfig | EarthCamCameraConfig)
         self.connect_after_s = (
             settings.nest_connect_after_s
             if isinstance(config, NestCameraConfig)
@@ -334,7 +348,14 @@ class CameraRunner(threading.Thread):
             else None
         )
         self.alpr: AlprWorker | None = (
-            self._alpr_worker(spool, hotlists, alerts, backend_factory, clock)
+            self._alpr_worker(
+                spool,
+                hotlists,
+                alerts,
+                backend_factory,
+                legend_factory=legend_backend_factory,
+                clock=clock,
+            )
             if config.analytics.alpr
             else None
         )
@@ -403,6 +424,8 @@ class CameraRunner(threading.Thread):
         hotlists: HotlistWatcher | None,
         alerts: AlertDispatcher | None,
         backend_factory: BackendFactory,
+        *,
+        legend_factory: LegendFactory,
         clock: Callable[[], float],
     ) -> AlprWorker:
         config, settings = self.config, self.settings
@@ -422,6 +445,7 @@ class CameraRunner(threading.Thread):
             camera_name=config.name,
             location=config.location.description,
             backend_factory=backend_factory,
+            legend_factory=legend_factory,
             clock=clock,
         )
 
@@ -808,6 +832,15 @@ class CameraRunner(threading.Thread):
                     alpr.parked_suppressed,
                     "counter",
                     "Tracks of an already-reported parked car, not emitted",
+                    camera,
+                )
+            )
+            out.append(
+                Sample(
+                    "lechuza_alpr_government_plates_total",
+                    alpr.government_plates,
+                    "counter",
+                    "Plate events whose legend read STATE POLICE or PUBLIC",
                     camera,
                 )
             )
