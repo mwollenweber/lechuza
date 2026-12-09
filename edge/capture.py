@@ -15,7 +15,7 @@ import os
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
@@ -58,23 +58,59 @@ CaptureFactory = Callable[[str], Capture]
 """Opens a capture for an RTSP URL. The default uses OpenCV's FFmpeg backend."""
 
 
-def open_ffmpeg_capture(url: str) -> Capture:
+_OPTIONS_ENV: Final = "OPENCV_FFMPEG_CAPTURE_OPTIONS"
+_options_lock = threading.Lock()
+"""OpenCV reads FFmpeg options only from the environment, when a capture opens.
+Opens that add options change the variable for their own open and put it back,
+so every open holds this lock: no other open sees another camera's options."""
+
+
+def open_ffmpeg_capture(
+    url: str,
+    options: Mapping[str, str] | None = None,
+    *,
+    open_timeout_ms: int = OPEN_TIMEOUT_MS,
+    read_timeout_ms: int = READ_TIMEOUT_MS,
+) -> Capture:
     """Open ``url`` with OpenCV's FFmpeg backend, TCP transport, and timeouts.
 
     Args:
-        url: RTSP URL, credentials embedded.
+        url: RTSP URL, credentials embedded, or another URL FFmpeg can open.
+        options: Extra FFmpeg options for this open only, for example an HTTP
+            ``referer``. Keys and values may not contain ``;`` or ``|``, the
+            separators of OpenCV's option string.
+        open_timeout_ms: Longest wait for the session to open.
+        read_timeout_ms: Longest wait for one frame.
 
     Returns:
         The capture; check ``isOpened()`` before use.
+
+    Raises:
+        ValueError: If an option would break the option string.
     """
-    os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", FFMPEG_CAPTURE_OPTIONS)
+    extra = ""
+    if options:
+        for key, value in options.items():
+            if any(sep in key + value for sep in ";|"):
+                msg = f"capture option {key!r} contains ';' or '|'"
+                raise ValueError(msg)
+        extra = "|".join(f"{key};{value}" for key, value in options.items())
     params = [
         cv2.CAP_PROP_OPEN_TIMEOUT_MSEC,
-        OPEN_TIMEOUT_MS,
+        open_timeout_ms,
         cv2.CAP_PROP_READ_TIMEOUT_MSEC,
-        READ_TIMEOUT_MS,
+        read_timeout_ms,
     ]
-    return cv2.VideoCapture(url, cv2.CAP_FFMPEG, params)
+    with _options_lock:
+        os.environ.setdefault(_OPTIONS_ENV, FFMPEG_CAPTURE_OPTIONS)
+        if not extra:
+            return cv2.VideoCapture(url, cv2.CAP_FFMPEG, params)
+        base = os.environ[_OPTIONS_ENV]
+        os.environ[_OPTIONS_ENV] = f"{base}|{extra}"
+        try:
+            return cv2.VideoCapture(url, cv2.CAP_FFMPEG, params)
+        finally:
+            os.environ[_OPTIONS_ENV] = base
 
 
 @dataclass(frozen=True)

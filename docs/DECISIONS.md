@@ -1393,3 +1393,38 @@ person and on their identities.
   Nothing is sent while `alerts:` lists no channels. Once channels are
   set, each officer event, with its body crop, goes out before an admin
   can label it.
+
+## 2026-12-09 EarthCam webcams: fresh token per session, paced HLS, faces off by default
+
+The `earthcam` adapter reads EarthCam's public webcams. Their HLS
+playlists carry a short-lived token and answer 403 without the camera's
+page as Referer, so the adapter fetches the page each time a reader opens,
+takes `json_base.cam[<cam>].stream` from it, and opens that URL with the
+page as Referer. A reconnect therefore always gets a fresh token, and
+`stream_url` returns a label, `earthcam://<cam>`, so no token is logged.
+The stream URL must be HTTPS on an `earthcam.com` host; the page is not
+trusted to send the edge anywhere else.
+
+- OpenCV takes FFmpeg options only from `OPENCV_FFMPEG_CAPTURE_OPTIONS`,
+  read when a capture opens. `open_ffmpeg_capture` now accepts extra
+  options for one open: it sets the variable for that open, puts it back,
+  and holds a lock over every open so no other camera's open sees them.
+  Opens are now serialized; an HLS open waits up to 15 s, during which
+  another camera's reconnect waits too.
+- HLS hands out a segment's frames at once, faster than real time, and the
+  reader keeps only the newest frame, so the workers would see about one
+  frame per segment. `PacedCapture` releases frames at the pace of their
+  timestamps (or the nominal frame rate when there are none), and
+  re-anchors instead of racing when the stream stalls or jumps by more
+  than 3 s.
+- Face recognition defaults to off on EarthCam cameras, unlike every other
+  adapter: they watch public places full of passers-by, and the owner
+  turned face recognition off for the four New Orleans cameras. Faces are
+  big enough there to match: in 10 minutes of the Bourbon Street view, 41
+  of 254 faces passed the worker's size and sharpness limits. A config
+  that sets `analytics.face` explicitly is honoured.
+- EarthCam cameras are configured in the edge config file only; the UI's
+  onboarding form does not offer them yet. They register through the
+  heartbeat like any edge camera.
+- EarthCam owns the feeds. The owner says Lechuza has its permission for
+  non-commercial use.
