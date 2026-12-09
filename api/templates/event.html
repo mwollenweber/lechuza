@@ -11,10 +11,12 @@
 <section class="card event">
   <div class="plate">
     <img id="crop" src="/img/{{ event.id }}/plate.jpg" alt="crop" style="max-width:420px">
-    {# The other views the edge kept of a police vehicle's pass; the first is the one above. #}
+    {# The other views the edge kept of a police vehicle's pass; the first is the one above.
+       A visitor's images are sent by the API and counted against a daily byte allowance
+       (api.images), so a visitor gets numbered links and loads a picture only on a click. #}
     {% if event.more_s3_keys %}
-    <div class="shots" title="other moments of the same pass; the first is the one the edge ranked best">
-      {% for name in ['plate.jpg'] + (event.more_s3_keys | sort) %}<a href="/img/{{ event.id }}/{{ name }}" target="_blank" data-shows="crop"{% if loop.first %} class="on"{% endif %}><img src="/img/{{ event.id }}/{{ name }}" alt="picture {{ loop.index }} of {{ loop.length }}" loading="lazy"></a>{% endfor %}
+    <div class="shots{% if not signed_in %} links{% endif %}" title="other moments of the same pass; the first is the one the edge ranked best">
+      {% for name in ['plate.jpg'] + (event.more_s3_keys | sort) %}<a href="/img/{{ event.id }}/{{ name }}" target="_blank" data-shows="crop"{% if loop.first %} class="on"{% endif %}>{% if signed_in %}<img src="/img/{{ event.id }}/{{ name }}" alt="picture {{ loop.index }} of {{ loop.length }}" loading="lazy">{% else %}{{ loop.index }}{% endif %}</a>{% endfor %}
     </div>
     <div class="meta">{{ event.more_s3_keys | length + 1 }} pictures of this pass, best first</div>
     {% endif %}
