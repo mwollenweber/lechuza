@@ -1629,3 +1629,43 @@ https://www.youtube.com/watch?v=xqdukYhcGEU as the example feed.
   renditions, 5 s segments) without a JavaScript runtime. Decoding the
   feed's own video was not verified: the sandbox could not reach the
   segment hosts before the bot check set in.
+
+## 2026-12-09 Cameras are configured in the UI and stored by the API; the edge pulls them
+
+The owner asked that camera configuration be made in the web UI, saved in
+AWS, and fetched and run by the edge, rather than written into each site's
+`edge.yaml`. The registry already carried UI-onboarded cameras to the edge
+(`GET /v1/agent/cameras`, polled after each heartbeat, rows in RDS). This
+change closes the gaps that still sent cameras to the config file:
+
+- **EarthCam in the form.** The onboarding form takes the camera's public
+  EarthCam link and stores its page path and `cam` name (`camera.page`,
+  `camera.cam`, migration 0024). The link is parsed only when its host is
+  `earthcam.com` or `www.earthcam.com` and it has a `?cam=` part; both
+  values are checked against the edge's own patterns before they are
+  stored. Face recognition starts unticked, as on the edge.
+- **Police detection set in the UI.** UI cameras sent no police setting,
+  so the edge ran it by default and the row's `analytics_police` stayed
+  false. The form now has the box, ticked by default. When ticked, the
+  registry leaves the setting out, so the edge's default applies (on, off
+  by itself on a camera that cannot run it). When unticked, it sends
+  `police: false`. Migration 0024 sets `analytics_police` on existing UI
+  rows, so they keep the detection they already ran.
+- **Edits apply live.** The edge used to read a UI camera's settings once
+  and keep them until it restarted. It now compares each registry entry
+  with what it runs, and restarts a camera whose settings changed. An
+  entry that fails validation is logged and the camera keeps its last
+  good settings.
+- **Reassignment stops the camera.** A UI camera the registry no longer
+  lists for this agent (moved to another agent in the UI) is stopped and
+  forgotten. Before, it kept running on both sites. A registry fetch that
+  fails changes nothing; only a successful, shorter list stops cameras.
+- **No cameras in the file.** `cameras` may be empty when `api` is set, so
+  a site's `edge.yaml` can hold only the agent and API settings. Without
+  `api` the list is still required.
+
+Cameras listed in `edge.yaml` still work as before, and a file entry wins
+over a UI camera of the same id on that edge. Not done: moving an existing
+config-file camera into the UI (its full settings are not in the
+heartbeat), and editing zones and per-camera thresholds in the form (the
+`settings` column carries them, but the form has no fields for them yet).

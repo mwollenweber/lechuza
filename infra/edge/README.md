@@ -48,7 +48,9 @@ On your Mac, with AWS signed in:
    Then fill in:
    - `.env`: the agent key, camera credentials, alert channels.
    - `pull.env` (ECR only): the pull key.
-   - `edge.yaml`: `agent.name`, and the site's cameras with their zones.
+   - `edge.yaml`: `agent.name`, and any cameras kept in the file. Cameras
+     onboarded in the UI need no entry here; with `cameras: []` the site
+     runs only what the UI assigns its agent.
 
    Setup ends by listing whatever still keeps the site from starting.
    With no checkout on the box, copy this directory there and fill in the

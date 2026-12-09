@@ -50,11 +50,12 @@
     <label class="check"><input type="checkbox" name="analytics_alpr" value="1" {{ 'checked' if form.analytics_alpr in ('1', 'on', 'true') else '' }}> Plate recognition</label>
     <label class="check"><input type="checkbox" name="face_cluster_unknowns" value="1" {{ 'checked' if form.face_cluster_unknowns in ('1', 'on', 'true') else '' }}> Group unknown faces into auto identities (keeps embeddings of unenrolled people for a limited time; off by design)</label>
     <label class="check"><input type="checkbox" name="analytics_face" value="1" {{ 'checked' if form.analytics_face in ('1', 'on', 'true') else '' }}> Face recognition</label>
+    <label class="check"><input type="checkbox" name="analytics_police" value="1" {{ 'checked' if form.analytics_police in ('1', 'on', 'true') else '' }}> Police vehicle and officer detection</label>
     <label>Retention, days <input type="text" name="retention_days" value="{{ form.retention_days }}"></label>
   </fieldset>
   </fieldset>
   {% if is_admin %}<div class="row"><button class="ok" type="submit">Save</button></div>{% endif %}
-  <p class="stat">Changes reach the edge with its next heartbeat; a running camera applies them when it next starts.</p>
+  <p class="stat">Changes reach the edge with its next heartbeat, and a running camera restarts with them.</p>
 </form>
 {% else %}
 {% if is_admin and camera_obj.source != 'ui' %}
