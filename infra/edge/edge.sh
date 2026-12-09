@@ -247,6 +247,16 @@ for line in text.splitlines():
 # The cron line for this site: hourly at a minute of its own, so sites do not
 # all pull at once, with the PATH that found docker here (cron's is minimal).
 CRON_MARK="# lechuza-edge-autoupdate"
+
+# The path is written into a crontab line inside single quotes: refuse one
+# that would end the quotes or the line (cron reads % as a newline).
+cron_path_ok() {
+  case "$HERE" in
+    *"'"* | *%* | *'
+'*) die "the site directory's path has a quote, a % or a newline in it; cron cannot run it" ;;
+  esac
+}
+
 cron_line() {
   minute=$(($(printf '%s' "$HERE" | cksum | cut -d ' ' -f 1) % 60))
   docker_dir="$(dirname "$(command -v docker)")"
@@ -254,8 +264,27 @@ cron_line() {
     "$minute" "$docker_dir" "$HERE" "$CRON_MARK" "$HERE"
 }
 
+# This site's line ends with the mark and its path. The whole ending is
+# compared: a substring match would also take /srv/site2's line for /srv/site.
+cron_mine() {
+  case "$1" in
+    *"$CRON_MARK $HERE") return 0 ;;
+  esac
+  return 1
+}
+
 # The crontab without this site's line.
-cron_others() { crontab -l 2>/dev/null | grep -vF "$CRON_MARK $HERE" || true; }
+cron_others() {
+  crontab -l 2>/dev/null | while IFS= read -r line || [ -n "$line" ]; do
+    cron_mine "$line" || printf '%s\n' "$line"
+  done
+}
+
+cron_on() {
+  crontab -l 2>/dev/null | while IFS= read -r line || [ -n "$line" ]; do
+    if cron_mine "$line"; then echo on; fi
+  done | grep -q on
+}
 
 # Replace the crontab with $1, read in full first: a crontab that wrote while
 # it was still being listed would lose the other lines.
@@ -266,6 +295,7 @@ cmd_autoupdate() {
   case "${1:-status}" in
     on)
       need_docker
+      cron_path_ok
       case "$(val EDGE_IMAGE .env)" in
         *.dkr.ecr.*:stable) ;;
         *.dkr.ecr.*) warn "EDGE_IMAGE does not end in :stable; it updates only when that tag moves" ;;
@@ -284,7 +314,7 @@ cmd_autoupdate() {
       echo "Off. The edge keeps running the image it has."
       ;;
     status)
-      if crontab -l 2>/dev/null | grep -qF "$CRON_MARK $HERE"; then
+      if cron_on; then
         echo "autoupdate: on (hourly)"
       else
         echo "autoupdate: off"

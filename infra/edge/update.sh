@@ -12,8 +12,10 @@
 # ./edge.sh stop, or retired by MOVING.md, stays stopped, so two boxes never
 # post the same cameras. It does nothing with AUTOUPDATE=off in .env, with an
 # image built on the box (lechuza-edge:local), or while another run holds the
-# lock. An image that fails its health check is recorded in .hold and skipped
-# until a newer one is published. Each run appends to autoupdate.log.
+# lock. A new image is watched for HEALTH_WAIT_S: it has to stay up, without a
+# watchdog restart, and report healthy at the end. One that does not is
+# recorded in .hold and skipped until a newer one is published. Each run
+# appends to autoupdate.log.
 set -eu
 cd "$(dirname "$0")"
 
@@ -24,15 +26,24 @@ case "${1:-}" in
   *) echo "usage: ./update.sh [--auto]" >&2; exit 2 ;;
 esac
 
-# How long a new image has to report healthy: the image's start period is
-# 180 s and its check runs every 30 s, so a healthy edge shows it within 4 min.
-HEALTH_WAIT_S="${HEALTH_WAIT_S:-300}"
+# How long a new image is watched before it is kept. The whole time, not until
+# the first healthy report: the agent reports healthy from its first seconds,
+# while its watchdog only checks for frames after startup_grace_s (180 s) and
+# exits for a stream silent no_frames_s (300 s). An image that cannot decode
+# the cameras therefore fails 5 to 8 minutes in (edge/config.py WatchdogConfig).
+# The wait also outlasts a health file left on the volume by the old container,
+# which the image's check stops trusting after 60 s.
+HEALTH_WAIT_S="${HEALTH_WAIT_S:-540}"
 HEALTH_POLL_S="${HEALTH_POLL_S:-10}"
 LOG=autoupdate.log
 LOG_KEEP=2000
 LOCK=.autoupdate.lock
 HOLD=.hold
-PREVIOUS=lechuza-edge:previous
+# One per site directory: two sites on a box must not restore each other's.
+PREVIOUS="lechuza-edge:previous-$(printf '%s' "$PWD" | cksum | cut -d ' ' -f 1)"
+# The AWS CLI by digest (2.22.0, amd64 and arm64): it is handed the pull key
+# on every run, so a tag moved on Docker Hub must not change what runs.
+AWS_CLI=amazon/aws-cli@sha256:de60944022e023e69cc50e3cfc91766d0788c27586b01fb77806bc435b484a35
 
 val() { sed -n "s/^$1=//p" "$2" | tail -n 1; }
 say() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*"; }
@@ -44,12 +55,14 @@ say() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*"; }
 image="$(val EDGE_IMAGE .env)"
 registry="${image%%/*}"
 
+# The key reaches the CLI through the environment, by name: a value on
+# docker's command line would show in `ps` to every user of the box.
 login() {
-  docker run --rm \
-    -e AWS_ACCESS_KEY_ID="$(val ECR_ACCESS_KEY_ID pull.env)" \
-    -e AWS_SECRET_ACCESS_KEY="$(val ECR_SECRET_ACCESS_KEY pull.env)" \
-    -e AWS_DEFAULT_REGION="$(val ECR_REGION pull.env)" \
-    amazon/aws-cli:2.22.0 ecr get-login-password |
+  AWS_ACCESS_KEY_ID="$(val ECR_ACCESS_KEY_ID pull.env)" \
+    AWS_SECRET_ACCESS_KEY="$(val ECR_SECRET_ACCESS_KEY pull.env)" \
+    AWS_DEFAULT_REGION="$(val ECR_REGION pull.env)" \
+    docker run --rm -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION \
+    "$AWS_CLI" ecr get-login-password |
     docker login --username AWS --password-stdin "$registry" >/dev/null
 }
 
@@ -116,24 +129,25 @@ say "updating $running -> $latest"
 docker tag "$running" "$PREVIOUS"
 docker compose up -d --remove-orphans edge
 
-# Healthy, and not restarted by its watchdog while starting: then it stays.
+# Watched for the whole wait: gone, unhealthy or restarted by its watchdog at
+# any point fails it at once, and it is kept only if it is healthy at the end.
 new="$(docker compose ps --quiet edge)"
 waited=0
-state=starting
+state="starting 0"
 while [ "$waited" -lt "$HEALTH_WAIT_S" ]; do
   sleep "$HEALTH_POLL_S"
   waited=$((waited + HEALTH_POLL_S))
   state="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}}' "$new" 2>/dev/null || echo "gone 0")"
   case "$state" in
-    "healthy 0")
-      rm -f "$HOLD"
-      docker image prune -f >/dev/null
-      say "updated: $latest is healthy"
-      exit 0
-      ;;
     unhealthy* | gone* | *" "[1-9]*) break ;;
   esac
 done
+if [ "$state" = "healthy 0" ]; then
+  rm -f "$HOLD"
+  docker image prune -f >/dev/null
+  say "updated: $latest stayed healthy for ${waited}s"
+  exit 0
+fi
 
 say "rolling back: $latest was '$state' after ${waited}s; it is held until a newer image is published"
 echo "$latest" >"$HOLD"

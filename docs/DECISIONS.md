@@ -1413,11 +1413,19 @@ on their own, within a day at most.
 - A run never starts an edge that is stopped. A box stopped by hand or
   retired by `MOVING.md` would otherwise come back and post the same
   cameras twice.
-- A new image must report healthy within 5 minutes with no watchdog
-  restart, or the run restores the previous image and holds the new one
-  back until a newer one is released. The check is the image's own
-  `edge health`, so an image that starts but misbehaves (drops events,
-  sends wrong alerts) is not caught.
+- A new image is watched for 9 minutes and must stay up with no
+  watchdog restart and be healthy at the end, or the run restores the
+  previous image and holds the new one back until a newer one is
+  released. The first healthy report is not enough: the agent reports
+  healthy within seconds, and its watchdog exits for a silent stream
+  only after `startup_grace_s` plus `no_frames_s` (5 to 8 minutes). The
+  check is the image's own `edge health`, so an image that starts but
+  misbehaves (drops events, sends wrong alerts) is not caught.
+- The hourly job handles the ECR pull key, so `update.sh` passes it to
+  the AWS CLI through the environment, off the command line, and runs
+  the CLI image by digest.
+- `:stable` is not signed. Verifying a signature on the box needs a new
+  tool there (cosign); left for the owner to decide.
 - The heartbeat's `agent.version` now carries the commit
   (`0.1.0+564c992`), so `python -m api.agents list` shows which build
   each site runs. No new data leaves the site.

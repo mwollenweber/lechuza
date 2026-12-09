@@ -174,19 +174,38 @@ its own:
 
 `on` adds one line to the user's crontab, which runs `./update.sh --auto`.
 A run pulls `:stable` and, when it is a new image, keeps the running one
-as `lechuza-edge:previous`, recreates the edge, and waits up to 5 minutes
-for it to report healthy without a watchdog restart. If it does not, the
-run puts the previous image back and writes the new one's ID to `.hold`;
-later runs skip that image until a newer one is released. A new image
-reaches every site within an hour of the deploy, while the box is awake.
+as `lechuza-edge:previous-<n>` (a number of the site directory's own),
+recreates the edge, and watches it for 9 minutes. That is the whole wait
+and not the first healthy report: the watchdog only gives up on a camera
+that sends no frames after 5 to 8 minutes. The new image has to stay up,
+with no watchdog restart, and report healthy at the end. If it does not,
+the run puts the previous image back and writes the new one's ID to
+`.hold`; later runs skip that image until a newer one is released. A new
+image reaches every site within an hour of the deploy, while the box is
+awake.
 
 A run does nothing when the edge is not running (stopped by hand or
 retired, so a run never starts a second box on the same cameras), with
 `AUTOUPDATE=off` in `.env`, or for an image built on the box. Each run
 appends a line or two to `autoupdate.log` in the site directory, kept to
-its last 2,000 lines. After a rollback the edge runs
-`lechuza-edge:previous`; `./edge.sh restart` would start the held image
-again, so leave it until a newer one is released or pin a commit tag.
+its last 2,000 lines. After a rollback the edge runs the
+`lechuza-edge:previous-<n>` image; `./edge.sh restart` would start the
+held image again, so leave it until a newer one is released or pin a
+commit tag.
+
+What the gate does not cover:
+
+- An image that stays up and healthy but misbehaves (drops events, sends
+  wrong alerts) is kept.
+- Nothing verifies who built `:stable`. A site trusts whatever the tag
+  names in ECR, so the controls are who may push to `main` and who may
+  write to the edge repository (`infra/aws/terraform/github.tf`).
+- `:stable` moves only when a deploy from GitHub succeeds. Rolling the
+  API back by hand with `infra/aws/deploy.sh` leaves the sites on the
+  newer commit; pin them or redeploy the older commit from the Actions
+  tab.
+- ECR keeps the last ten tagged images. A site pinned to a commit tag
+  cannot pull it again after ten more deploys.
 
 The edge reports the commit it was built from with each heartbeat;
 `python -m api.agents list` on the API host shows it beside "last seen".
