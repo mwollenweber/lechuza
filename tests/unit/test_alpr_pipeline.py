@@ -21,8 +21,9 @@ from edge.capture import CapturedFrame
 from edge.config import AlprConfig
 from edge.hotlist import HotlistWatcher
 from edge.parking_store import ParkedCarStore
-from vision.alpr import RawPlate
+from vision.alpr import Box, RawPlate
 from vision.image import decode_jpeg
+from vision.text import TextRead
 
 
 def _frame(seq: int) -> NDArray[np.uint8]:
@@ -422,3 +423,117 @@ def test_unreadable_parked_store_does_not_stop_the_worker(tmp_path: Path) -> Non
     (tmp_path / "alpr" / "front" / "parked.db").write_bytes(b"not a database" * 100)
     _, motions = _parked_run(tmp_path, 1000.0)
     assert motions == ["parked"]
+
+
+class LegendReader:
+    """A text reader that returns the same lines for every plate crop."""
+
+    def __init__(self, *lines: str) -> None:
+        self.lines = lines
+        self.widths: list[int] = []
+
+    def read(self, image: NDArray[np.uint8]) -> list[TextRead]:
+        self.widths.append(image.shape[1])
+        return [
+            TextRead(text, 0.9, Box(0, i * 20, 10, i * 20 + 10))
+            for i, text in enumerate(self.lines)
+        ]
+
+
+def _run(worker: AlprWorker, frames: int = 10) -> list[dict[str, object]]:
+    assert worker._load()
+    events = []
+    for seq in range(1, frames):
+        events += worker.process(CapturedFrame(_frame(seq), 1000.0 + seq, float(seq), seq))
+    return [json.loads((e.directory / "event.json").read_text()) for e in events]
+
+
+def _legend_worker(
+    tmp_path: Path, text: str, reader: LegendReader, **government: object
+) -> AlprWorker:
+    config = AlprConfig(max_missed_frames=2, min_hits=2, every_nth_frame=1, government=government)  # type: ignore[arg-type]
+    return AlprWorker(
+        "front",
+        config,
+        lambda: None,
+        PlateEventStore(tmp_path / "alpr", "front"),
+        backend_factory=lambda _c: MovingPlateBackend(frames=5, text=text),
+        legend_factory=lambda _c: reader,
+    )
+
+
+def test_public_plate_is_named_on_its_event(tmp_path: Path) -> None:
+    reader = LegendReader("Louisiana", "PUBLIC", "123456")
+    worker = _legend_worker(tmp_path, "123456", reader)
+    (record,) = _run(worker)
+    assert record["plate"]["text"] == "123456"  # type: ignore[index]
+    assert record["plate_class"] == {
+        "kind": "public",
+        "legend": "PUBLIC",
+        "evidence": "legend",
+        "confidence": 0.9,
+        "serial_fits": True,
+        "police": True,
+        "reads": [
+            {"text": "Louisiana", "confidence": 0.9},
+            {"text": "PUBLIC", "confidence": 0.9},
+            {"text": "123456", "confidence": 0.9},
+        ],
+    }
+    assert reader.widths == [480]  # read once, on the best crop, enlarged
+    assert worker.stats().government_plates == 1
+
+
+def test_public_plate_is_not_police_when_the_camera_says_so(tmp_path: Path) -> None:
+    reader = LegendReader("PUBLIC")
+    (record,) = _run(_legend_worker(tmp_path, "123456", reader, police=["state_police"]))
+    assert record["plate_class"]["kind"] == "public"  # type: ignore[index]
+    assert record["plate_class"]["police"] is False  # type: ignore[index]
+
+
+def test_ordinary_plate_carries_no_class(tmp_path: Path) -> None:
+    worker = _legend_worker(tmp_path, "LA12345", LegendReader("Louisiana"))
+    (record,) = _run(worker)
+    assert "plate_class" not in record
+    assert worker.stats().government_plates == 0
+
+
+def test_short_state_police_serial_is_kept_when_the_plate_reads_state_police(
+    tmp_path: Path,
+) -> None:
+    worker = _legend_worker(tmp_path, "A12", LegendReader("A 12", "STATE POLICE"))
+    (record,) = _run(worker)
+    assert record["plate"]["text"] == "A12"  # type: ignore[index]
+    assert record["plate_class"]["kind"] == "state_police"  # type: ignore[index]
+    assert record["plate_class"]["police"] is True  # type: ignore[index]
+    assert worker.stats().rejected == 0
+
+
+def test_short_read_without_the_legend_is_still_rejected(tmp_path: Path) -> None:
+    worker = _legend_worker(tmp_path, "A12", LegendReader("Louisiana"))
+    assert not _run(worker)
+    assert worker.stats().rejected == 5
+
+
+def test_government_plates_off_reads_no_legend(tmp_path: Path) -> None:
+    reader = LegendReader("PUBLIC")
+    (record,) = _run(_legend_worker(tmp_path, "123456", reader, enabled=False))
+    assert "plate_class" not in record
+    assert not reader.widths
+
+
+def test_legend_reader_that_fails_to_load_leaves_plates_read(tmp_path: Path) -> None:
+    def broken(_config: object) -> LegendReader:
+        raise RuntimeError("no model")
+
+    config = AlprConfig(max_missed_frames=2, min_hits=2, every_nth_frame=1)
+    worker = AlprWorker(
+        "front",
+        config,
+        lambda: None,
+        PlateEventStore(tmp_path / "alpr", "front"),
+        backend_factory=lambda _c: MovingPlateBackend(frames=5, text="123456"),
+        legend_factory=broken,  # type: ignore[arg-type]
+    )
+    (record,) = _run(worker)
+    assert "plate_class" not in record
