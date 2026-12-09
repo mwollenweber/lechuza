@@ -80,6 +80,26 @@ jobs:
             exit 1
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      # A Deploy run can finish as a success with every job skipped: CI run by
+      # hand, or on a pull request from a branch named main. Only a run whose
+      # deploy job succeeded put the commit on the API.
+      - id: deployed
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          # The name of deploy.yml's deploy job.
+          JOB: Deploy to AWS
+        run: |
+          set -o pipefail
+          result="$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" |
+            jq -r --arg job "$JOB" '[.jobs[] | select(.name == $job) | .conclusion] | first // "missing"')"
+          if [ "$result" = success ]; then
+            echo "ok=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Nothing deployed::Deploy run $RUN_ID did not deploy (its $JOB job: $result), so there is nothing to release."
+          fi
       # The repository and the role come from Terraform's edge.tf and github.tf.
       # Until both are applied there is nothing to release to: say so and
       # leave the sites as they are.
@@ -98,7 +118,9 @@ jobs:
       # GitHub creates an environment a job names when it does not exist, with
       # no protection. Refuse to release through one that asks for no approval.
       - id: gate
-        if: steps.aws.outputs.repo != '' && steps.aws.outputs.role != ''
+        if: >-
+          (github.event_name == 'workflow_dispatch' || steps.deployed.outputs.ok == '1') &&
+          steps.aws.outputs.repo != '' && steps.aws.outputs.role != ''
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -153,6 +175,9 @@ jobs:
           tags: |
             ${{ env.REPO }}:${{ steps.tag.outputs.tag }}
             ${{ env.REPO }}:stable
-          cache-from: type=gha,scope=edge-multiarch
-          cache-to: type=gha,mode=max,scope=edge-multiarch
+          # The cache lives in the edge repository, which only this job can
+          # write. A GitHub Actions cache would not do: any job that runs on
+          # main can write any of its keys, outside this approval.
+          cache-from: type=registry,ref=${{ env.REPO }}:buildcache
+          cache-to: type=registry,ref=${{ env.REPO }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true
       - run: echo "edge ${{ steps.tag.outputs.tag }} released as $REPO:stable" >> "$GITHUB_STEP_SUMMARY"

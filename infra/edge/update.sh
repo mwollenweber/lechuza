@@ -14,8 +14,9 @@
 # image built on the box (lechuza-edge:local), or while another run holds the
 # lock. A new image is watched for HEALTH_WAIT_S: it has to stay up, without a
 # watchdog restart, and report healthy at the end. One that does not is
-# recorded in .hold and skipped until a newer one is published. Each run
-# appends to autoupdate.log.
+# recorded in .hold and skipped until a newer one is published. A run that
+# is stopped while it watches (a reboot, a power cut) leaves .pending behind,
+# and the next run finishes the check. Each run appends to autoupdate.log.
 set -eu
 cd "$(dirname "$0")"
 
@@ -39,6 +40,8 @@ LOG=autoupdate.log
 LOG_KEEP=2000
 LOCK=.autoupdate.lock
 HOLD=.hold
+# The image a run has started and not yet finished checking.
+PENDING=.pending
 # One per site directory: two sites on a box must not restore each other's.
 PREVIOUS="lechuza-edge:previous-$(printf '%s' "$PWD" | cksum | cut -d ' ' -f 1)"
 # The AWS CLI by digest (2.22.0, amd64 and arm64): it is handed the pull key
@@ -113,6 +116,59 @@ if [ -z "$container" ]; then
 fi
 
 running="$(docker inspect --format '{{.Image}}' "$container")"
+
+# Put the previous image back and hold $1 until a newer one is released. The
+# hold is written first: a run stopped before the edge is back finds it.
+roll_back() {
+  echo "$1" >"$HOLD"
+  EDGE_IMAGE="$PREVIOUS" docker compose up -d --remove-orphans edge
+  rm -f "$PENDING"
+  say "rolled back to $PREVIOUS"
+  exit 1
+}
+
+# Watch container $1, running image $2, for the whole wait: gone, unhealthy or
+# restarted by its watchdog at any point fails it at once, and it is kept only
+# if it is healthy at the end.
+watch_new() {
+  waited=0
+  state="starting 0"
+  while [ "$waited" -lt "$HEALTH_WAIT_S" ]; do
+    sleep "$HEALTH_POLL_S"
+    waited=$((waited + HEALTH_POLL_S))
+    state="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}}' "$1" 2>/dev/null || echo "gone 0")"
+    case "$state" in
+      unhealthy* | gone* | *" "[1-9]*) break ;;
+    esac
+  done
+  if [ "$state" = "healthy 0" ]; then
+    rm -f "$HOLD" "$PENDING"
+    docker image prune -f >/dev/null
+    say "updated: $2 stayed healthy for ${waited}s"
+    exit 0
+  fi
+  say "rolling back: $2 was '$state' after ${waited}s; it is held until a newer image is published"
+  roll_back "$2"
+}
+
+# A run stopped while it watched a new image left .pending behind, and that
+# image now runs unchecked: say after a reboot, which Docker restarts it from.
+# Check it again, or finish putting the previous image back if it had already
+# failed. If the edge runs something else, a person has changed it since.
+if [ -f "$PENDING" ]; then
+  pending="$(cat "$PENDING")"
+  if [ "$pending" = "$running" ]; then
+    if [ -f "$HOLD" ] && [ "$(cat "$HOLD")" = "$pending" ]; then
+      say "rolling back: an earlier run failed $pending and stopped before the previous image was back"
+      roll_back "$pending"
+    fi
+    say "an earlier run stopped while it checked $pending; checking it again"
+    watch_new "$container" "$pending"
+  fi
+  say "dropping $PENDING: the edge runs $running, not $pending"
+  rm -f "$PENDING"
+fi
+
 login
 docker compose pull --quiet edge
 latest="$(docker image inspect --format '{{.Id}}' "$image")"
@@ -127,30 +183,6 @@ fi
 
 say "updating $running -> $latest"
 docker tag "$running" "$PREVIOUS"
+echo "$latest" >"$PENDING"
 docker compose up -d --remove-orphans edge
-
-# Watched for the whole wait: gone, unhealthy or restarted by its watchdog at
-# any point fails it at once, and it is kept only if it is healthy at the end.
-new="$(docker compose ps --quiet edge)"
-waited=0
-state="starting 0"
-while [ "$waited" -lt "$HEALTH_WAIT_S" ]; do
-  sleep "$HEALTH_POLL_S"
-  waited=$((waited + HEALTH_POLL_S))
-  state="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}}' "$new" 2>/dev/null || echo "gone 0")"
-  case "$state" in
-    unhealthy* | gone* | *" "[1-9]*) break ;;
-  esac
-done
-if [ "$state" = "healthy 0" ]; then
-  rm -f "$HOLD"
-  docker image prune -f >/dev/null
-  say "updated: $latest stayed healthy for ${waited}s"
-  exit 0
-fi
-
-say "rolling back: $latest was '$state' after ${waited}s; it is held until a newer image is published"
-echo "$latest" >"$HOLD"
-EDGE_IMAGE="$PREVIOUS" docker compose up -d --remove-orphans edge
-say "rolled back to $running"
-exit 1
+watch_new "$(docker compose ps --quiet edge)" "$latest"

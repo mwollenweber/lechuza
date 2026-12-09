@@ -320,6 +320,7 @@ cmd_autoupdate() {
         echo "autoupdate: off"
       fi
       if [ "$(val AUTOUPDATE .env)" = off ]; then echo "AUTOUPDATE=off in .env: runs are paused"; fi
+      if [ -f .pending ]; then echo "not yet checked (the next run checks it): $(cat .pending)"; fi
       if [ -f .hold ]; then echo "held back (failed its health check): $(cat .hold)"; fi
       if [ -f autoupdate.log ]; then tail -n 5 autoupdate.log; fi
       ;;

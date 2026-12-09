@@ -370,7 +370,9 @@ The trust policy names the repository by its immutable OIDC subject
 ### Releasing to edge sites
 
 A deploy that succeeds starts `.github/workflows/release-edge.yml` for
-the commit it rolled out. The run waits in the Actions tab for a reviewer
+the commit it rolled out. A Deploy run whose `Deploy to AWS` job did not
+succeed, such as one started by CI run by hand, where every job is
+skipped, offers nothing. The run waits in the Actions tab for a reviewer
 ("Review deployments"); approved, it builds the edge image and moves
 `:stable`, which sites with `./edge.sh autoupdate on` pull within the hour
 (`infra/edge/README.md`). Rejected or left alone, it changes nothing, and
@@ -381,7 +383,11 @@ with that commit.
 The approval is enforced in AWS. Only the `lechuza-github-edge-release`
 role may write the edge repository from GitHub, and it trusts only jobs
 in the `edge-release` environment, which requires a reviewer and allows
-only `main`. The deploy role above cannot write there.
+only `main`. The deploy role above cannot write there. The build cache is
+the `:buildcache` tag in the same repository, which only that role can
+write; a GitHub Actions cache would let any job on `main` change what the
+release builds from. It is one of the ten tagged images the lifecycle
+policy keeps.
 
 Not set up yet. In this order, since GitHub creates an environment a job
 names when it does not exist, without protection:

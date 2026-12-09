@@ -173,6 +173,7 @@ def test_a_new_image_that_comes_up_healthy_stays(site: Site) -> None:
     assert tagged == [["tag", OLD, site.previous()]]
     assert f"updated: {NEW} stayed healthy" in site.log()
     assert not (site.dir / ".hold").exists()
+    assert not (site.dir / ".pending").exists()
 
 
 def test_a_new_image_is_watched_for_the_whole_wait(site: Site) -> None:
@@ -225,6 +226,61 @@ def test_a_new_image_that_fails_is_rolled_back_and_held(site: Site, health: list
     assert site.run("update.sh", "--auto").returncode == 0
     assert all(c["args"][:2] != ["compose", "up"] for c in site.calls()[calls:])
     assert "failed its health check before" in site.log()
+
+
+def test_a_new_image_is_marked_pending_before_it_starts(site: Site) -> None:
+    # A run stopped during the watch must leave a trace the next run can find.
+    site.state(pulled=NEW, health=["healthy 0"])
+    (site.root / "bin" / "sleep").write_text(
+        '#!/bin/sh\ncat "$PWD/.pending" >>"$MOCK_ROOT/pending-seen" 2>/dev/null\n'
+    )
+    assert site.run("update.sh", "--auto").returncode == 0, site.log()
+    assert NEW in (site.root / "pending-seen").read_text()
+    assert not (site.dir / ".pending").exists()
+
+
+def test_an_interrupted_check_is_finished_by_the_next_run(site: Site) -> None:
+    # Rebooted during the watch: Docker restarted the new image, unchecked.
+    (site.dir / ".pending").write_text(NEW + "\n")
+    site.state(running_image=NEW, pulled=NEW, health=["healthy 0"])
+    result = site.run("update.sh", "--auto")
+    assert result.returncode == 0, site.log()
+    assert "checking it again" in site.log()
+    assert site.ups() == []
+    assert not any(c["args"][:2] == ["compose", "pull"] for c in site.calls())
+    assert not (site.dir / ".pending").exists()
+
+
+def test_an_interrupted_check_that_fails_rolls_back(site: Site) -> None:
+    (site.dir / ".pending").write_text(NEW + "\n")
+    site.state(running_image=NEW, pulled=NEW, health=["healthy 0", "starting 1"])
+    assert site.run("update.sh", "--auto").returncode == 1
+    assert site.ups() == [site.previous()]
+    assert (site.dir / ".hold").read_text().strip() == NEW
+    assert not (site.dir / ".pending").exists()
+
+
+def test_a_rollback_stopped_halfway_is_finished(site: Site) -> None:
+    # The image had failed and was held, but the run stopped before the previous one was back.
+    (site.dir / ".pending").write_text(NEW + "\n")
+    (site.dir / ".hold").write_text(NEW + "\n")
+    site.state(running_image=NEW, pulled=NEW, health=["healthy 0"])
+    assert site.run("update.sh", "--auto").returncode == 1
+    assert site.ups() == [site.previous()]
+    assert not any(
+        c["args"][:1] == ["inspect"] and "{{.Image}}" not in c["args"] for c in site.calls()
+    )
+    assert not (site.dir / ".pending").exists()
+
+
+def test_a_stale_pending_mark_is_dropped(site: Site) -> None:
+    # Someone put another image on the box since: the mark no longer applies.
+    (site.dir / ".pending").write_text(NEW + "\n")
+    site.state(running_image=OLD, pulled=OLD)
+    assert site.run("update.sh", "--auto").returncode == 0, site.log()
+    assert "dropping .pending" in site.log()
+    assert f"up to date: {OLD}" in site.log()
+    assert not (site.dir / ".pending").exists()
 
 
 def test_a_newer_image_than_the_held_one_is_tried(site: Site) -> None:
