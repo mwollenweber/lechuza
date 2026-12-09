@@ -59,5 +59,19 @@
     };
     select.addEventListener('change', show);
     show();
+
+    // A public stream watches passers-by, so face recognition starts off for
+    // the adapters a checkbox names, as the edge does for a config-file camera.
+    // Only an adapter change moves it, and only until the operator sets it:
+    // a form shown again after an error keeps what was submitted.
+    const face = select.form.querySelector('[data-face-off-for]');
+    if (face) {
+      const offFor = face.dataset.faceOffFor.split(' ');
+      let touched = false;
+      face.addEventListener('change', () => { touched = true; });
+      select.addEventListener('change', () => {
+        if (!touched) face.checked = !offFor.includes(select.value);
+      });
+    }
   }
 })();

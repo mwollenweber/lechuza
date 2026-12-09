@@ -24,7 +24,7 @@
     </label>
     <label class="check"><input type="checkbox" name="analytics_alpr" value="1" {{ 'checked' if form.analytics_alpr in ('1', 'on', 'true') else '' }}> Plate recognition (off by default)</label>
     <label class="check"><input type="checkbox" name="face_cluster_unknowns" value="1" {{ 'checked' if form.face_cluster_unknowns in ('1', 'on', 'true') else '' }}> Group unknown faces into auto identities (keeps embeddings of unenrolled people for a limited time; off by design)</label>
-    <label class="check"><input type="checkbox" name="analytics_face" value="1" {{ 'checked' if form.analytics_face in ('1', 'on', 'true') else '' }}> Face recognition (on by default)</label>
+    <label class="check"><input type="checkbox" name="analytics_face" value="1" data-face-off-for="youtube" {{ 'checked' if form.analytics_face in ('1', 'on', 'true') else '' }}> Face recognition (on by default; off by default for a YouTube live stream)</label>
     <label>Retention, days <input type="text" name="retention_days" value="{{ form.retention_days }}"></label>
   </fieldset>
   <div class="row">

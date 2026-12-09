@@ -443,6 +443,9 @@ class CameraForm(BaseModel):
             "face_cluster_unknowns": "",
             "agent_id": "",
         }
+        if raw.get("adapter") == "youtube":
+            # A public stream watches passers-by; faces start off, as on the edge.
+            defaults["analytics_face"] = ""
         return {**defaults, **raw}
 
     @classmethod

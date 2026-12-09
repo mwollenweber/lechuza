@@ -223,6 +223,9 @@ Things to know:
   [yt-dlp](https://github.com/yt-dlp/yt-dlp) and reads HLS video from
   `*.googlevideo.com`, so it needs outbound HTTPS and Google sees the
   edge's address.
+- Face recognition is off unless asked for: set `analytics.face: true`
+  in the config file, or tick the box on the form, which starts unticked
+  for a YouTube stream.
 - One rendition is read, so detection, plates and faces all use it.
 - Face recognition is off unless `analytics.face: true` is set in the
   config file, as for EarthCam. The onboarding form has its own
