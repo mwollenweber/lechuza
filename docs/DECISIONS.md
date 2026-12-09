@@ -1421,10 +1421,110 @@ person and on their identities.
   `vehicle-2.jpg` to `vehicle-4.jpg`. The API stores their keys in
   `event.more_s3_keys` (migration 0022), the event page shows them in a
   strip under the crop, and deleting the event or its retention removes
-  them with it. Visitors are sent them through the API under the same
-  daily byte limit as every other image.
+  them with it. Visitors are sent images through the API under a daily
+  byte limit, so a visitor's strip is numbered links that load a picture
+  only on a click; signed-in accounts see the pictures inline.
 - Retention: a police vehicle event stores up to three more crops than
   before, for the same time. Officer events keep one picture.
 - An edge that runs this against an API from before migration 0022 has
   the extra names refused (422) by `/v1/agent/uploads`; it then sends the
   event with the best picture alone, so nothing waits in the spool.
+
+## 2026-12-09 Government plates: the legend on a State Police or a public plate makes a police sighting
+
+The owner asked for Louisiana police and government plates to be
+researched and for plate sightings that match to be tagged police: State
+Police units carry a "state police" plate and many police vehicles a
+"public" one.
+
+What the research found. The source pages could not be opened from the
+development container (its network allows no such hosts), so every item
+rests on the search engine's excerpt of the page, and none was checked
+against a photograph or a real plate.
+
+- State law requires vehicles of the state and its political subdivisions
+  to bear a public plate and the owning body's name on the vehicle
+  ([R.S. 49:121](https://legis.la.gov/Legis/Law.aspx?d=103503); the
+  Legislative Auditor's
+  [FAQ](https://app.lla.state.la.us/llala.nsf/vwFAQsGovernmentFAQNew/6EC345424967F7F38625884D00587B3C)
+  says the name goes on the front doors). The excerpt says the statute
+  exempts some vehicles and names the governor's and statewide elected
+  officials'. Whether it exempts unmarked law enforcement vehicles was not
+  confirmed.
+- State agencies, political subdivisions and volunteer fire departments
+  may be issued a public plate or a private one for a car, truck, school
+  bus or trailer; public plates issued since 1975 stay valid; there is no
+  public motorcycle plate
+  ([OMV policy 22.00](https://public.powerdms.com/ladpsc/documents/370988)).
+  So a government vehicle, a police one included, may carry an ordinary
+  plate, and a police motorcycle always does.
+- The public plate's serial is six digits
+  ([SCS Software forum](https://forum.scssoft.com/viewtopic.php?t=286519&start=10),
+  user-written). PUBLIC is stacked vertically to the left of the serial;
+  plates numbered below 100000 had it stacked diagonally
+  ([licenseplates.cc](https://licenseplates.cc/LA), a hobbyist site).
+- A State Police plate is the troop letter and the car number, "A-12"
+  (the same forum post). The 2026 plate has a badge at the left, the troop
+  letter and number embossed in dark blue, and "1936 90th ANNIVERSARY
+  2026" over STATE POLICE along the bottom
+  ([trooperplates.com](https://trooperplates.com/), a hobbyist site). No
+  State Police or OMV document describing the plate was found.
+- Nothing was found on a separate plate series for sheriffs or city
+  police. They are political subdivisions, so their marked vehicles fall
+  under the public plate rule.
+
+What was built on it.
+
+- The plate OCR reads the serial and nothing else, so the edge reads the
+  plate crop of each finished plate track with the scene text reader
+  already used for vehicle lettering, enlarged to 480 px wide
+  (`vision/govplates.py`, `alpr.government`). STATE and POLICE read on the
+  plate make a State Police plate. PUBLIC read as a word makes a public
+  plate; so do three or more of its letters read singly, top to bottom,
+  beside a six-digit serial, because the text reader finds lines and
+  returns a stacked word as a few single letters. On drawn plates it read
+  STATE POLICE at every size tried down to a 120 px crop, never read the
+  stacked PUBLIC as a word, and returned at most three of its letters
+  (P, U, B) from crops 260 px wide or more. Real plates under street
+  lighting will do worse. No camera footage of either plate was available.
+- A six-digit serial alone does not decide. Other states issue all-digit
+  plates and the serial is compared as read, before O, I and B are folded
+  onto digits. `public_serial_alone` turns it on for an owner who finds
+  the letters are never read.
+- A State Police serial is two to five characters and `plate_rules`
+  rejects anything under four. A read of a letter and one to four digits
+  that fails only for length has its legend read in that frame and is kept
+  when the plate reads STATE POLICE.
+- The edge sends `plate_class` on the plate event. The API tags the
+  sighting `state police plate` or `public plate` and, when the camera's
+  `alpr.government.police` lists the kind, makes it a police vehicle
+  sighting with reason `lsp_plate` or `public_plate`. Both kinds are
+  listed by default, as the owner asked.
+- A public plate does not mean police: the same series is on public works
+  trucks, school buses and fire engines. That half of the default will
+  call those police. It is recorded as its own reason so it can be told
+  apart and counted, the badge's title says so, a plate tagged
+  `not police` stops making police sightings, and a camera can drop
+  `public` from the list.
+- Like a sighting of a plate tagged `police`, these are plate reads and
+  take the plate verdicts, so they stay out of the police view's accuracy
+  figure, which measures the lettering and lights detector.
+- Revised after review the same day. The legend match has no position
+  check and the crop is padded by 15%, so STATE POLICE on a dealer's
+  frame or a sticker beside an ordinary plate would match: such a plate
+  is named and tagged but is police only when its serial is a letter and
+  one to four digits. Whether Louisiana issues a specialty plate that
+  reads STATE POLICE (a retired trooper or supporter plate) was not
+  checked; one with a serial of that format would be called a marked
+  unit. A lone digit no longer counts as a letter of the stacked PUBLIC.
+  The event keeps only the text lines the kind rests on, not everything
+  read on the crop. Too-short reads outside the zones are not read, the
+  legend's answer for a too-short text is reused while it stays in view
+  (a no after two frames), and a too-short track whose best crop does
+  not read STATE POLICE is dropped instead of stored as a plain plate.
+  The plate workers share one text reader per process behind a lock. A
+  plate tagged both `police` and `not police` keeps its stored sightings
+  police for the tag, as a new sighting would be.
+- Not done: no police alert is sent for these sightings (hot lists still
+  alert on the plate), and sightings stored before this change are not
+  reclassified, since their legends were never read.

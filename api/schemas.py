@@ -162,6 +162,27 @@ class LetteringIn(BaseModel):
         return _NOT_LETTERING.sub("", value).strip()[:MAX_LETTERING_CHARS].strip()
 
 
+class PlateClassIn(BaseModel):
+    """The edge's reading of the plate's legend: a State Police or a public plate.
+
+    ``police`` is the edge's setting for the kind (``alpr.government.police``):
+    whether a plate of this kind makes a police vehicle sighting.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    kind: Literal["state_police", "public"]
+    evidence: Literal["legend", "letters", "serial"] = "legend"
+    confidence: float = Field(default=0.0, ge=0, le=1)
+    police: bool = False
+    reads: list[LetteringIn] = Field(default_factory=list)
+
+    @field_validator("reads")
+    @classmethod
+    def _first_reads(cls, value: list[LetteringIn]) -> list[LetteringIn]:
+        return value[:MAX_POLICE_READS]
+
+
 class LightsIn(BaseModel):
     """What the edge measured on the vehicle's roof; see ``vision.police``."""
 
@@ -270,6 +291,8 @@ class EventIn(BaseModel):
     frame_seq: int = 0
     hits: int = 0
     plate: PlateIn | None = None
+    plate_class: PlateClassIn | None = None
+    """Set on a plate sighting whose plate the edge read as a government plate."""
     face: FaceIn | None = None
     police: PoliceIn | None = None
     reads: list[dict[str, object]] = Field(default_factory=list)
