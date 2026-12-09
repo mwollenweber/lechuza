@@ -67,3 +67,13 @@ def test_form_needs_a_video_for_youtube_and_keeps_refusing_links_elsewhere() -> 
         CameraForm.from_form(
             {"id": "street", "adapter": "youtube", "video_id": VIDEO_ID, "max_height": "90"}
         )
+
+
+def test_a_youtube_form_starts_with_faces_off() -> None:
+    assert CameraForm.blank(adapter="youtube")["analytics_face"] == ""
+    assert CameraForm.blank(adapter="dahua")["analytics_face"] == "1"
+    assert CameraForm.blank()["analytics_face"] == "1"
+
+
+def test_a_youtube_form_keeps_faces_the_operator_ticked() -> None:
+    assert CameraForm.blank(adapter="youtube", analytics_face="1")["analytics_face"] == "1"
