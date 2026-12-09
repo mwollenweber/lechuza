@@ -1603,8 +1603,11 @@ https://www.youtube.com/watch?v=xqdukYhcGEU as the example feed.
   timestamps, so YouTube reuses its `PacedCapture`: the same stream then
   read at a steady 30 fps.
 - **Faces off by default** in the config file, as for EarthCam: a public
-  stream usually watches passers-by. The onboarding form keeps its own
-  face checkbox, ticked by default as for every adapter.
+  stream usually watches passers-by. On the onboarding form, choosing
+  YouTube unticks the face checkbox unless the operator has already set
+  it. The server cannot tell an unticked box from an untouched one, so
+  this is done in the page script; without JavaScript the box keeps its
+  usual default, in plain view.
 - **Timeouts.** HLS reads get 20 s and opens 15 s (RTSP: 5 s each), and a
   YouTube reader gets 90 s to open and deliver a first frame before the
   supervisor calls it wedged.
@@ -1617,7 +1620,7 @@ https://www.youtube.com/watch?v=xqdukYhcGEU as the example feed.
   30 s, doubling to 15 min. No cookies or account are used.
 - **Onboarding.** The camera form offers the adapter. It takes the
   stream's link or its bare video ID and stores the ID, with the tallest
-  rendition to read, in two new `camera` columns (migration 0022). The
+  rendition to read, in two new `camera` columns (migration 0023). The
   form refuses URLs everywhere else because they can carry a password; a
   YouTube link is public, and only the 11-character ID is kept.
 - **Event times.** They are decode times, some tens of seconds after the

@@ -3,8 +3,8 @@
 A YouTube camera onboarded in the UI is known by its public video ID (the
 ``v=`` part of the watch URL) and the tallest rendition the edge may read.
 
-Revision ID: 0022
-Revises: 0021
+Revision ID: 0023
+Revises: 0022
 Create Date: 2026-12-09
 """
 
@@ -13,8 +13,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0022"
-down_revision = "0021"
+revision = "0023"
+down_revision = "0022"
 branch_labels = None
 depends_on = None
 
