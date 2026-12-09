@@ -561,9 +561,6 @@ async def camera_config_save(
             details = CameraDetailsForm.from_form(raw)
             queries.update_camera_details(session, camera_id, details.model_dump())
     except (ValidationError, ValueError) as exc:
-        # The boxes are shown as submitted: one left unticked is missing from
-        # the form, and must not come back ticked from the camera's saved row.
-        unticked = dict.fromkeys(CameraForm.BOXES, "")
         return _page(
             request,
             session,
@@ -572,7 +569,7 @@ async def camera_config_save(
             camera_obj=cam,
             section="config",
             agents=queries.agents(session),
-            form={**_form_values(cam), **unticked, **raw},
+            form={**_form_values(cam), **raw, **CameraForm.flags(raw)},
             error=_explain(exc),
         )
     return RedirectResponse(f"/camera/{camera_id}/config", status_code=303)
@@ -597,11 +594,15 @@ def _form_values(cam: Camera) -> dict[str, str]:
         device_id=cam.device_id,
         video_id=cam.video_id,
         max_height=str(cam.max_height),
+        earthcam_link=(
+            f"https://www.earthcam.com/{cam.page}/?cam={cam.cam}" if cam.page and cam.cam else ""
+        ),
         main_stream=cam.main_stream,
         retention_days=str(cam.retention_days),
         analytics_alpr="1" if cam.analytics_alpr else "",
         analytics_face="1" if cam.analytics_face else "",
         face_cluster_unknowns="1" if cam.face_cluster_unknowns else "",
+        analytics_police="1" if cam.analytics_police else "",
         agent_id=cam.agent_id or "",
     )
 
@@ -809,7 +810,7 @@ async def camera_create(
             "camera_new.html",
             title="Onboard a camera",
             agents=queries.agents(session),
-            form=CameraForm.blank(**raw),
+            form=CameraForm.blank(**{**raw, **CameraForm.flags(raw)}),
             nest_devices=devices,
             nest_error=nest_error,
             error=_explain(exc),

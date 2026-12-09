@@ -11,6 +11,7 @@ endpoint and handles shutdown.
 from __future__ import annotations
 
 import functools
+import json
 import logging
 import threading
 import time
@@ -94,6 +95,13 @@ edge container's ``stop_grace_period`` (infra/edge/compose.yml)."""
 ALERTS_STOP_S = 15.0
 """Seconds ``Agent.stop`` gives the dispatcher to deliver what is queued."""
 
+REGISTRY_FILE = "registry.json"
+"""The API's camera registry as last read, under the data dir.
+
+An edge that restarts while the API is out of reach starts its cameras from
+this file. It holds what ``GET /v1/agent/cameras`` returned: settings and the
+names of environment variables, never a secret."""
+
 EVENT_ROOTS = ("alpr", "faces", "police")
 """Directories under the data dir that hold ``<camera>/<event>/`` records, one per event kind."""
 
@@ -155,6 +163,16 @@ def build_adapter(config: CameraConfig, api: ApiConfig | None = None) -> CameraA
     if isinstance(config, YouTubeCameraConfig):
         return YouTubeCamera(config.id, config.video_id, max_height=config.max_height)
     assert_never(config)
+
+
+def _differs_only_in_labels(new: CameraConfig, old: CameraConfig) -> bool:
+    """True when two settings of one camera differ in name or location and nothing else."""
+    return new == old.model_copy(update={"name": new.name, "location": new.location})
+
+
+def _still_running(runner: CameraRunner) -> bool:
+    """True while a runner or one of its workers has not ended."""
+    return any(thread.is_alive() for thread in (runner, *runner.workers()))
 
 
 def camera_payload(config: CameraConfig) -> dict[str, object]:
@@ -501,6 +519,22 @@ class CameraRunner(threading.Thread):
     def request_stop(self) -> None:
         """Tell the runner to stop without waiting; it stops its workers as it ends."""
         self._stop.set()
+
+    def relabel(self, config: CameraConfig) -> None:
+        """Take a new name and location without restarting.
+
+        The workers that send alerts hold their own copy of both, so they are
+        given the new ones too.
+
+        Args:
+            config: The camera's settings, differing from the current ones in
+                name and location only.
+        """
+        self.config = config
+        for worker in (self.alpr, self.police, self.personnel):
+            if worker is not None:
+                worker.camera_name = config.name
+                worker.location = config.location.description
 
     def workers(self) -> list[threading.Thread]:
         """The analysis threads this camera runs (detection, ALPR, faces, police)."""
@@ -1135,6 +1169,16 @@ class Agent:
         self._from_file: frozenset[str] = frozenset(self._configs)
         self._disabled: set[str] = set()
         self._runners: dict[str, CameraRunner] = {}
+        self._stopping: dict[str, CameraRunner] = {}
+        """Runners told to stop that had not ended when the wait ran out. A
+        camera is not started again while its old runner is here and alive."""
+        self._refused: dict[str, object] = {}
+        """Each camera's registry settings as last refused, so the same
+        refusal is logged as an error once and not at every poll."""
+        self._registry_read = False
+        """Whether a registry has been applied, from the API or from the file."""
+        self._registry_saved = ""
+        """What ``REGISTRY_FILE`` was last written with, to write it only on a change."""
         for camera in config.cameras:
             self._runners[camera.id] = self._make_runner(camera)
         self.metrics: MetricsServer | None = None
@@ -1220,51 +1264,235 @@ class Agent:
             personnel_cooldown=self._personnel_cooldowns.setdefault(camera.id, AlertCooldown()),
         )
 
-    def apply_registry(self, registry: list[dict[str, object]]) -> None:
+    def apply_registry(self, registry: list[dict[str, object]], *, remember: bool = True) -> None:
         """Reconcile running cameras with the API's registry.
 
         A camera onboarded in the UI starts here; one disabled there stops;
-        one re-enabled starts again. Cameras from the config file keep their
-        local settings but obey the registry's enabled flag.
+        one re-enabled starts again. Editing a UI camera's settings restarts
+        it with the new ones, and a UI camera the registry no longer lists
+        (moved to another agent) stops and is forgotten. Cameras from the
+        config file keep their local settings but obey the registry's enabled
+        flag.
 
         Args:
             registry: Rows from ``GET /v1/agent/cameras``.
+            remember: Keep the rows in ``REGISTRY_FILE`` for the next start;
+                false when they were read from that file.
         """
         if self._stop.is_set():
             return
+        listed: set[str] = set()
         for row in registry:
-            camera_id = str(row.get("id", ""))
-            enabled = bool(row.get("enabled", True))
+            listed.add(str(row.get("id", "")))
             with self._lock:
-                known = self._configs.get(camera_id)
-                if known is None and row.get("source") == "ui":
-                    raw = row.get("config")
-                    try:
-                        known = camera_from_registry(dict(raw) if isinstance(raw, dict) else {})
-                    except ValueError:
-                        log.exception("registry camera rejected", extra={"camera": camera_id})
-                        continue
-                    self._configs[camera_id] = known
-                    log.info("camera onboarded from registry", extra={"camera": camera_id})
-                if known is None:
-                    continue
-                runner = self._runners.get(camera_id)
-                if not enabled and runner is not None:
-                    log.info("camera disabled in registry, stopping", extra={"camera": camera_id})
-                    del self._runners[camera_id]
-                    self._disabled.add(camera_id)
-                    runner.stop()
-                elif enabled and runner is None:
-                    log.info("camera enabled in registry, starting", extra={"camera": camera_id})
-                    self._disabled.discard(camera_id)
-                    try:
-                        runner = self._make_runner(known)
-                    except Exception:  # pylint: disable=broad-exception-caught
-                        # Missing credentials on this host: report, keep the rest running.
-                        log.exception("camera could not start", extra={"camera": camera_id})
-                        continue
-                    self._runners[camera_id] = runner
-                    runner.start()
+                self._apply_row(row)
+        self._forget_unlisted(listed)
+        with self._lock:
+            self._registry_read = True
+        if remember:
+            self._remember_registry(registry)
+
+    def _apply_row(self, row: dict[str, object]) -> None:
+        """Start, stop or update one camera from its registry row; call with the lock held."""
+        camera_id = str(row.get("id", ""))
+        enabled = bool(row.get("enabled", True))
+        raw = row.get("config")
+        if camera_id in self._refused and self._refused[camera_id] != raw:
+            # Edited since they were refused: a refusal of the new settings is news.
+            del self._refused[camera_id]
+        known = self._configs.get(camera_id)
+        if camera_id not in self._from_file and row.get("source") == "ui":
+            known = self._registry_config(camera_id, raw, known, enabled=enabled)
+        if known is None:
+            return
+        runner = self._runners.get(camera_id)
+        if not enabled and runner is not None:
+            log.info("camera disabled in registry, stopping", extra={"camera": camera_id})
+            del self._runners[camera_id]
+            self._disabled.add(camera_id)
+            self._retire(camera_id, runner)
+        elif enabled and runner is None:
+            if self._still_stopping(camera_id):
+                log.warning(
+                    "camera is still stopping; it starts at a later poll",
+                    extra={"camera": camera_id},
+                )
+                return
+            log.info("camera enabled in registry, starting", extra={"camera": camera_id})
+            self._disabled.discard(camera_id)
+            try:
+                runner = self._make_runner(known)
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                # Missing credentials on this host: report, keep the rest running.
+                self._report_refusal(camera_id, raw, "camera could not start", exc)
+                return
+            self._refused.pop(camera_id, None)
+            self._runners[camera_id] = runner
+            runner.start()
+
+    def _registry_config(
+        self, camera_id: str, raw: object, known: CameraConfig | None, *, enabled: bool
+    ) -> CameraConfig | None:
+        """Take a UI camera's settings from its registry row; call with the lock held.
+
+        A change to the name or location only is handed to the running camera
+        and its workers, so its stream and tracks are kept. Any other change
+        replaces the runner: the new one is built before the old one stops, so
+        an edit that cannot start on this host (its credentials are not set
+        here, say) leaves the camera running on its last good settings, as
+        does a row that fails validation. Both are retried at the next poll.
+        A camera that is off takes the new settings when it starts.
+
+        The replacement starts only once the old runner and its workers have
+        ended. If they have not within the wait, the caller starts the camera
+        at a later poll, when they have: two runners on one camera would both
+        read it and write the same event directories.
+        """
+        try:
+            config = camera_from_registry(dict(raw) if isinstance(raw, dict) else {})
+        except ValueError as exc:
+            self._report_refusal(camera_id, raw, "registry camera rejected", exc)
+            return known
+        if known is None:
+            log.info("camera onboarded from registry", extra={"camera": camera_id})
+        elif config != known:
+            runner = self._runners.get(camera_id)
+            if runner is not None and _differs_only_in_labels(config, known):
+                log.info("camera renamed in registry", extra={"camera": camera_id})
+                runner.relabel(config)
+            elif runner is not None and enabled:
+                try:
+                    replacement = self._make_runner(config)
+                except Exception as exc:  # pylint: disable=broad-exception-caught
+                    self._report_refusal(
+                        camera_id,
+                        raw,
+                        "camera settings changed in registry but cannot start; "
+                        "keeping the last good settings",
+                        exc,
+                    )
+                    return known
+                log.info(
+                    "camera settings changed in registry, restarting", extra={"camera": camera_id}
+                )
+                del self._runners[camera_id]
+                if self._retire(camera_id, runner):
+                    self._refused.pop(camera_id, None)
+                    self._runners[camera_id] = replacement
+                    replacement.start()
+            elif runner is not None:
+                # Disabled in the same edit: the caller stops it.
+                log.info("camera settings changed in registry", extra={"camera": camera_id})
+        self._configs[camera_id] = config
+        return config
+
+    def _report_refusal(self, camera_id: str, raw: object, message: str, exc: Exception) -> None:
+        """Log that a camera's registry row cannot be used; call with the lock held.
+
+        The registry offers the same row again at every poll. Only its first
+        refusal is an error, with the traceback; the repeats are warnings. The
+        watchdog restarts the agent on a burst of errors, and a few standing
+        bad edits must not add up to one.
+        """
+        if camera_id in self._refused and self._refused[camera_id] == raw:
+            log.warning(
+                "%s (the same settings as at the last poll)",
+                message,
+                extra={"camera": camera_id, "error": str(exc)},
+            )
+            return
+        self._refused[camera_id] = raw
+        log.error(message, extra={"camera": camera_id}, exc_info=exc)
+
+    def _retire(self, camera_id: str, runner: CameraRunner) -> bool:
+        """Stop a runner already taken out of ``_runners``; call with the lock held.
+
+        Returns:
+            Whether it and its workers have ended. One that has not is kept in
+            ``_stopping``, so the camera is not started again beside it.
+        """
+        runner.stop()
+        if not _still_running(runner):
+            return True
+        log.warning("camera is slow to stop", extra={"camera": camera_id})
+        self._stopping[camera_id] = runner
+        return False
+
+    def _still_stopping(self, camera_id: str) -> bool:
+        """Whether a retired runner of this camera has yet to end; call with the lock held."""
+        old = self._stopping.get(camera_id)
+        if old is None:
+            return False
+        if _still_running(old):
+            return True
+        del self._stopping[camera_id]
+        return False
+
+    def _forget_unlisted(self, listed: set[str]) -> None:
+        """Stop and forget UI cameras the registry no longer offers this agent."""
+        with self._lock:
+            gone = [c for c in self._configs if c not in self._from_file and c not in listed]
+            for camera_id in gone:
+                log.info("camera no longer assigned here, stopping", extra={"camera": camera_id})
+                del self._configs[camera_id]
+                self._disabled.discard(camera_id)
+                self._refused.pop(camera_id, None)
+                runner = self._runners.pop(camera_id, None)
+                if runner is not None:
+                    self._retire(camera_id, runner)
+
+    def _remember_registry(self, registry: list[dict[str, object]]) -> None:
+        """Keep the registry on disk, so the next start knows its cameras without the API."""
+        path = self.config.agent.data_dir / REGISTRY_FILE
+        try:
+            body = json.dumps({"cameras": registry}, sort_keys=True)
+            if body == self._registry_saved:
+                return
+            path.parent.mkdir(parents=True, exist_ok=True)
+            partial = path.with_suffix(".partial")
+            partial.write_text(body)
+            partial.replace(path)
+        except (OSError, TypeError, ValueError) as exc:
+            log.warning("camera registry not saved", extra={"error": str(exc)})
+            return
+        self._registry_saved = body
+
+    def _restore_registry(self) -> None:
+        """Start from the registry as last read, until the API answers.
+
+        Without it, an edge whose cameras all come from the UI would run none
+        of them after a restart while the API is out of reach. What the file
+        holds may be out of date by then (a camera moved or disabled since);
+        the first poll that succeeds corrects it.
+        """
+        path = self.config.agent.data_dir / REGISTRY_FILE
+        try:
+            data = json.loads(path.read_text())
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as exc:
+            log.warning("saved camera registry not read", extra={"error": str(exc)})
+            return
+        rows = data.get("cameras") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            log.warning("saved camera registry not read", extra={"error": "no cameras list"})
+            return
+        log.info("applying the saved camera registry", extra={"cameras": len(rows)})
+        self.apply_registry([row for row in rows if isinstance(row, dict)], remember=False)
+
+    def _standing_problems(self) -> list[str]:
+        """Problems the watchdog cannot see in any runner: this agent has nothing to run.
+
+        With no camera in the config file, the cameras come from the registry.
+        Until one has been read, from the API or the saved file, a wrong agent
+        key or an API out of reach leaves the agent idle, and it must not
+        report itself healthy.
+        """
+        with self._lock:
+            idle = self.uplink is not None and not self._from_file and not self._registry_read
+        if not idle:
+            return []
+        return ["no cameras: the config file lists none and no camera registry has been read"]
 
     def samples(self) -> list[Sample]:
         """All metrics: agent uptime plus every runner's samples."""
@@ -1355,6 +1583,8 @@ class Agent:
             self.metrics.start()
         self.alerts.start()
         if self.uplink is not None:
+            # Before the uplink starts: its first poll must be applied after the file.
+            self._restore_registry()
             self.spool.scan()
             self.uplink.start()
         for runner in self.runners:
@@ -1365,6 +1595,7 @@ class Agent:
                 settings.watchdog,
                 runners=lambda: self.runners,
                 services=self._services,
+                standing=self._standing_problems,
                 health_path=settings.data_dir / HEALTH_FILE,
                 on_fail=self.fail,
             )

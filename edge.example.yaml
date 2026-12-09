@@ -62,6 +62,10 @@ alerts:
   #   username_env: SMTP_USER
   #   password_env: SMTP_PASS
 
+# Cameras onboarded in the UI (/cameras/new) are stored by the API and run
+# here once assigned to this agent; they need no entry below. With `api` set,
+# this list may be empty (`cameras: []`). A camera listed here keeps its
+# settings in this file, and the UI can only enable or disable it.
 cameras:
   - id: front-gate
     name: Front gate (Dahua SD3C405DB)
