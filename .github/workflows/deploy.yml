@@ -1,6 +1,9 @@
 # Deploy main to AWS once CI has passed on it: build the api, worker and
 # caddy images for arm64, push them to ECR tagged with the commit, then roll them
-# and the host's Compose files out with infra/aws/deploy.sh. AWS access is
+# and the host's Compose files out with infra/aws/deploy.sh. The edge image is
+# built for amd64 and arm64 beside them, and once the rollout has succeeded its
+# commit is tagged stable: edge sites with `./edge.sh autoupdate on` pull it
+# within the hour (infra/edge/README.md). AWS access is
 # the lechuza-github-deploy role through OIDC (infra/aws/terraform/github.tf),
 # which only runs on main may assume. Repository variables come from
 # infra/aws/github-vars.sh. Run it by hand from the Actions tab to redeploy.
@@ -107,3 +110,83 @@ jobs:
           LECHUZA_TF_OUTPUTS: ${{ vars.LECHUZA_TF_OUTPUTS }}
           SKIP_BUILD: "1"
         run: IMAGE_TAG="${SHA::7}" infra/aws/deploy.sh
+
+  edge:
+    name: Push edge
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      repo: ${{ steps.repo.outputs.repo }}
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.SHA }}
+      # The edge repository comes from Terraform's edge.tf. Until that is
+      # applied there is nothing to push to: say so and leave the sites as
+      # they are, without failing the deploy of the API.
+      - id: repo
+        env:
+          LECHUZA_TF_OUTPUTS: ${{ vars.LECHUZA_TF_OUTPUTS }}
+        run: |
+          source infra/aws/lib.sh
+          repo="$(tf_out_or ecr_edge "")"
+          if [ -z "$repo" ]; then
+            echo "::warning title=No edge repository::LECHUZA_TF_OUTPUTS has no ecr_edge, so edge sites are not updated. Apply infra/aws/terraform/edge.tf and rerun infra/aws/github-vars.sh (docs/DEPLOY.md)."
+          fi
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+      - id: tag
+        run: echo "tag=${SHA::7}" >> "$GITHUB_OUTPUT"
+      - if: steps.repo.outputs.repo != ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - if: steps.repo.outputs.repo != ''
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+      # Sites are Linux boxes and Macs of either kind; arm64 is emulated.
+      - if: steps.repo.outputs.repo != ''
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+        with:
+          platforms: arm64
+      - if: steps.repo.outputs.repo != ''
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: Build and push
+        if: steps.repo.outputs.repo != ''
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: edge/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          build-args: GIT_SHA=${{ steps.tag.outputs.tag }}
+          tags: ${{ steps.repo.outputs.repo }}:${{ steps.tag.outputs.tag }}
+          cache-from: type=gha,scope=edge-multiarch
+          cache-to: type=gha,mode=max,scope=edge-multiarch
+
+  release-edge:
+    name: Release edge to sites
+    # Only once the API runs this commit: an edge never runs ahead of its API.
+    needs: [deploy, edge]
+    if: needs.edge.outputs.repo != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      # Point stable at the commit's multi-arch index; nothing is rebuilt.
+      - name: Tag stable
+        env:
+          REPO: ${{ needs.edge.outputs.repo }}
+          TAG: ${{ needs.edge.outputs.tag }}
+        run: |
+          docker buildx imagetools create -t "$REPO:stable" "$REPO:$TAG"
+          echo "edge $TAG released as $REPO:stable" >> "$GITHUB_STEP_SUMMARY"
