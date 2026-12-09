@@ -14,8 +14,9 @@ footage as if it were happening now.
 
 HLS delivers video a segment at a time (about 5 s on the feed this was built
 against), so FFmpeg hands over a segment's frames in a burst and then waits.
-The capture paces them back out at the stream's frame rate; without that the
-detector, which samples the latest frame, would see a few frames per segment.
+The capture paces them back out by their timestamps (the EarthCam adapter's
+``PacedCapture``); without that the detector, which samples the latest frame,
+would see a few frames per segment.
 Frames also trail the scene, by the tens of seconds HLS usually runs behind
 live; the lag was not measured.
 """
@@ -30,6 +31,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from edge.adapters.base import AdapterError, HealthStatus, StreamProfile
+from edge.adapters.earthcam import PacedCapture
 from edge.capture import Capture, CaptureFactory, open_ffmpeg_capture
 
 log = logging.getLogger(__name__)
@@ -47,7 +49,6 @@ RESOLVE_COOLDOWN_MAX_S: Final = 900.0
 failure up to the maximum. The stream reader retries every 30 s at most, and
 that many requests from an address YouTube's bot check has already refused
 keep the refusal in place."""
-_PACE_RESET_S: Final = 1.0
 _DETAIL_MAX: Final = 200
 
 
@@ -187,57 +188,6 @@ def open_hls_capture(url: str) -> Capture:
     )
 
 
-class PacedCapture:
-    """Hands out a capture's frames no faster than the stream's frame rate.
-
-    Each frame is due one frame interval after the one before. A frame that
-    arrives early waits; one that arrives more than a second late (the
-    network stalled) is passed straight on and the schedule restarts from it.
-
-    Args:
-        inner: The capture to read from.
-        fps: Frame rate to pace at.
-        clock: Monotonic clock, injectable for tests.
-        sleep: Sleep function, injectable for tests.
-    """
-
-    def __init__(
-        self,
-        inner: Capture,
-        fps: float,
-        *,
-        clock: Callable[[], float] = time.monotonic,
-        sleep: Callable[[float], None] = time.sleep,
-    ) -> None:
-        self._inner = inner
-        self._interval = 1.0 / fps if fps > 0 else 1.0 / DEFAULT_FPS
-        self._clock = clock
-        self._sleep = sleep
-        self._due: float | None = None
-
-    def isOpened(self) -> bool:  # noqa: N802  # pylint: disable=invalid-name
-        """Whether the underlying session opened."""
-        return self._inner.isOpened()
-
-    def read(self) -> tuple[bool, Any]:
-        """Return the next frame once it is due."""
-        ok, image = self._inner.read()
-        if not ok:
-            return ok, image
-        now = self._clock()
-        due = self._due
-        if due is None or now - due > _PACE_RESET_S:
-            due = now
-        elif due > now:
-            self._sleep(due - now)
-        self._due = due + self._interval
-        return ok, image
-
-    def release(self) -> None:
-        """Close the underlying session."""
-        self._inner.release()
-
-
 class YouTubeCamera:
     """A public YouTube live stream.
 
@@ -309,7 +259,7 @@ class YouTubeCamera:
 
     # pylint: disable-next=unused-argument
     def open_capture(self, url: str) -> Capture:  # noqa: ARG002 - the label is not dialled
-        """Resolve a fresh HLS URL and open it, paced to the stream's frame rate.
+        """Resolve a fresh HLS URL and open it, paced to real time.
 
         Raises:
             AdapterError: If the stream cannot be resolved, or a resolve
@@ -326,7 +276,7 @@ class YouTubeCamera:
                 "fps": resolved.fps,
             },
         )
-        return PacedCapture(self._capture_factory(resolved.url), resolved.fps)
+        return PacedCapture(self._capture_factory(resolved.url))
 
     def system_info(self) -> dict[str, str]:
         """Return the stream's title, channel and picture size, asking YouTube now.

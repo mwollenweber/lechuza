@@ -1493,6 +1493,52 @@ What was built on it.
   alert on the plate), and sightings stored before this change are not
   reclassified, since their legends were never read.
 
+## 2026-12-09 EarthCam webcams: fresh token per session, paced HLS, faces off by default
+
+The `earthcam` adapter reads EarthCam's public webcams. Their HLS
+playlists carry a short-lived token and answer 403 without the camera's
+page as Referer, so the adapter fetches the page each time a reader opens,
+takes `json_base.cam[<cam>].stream` from it, and opens that URL with the
+page as Referer. A reconnect therefore always gets a fresh token, and
+`stream_url` returns a label, `earthcam://<cam>`, so no token is logged.
+The stream URL must be HTTPS on an `earthcam.com` host; the page is not
+trusted to send the edge anywhere else.
+
+- OpenCV takes FFmpeg options only from `OPENCV_FFMPEG_CAPTURE_OPTIONS`,
+  read when a capture opens. `open_ffmpeg_capture` now accepts extra
+  options for one open: it sets the variable for that open, puts it back,
+  and holds a lock while it does, so two such opens do not mix options.
+  Plain opens (every RTSP camera) do not take the lock. Revised after
+  review the same day: the first version locked every open, so one open
+  that hung, as one did on 2026-11-14, would have stopped every camera's
+  reconnect until the watchdog exited the agent. The cost of not locking
+  is that an RTSP open made during an EarthCam open can send EarthCam's
+  Referer and User-Agent to its camera. EarthCam opens still wait on each
+  other, up to 15 s each.
+- HLS hands out a segment's frames at once, faster than real time, and the
+  reader keeps only the newest frame, so the workers would see about one
+  frame per segment. `PacedCapture` releases frames at the pace of their
+  timestamps (or the nominal frame rate when there are none), and
+  re-anchors instead of racing when the stream stalls or jumps by more
+  than 3 s, backward as well as forward (a backward jump was first taken
+  for missing timestamps, which would have paced the rest of the session
+  at the nominal rate).
+- Face recognition defaults to off on EarthCam cameras, unlike every other
+  adapter: they watch public places full of passers-by, and the owner
+  turned face recognition off for the four New Orleans cameras. Faces are
+  big enough there to match: in 10 minutes of the Bourbon Street view, 41
+  of 254 faces passed the worker's size and sharpness limits. A config
+  that sets `analytics.face` explicitly is honoured.
+- EarthCam cameras are configured in the edge config file only; the UI's
+  onboarding form does not offer them yet. They register through the
+  heartbeat like any edge camera.
+- EarthCam owns the feeds. The owner says Lechuza has its permission for
+  non-commercial use.
+- The README's two indoor Cat's Meow cameras run no plate, police or
+  face analytics. Police detection there could only read lettering on
+  people, a costume reading POLICE would send a bar patron's body crop
+  as an officer event, and no police were seen indoors in the test.
+
 ## 2026-12-09 YouTube live streams: HLS through yt-dlp, one paced rendition
 
 The owner asked for an adapter that ingests live video from YouTube, with
@@ -1517,8 +1563,12 @@ https://www.youtube.com/watch?v=xqdukYhcGEU as the example feed.
   30 fps HLS stream with 5 s segments, OpenCV returned each segment's
   frames within milliseconds and then waited up to 4.9 s; the detector
   samples the latest frame and would have seen a few frames per segment.
-  `PacedCapture` hands frames out at the stream's frame rate: the same
-  stream then read at a steady 30 fps with no gap over 0.05 s.
+  The EarthCam adapter, merged the same day, already paces HLS by frame
+  timestamps, so YouTube reuses its `PacedCapture`: the same stream then
+  read at a steady 30 fps.
+- **Faces off by default** in the config file, as for EarthCam: a public
+  stream usually watches passers-by. The onboarding form keeps its own
+  face checkbox, ticked by default as for every adapter.
 - **Timeouts.** HLS reads get 20 s and opens 15 s (RTSP: 5 s each), and a
   YouTube reader gets 90 s to open and deliver a first frame before the
   supervisor calls it wedged.
