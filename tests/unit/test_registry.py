@@ -7,11 +7,13 @@ from pathlib import Path
 
 import pytest
 
+from edge.adapters.base import MissingCredentialsError
 from edge.agent import Agent, build_uplink
 from edge.api_client import EventSpool
 from edge.config import (
     AgentConfig,
     ApiConfig,
+    CameraConfig,
     DahuaCameraConfig,
     EdgeConfig,
     camera_from_registry,
@@ -240,6 +242,67 @@ def test_registry_edits_restart_a_ui_camera_with_its_new_settings(
         agent.apply_registry([_side_config(host="192.0.2.10")])
         third = next(r for r in agent.runners if r.config.id == "side")
         assert third.config.host == "192.0.2.10"  # type: ignore[union-attr]
+    finally:
+        for capture in factory.captures:
+            capture.release()
+        agent.stop()
+
+
+def test_a_renamed_ui_camera_keeps_running(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SIDE_USER", "u")
+    monkeypatch.setenv("SIDE_PASS", "p")
+    factory = FakeCaptureFactory([FakeCapture(1, hang_after=True) for _ in range(4)])
+    agent = _agent(tmp_path, factory)
+    agent.start()
+    try:
+        agent.apply_registry([SIDE])
+        first = next(r for r in agent.runners if r.config.id == "side")
+        renamed = _side_config(
+            name="Side alley", location={"description": "alley", "lat": 29.95, "lon": -90.07}
+        )
+        agent.apply_registry([renamed])
+        runner = next(r for r in agent.runners if r.config.id == "side")
+        assert runner is first
+        assert runner.is_alive()
+        assert runner.config.name == "Side alley"
+        assert runner.config.location.description == "alley"
+        assert next(c for c in agent.reported_cameras() if c.id == "side").name == "Side alley"
+    finally:
+        for capture in factory.captures:
+            capture.release()
+        agent.stop()
+
+
+def test_an_edit_that_cannot_start_keeps_the_camera_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SIDE_USER", "u")
+    monkeypatch.setenv("SIDE_PASS", "p")
+    factory = FakeCaptureFactory([FakeCapture(1, hang_after=True) for _ in range(4)])
+
+    def adapter(camera: CameraConfig) -> FakeAdapter:
+        if getattr(camera, "credentials_env", "") == "NOWHERE":
+            msg = "NOWHERE_USER is not set"
+            raise MissingCredentialsError(msg)
+        return FakeAdapter(camera.id)
+
+    cfg = _agent(tmp_path, factory).config
+    agent = Agent(cfg, adapter_factory=adapter, capture_factory=factory, senders=[])
+    agent.start()
+    try:
+        agent.apply_registry([SIDE])
+        first = next(r for r in agent.runners if r.config.id == "side")
+        # Valid settings, but this host has no credentials for them.
+        agent.apply_registry([_side_config(credentials_env="NOWHERE")])
+        assert next(r for r in agent.runners if r.config.id == "side") is first
+        assert first.is_alive()
+        assert first.config.credentials_env == "SIDE"  # type: ignore[union-attr]
+        # Once the edit is fixed, it is taken at the next poll.
+        agent.apply_registry([_side_config(host="192.0.2.9")])
+        second = next(r for r in agent.runners if r.config.id == "side")
+        assert second is not first
+        assert not first.is_alive()
+        assert second.config.host == "192.0.2.9"  # type: ignore[union-attr]
     finally:
         for capture in factory.captures:
             capture.release()

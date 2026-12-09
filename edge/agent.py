@@ -157,6 +157,11 @@ def build_adapter(config: CameraConfig, api: ApiConfig | None = None) -> CameraA
     assert_never(config)
 
 
+def _differs_only_in_labels(new: CameraConfig, old: CameraConfig) -> bool:
+    """True when two settings of one camera differ in name or location and nothing else."""
+    return new == old.model_copy(update={"name": new.name, "location": new.location})
+
+
 def camera_payload(config: CameraConfig) -> dict[str, object]:
     """What the heartbeat tells the API about a camera."""
     return {
@@ -1243,7 +1248,9 @@ class Agent:
             with self._lock:
                 known = self._configs.get(camera_id)
                 if camera_id not in self._from_file and row.get("source") == "ui":
-                    known = self._registry_config(camera_id, row.get("config"), known)
+                    known = self._registry_config(
+                        camera_id, row.get("config"), known, enabled=enabled
+                    )
                 if known is None:
                     continue
                 runner = self._runners.get(camera_id)
@@ -1266,13 +1273,17 @@ class Agent:
         self._forget_unlisted(listed)
 
     def _registry_config(
-        self, camera_id: str, raw: object, known: CameraConfig | None
+        self, camera_id: str, raw: object, known: CameraConfig | None, *, enabled: bool
     ) -> CameraConfig | None:
         """Take a UI camera's settings from its registry row; call with the lock held.
 
-        A changed camera's runner is stopped, so the caller starts it again
-        with the new settings. A row that fails validation leaves the camera
-        as it was: running on its last good settings, or not at all.
+        A change to the name or location only is handed to the running camera,
+        which reads them per event, so its stream and tracks are kept. Any
+        other change replaces the runner: the new one is built before the old
+        one stops, so an edit that cannot start on this host (its credentials
+        are not set here, say) leaves the camera running on its last good
+        settings, as does a row that fails validation. Both are retried at the
+        next poll. A camera that is off takes the new settings when it starts.
         """
         try:
             config = camera_from_registry(dict(raw) if isinstance(raw, dict) else {})
@@ -1282,13 +1293,29 @@ class Agent:
         if known is None:
             log.info("camera onboarded from registry", extra={"camera": camera_id})
         elif config != known:
-            runner = self._runners.pop(camera_id, None)
-            log.info(
-                "camera settings changed in registry, restarting",
-                extra={"camera": camera_id, "running": runner is not None},
-            )
-            if runner is not None:
+            runner = self._runners.get(camera_id)
+            if runner is not None and _differs_only_in_labels(config, known):
+                log.info("camera renamed in registry", extra={"camera": camera_id})
+                runner.config = config
+            elif runner is not None and enabled:
+                try:
+                    replacement = self._make_runner(config)
+                except Exception:  # pylint: disable=broad-exception-caught
+                    log.exception(
+                        "camera settings changed in registry but cannot start; "
+                        "keeping the last good settings",
+                        extra={"camera": camera_id},
+                    )
+                    return known
+                log.info(
+                    "camera settings changed in registry, restarting", extra={"camera": camera_id}
+                )
                 runner.stop()
+                self._runners[camera_id] = replacement
+                replacement.start()
+            elif runner is not None:
+                # Disabled in the same edit: the caller stops it.
+                log.info("camera settings changed in registry", extra={"camera": camera_id})
         self._configs[camera_id] = config
         return config
 
