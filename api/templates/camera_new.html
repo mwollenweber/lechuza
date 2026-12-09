@@ -24,13 +24,14 @@
     </label>
     <label class="check"><input type="checkbox" name="analytics_alpr" value="1" {{ 'checked' if form.analytics_alpr in ('1', 'on', 'true') else '' }}> Plate recognition (off by default)</label>
     <label class="check"><input type="checkbox" name="face_cluster_unknowns" value="1" {{ 'checked' if form.face_cluster_unknowns in ('1', 'on', 'true') else '' }}> Group unknown faces into auto identities (keeps embeddings of unenrolled people for a limited time; off by design)</label>
-    <label class="check"><input type="checkbox" name="analytics_face" value="1" data-face-off-for="youtube" {{ 'checked' if form.analytics_face in ('1', 'on', 'true') else '' }}> Face recognition (on by default; off by default for a YouTube live stream)</label>
+    <label class="check"><input type="checkbox" name="analytics_face" value="1" data-face-off-for="youtube earthcam" {{ 'checked' if form.analytics_face in ('1', 'on', 'true') else '' }}> Face recognition (on by default; off by default for a YouTube live stream or an EarthCam webcam)</label>
+    <label class="check"><input type="checkbox" name="analytics_police" value="1" {{ 'checked' if form.analytics_police in ('1', 'on', 'true') else '' }}> Police vehicle and officer detection (on by default; skipped on a camera that cannot run it)</label>
     <label>Retention, days <input type="text" name="retention_days" value="{{ form.retention_days }}"></label>
   </fieldset>
   <div class="row">
     <button class="ok" type="submit">Onboard camera</button>
     <a href="/cameras" class="tile-link">cancel</a>
   </div>
-  <p class="stat">The camera starts on its edge agent within one heartbeat. Zones and per-camera thresholds can be set in the edge config until the edit page exists.</p>
+  <p class="stat">The camera is stored here and starts on its edge agent within one heartbeat; nothing needs to change on the edge. Pick the agent that should run it: a camera left on "any agent" is offered to every site.</p>
 </form>
 {% endblock %}

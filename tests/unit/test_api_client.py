@@ -296,6 +296,37 @@ def test_uplink_skips_registry_when_the_api_is_unreachable(
     assert "ConnectError" in uplink.stats().last_error
 
 
+def test_a_cameras_response_without_a_list_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The edge stops UI cameras the list leaves out, so a body of the wrong shape
+    # must fail like an HTTP error rather than read as an empty list.
+    monkeypatch.setenv("LECHUZA_AGENT_KEY", "k")
+    bodies: list[object] = [{}, {"cameras": None}, [], {"cameras": "x"}]
+    for body in bodies:
+        client = ApiClient(
+            "http://api",
+            client=httpx.Client(
+                transport=httpx.MockTransport(lambda r, b=body: httpx.Response(200, json=b))
+            ),
+        )
+        with pytest.raises(ApiError, match="no cameras list"):
+            client.cameras()
+    client = ApiClient(
+        "http://api",
+        client=httpx.Client(
+            transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b"<html>"))
+        ),
+    )
+    with pytest.raises(ApiError, match="not JSON"):
+        client.cameras()
+    client = ApiClient(
+        "http://api",
+        client=httpx.Client(
+            transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"cameras": []}))
+        ),
+    )
+    assert client.cameras() == []
+
+
 def test_the_edge_and_the_api_name_a_vehicles_other_pictures_alike() -> None:
     # A name only one side knows makes the API refuse the upload with 422, and the
     # edge then drops every extra picture without saying more than a warning.

@@ -1,10 +1,10 @@
-"""Tests for how the camera form reads a YouTube live stream."""
+"""Tests for how the camera form reads a YouTube live stream or an EarthCam webcam."""
 
 from __future__ import annotations
 
 import pytest
 
-from api.schemas import CameraForm, youtube_video_id
+from api.schemas import CameraForm, earthcam_camera, youtube_video_id
 
 VIDEO_ID = "xqdukYhcGEU"
 
@@ -77,3 +77,118 @@ def test_a_youtube_form_starts_with_faces_off() -> None:
 
 def test_a_youtube_form_keeps_faces_the_operator_ticked() -> None:
     assert CameraForm.blank(adapter="youtube", analytics_face="1")["analytics_face"] == "1"
+
+
+EARTHCAM_LINK = "https://www.earthcam.com/usa/louisiana/neworleans/bourbonstreet/?cam=bourbonstreet"
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        EARTHCAM_LINK,
+        f"  {EARTHCAM_LINK}  ",
+        "earthcam.com/usa/louisiana/neworleans/bourbonstreet?cam=bourbonstreet",
+        "https://www.earthcam.com/usa/louisiana/neworleans/bourbonstreet/?x=1&cam=bourbonstreet#v",
+    ],
+)
+def test_earthcam_page_and_cam_are_read_from_its_link(typed: str) -> None:
+    assert earthcam_camera(typed) == ("usa/louisiana/neworleans/bourbonstreet", "bourbonstreet")
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "https://www.earthcam.com/usa/louisiana/neworleans/bourbonstreet/",
+        "https://earthcam.com.evil.example/usa/x/?cam=bourbonstreet",
+        "https://example.com/usa/louisiana/?cam=bourbonstreet",
+        "https://www.earthcam.com/../etc/?cam=x",
+    ],
+)
+def test_other_earthcam_links_are_refused(typed: str) -> None:
+    assert earthcam_camera(typed) is None
+    with pytest.raises(ValueError, match="earthcam_link"):
+        CameraForm.from_form({"id": "nola-bourbon", "adapter": "earthcam", "earthcam_link": typed})
+
+
+def test_an_earthcam_form_stores_page_and_cam() -> None:
+    form = CameraForm.from_form(
+        {"id": "nola-bourbon", "adapter": "earthcam", "earthcam_link": EARTHCAM_LINK}
+    )
+    columns = form.to_columns()
+    assert (columns["adapter"], columns["page"], columns["cam"]) == (
+        "earthcam",
+        "usa/louisiana/neworleans/bourbonstreet",
+        "bourbonstreet",
+    )
+    assert "earthcam_link" not in columns
+    with pytest.raises(ValueError, match="earthcam_link: required"):
+        CameraForm.from_form({"id": "nola-bourbon", "adapter": "earthcam"})
+
+
+def test_an_earthcam_form_starts_with_faces_off_and_police_on() -> None:
+    blank = CameraForm.blank(adapter="earthcam")
+    assert blank["analytics_face"] == ""
+    assert blank["analytics_police"] == "1"
+
+
+def test_an_unticked_police_box_turns_police_off() -> None:
+    base = {"id": "nola-bourbon", "adapter": "earthcam", "earthcam_link": EARTHCAM_LINK}
+    assert CameraForm.from_form(base).analytics_police is False
+    assert CameraForm.from_form({**base, "analytics_police": "1"}).analytics_police is True
+
+
+def test_the_police_badge_shows_what_the_edge_runs() -> None:
+    from api.models import Camera  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+    from edge.config import camera_from_registry  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+
+    def ui(**fields: object) -> Camera:
+        cam = Camera(
+            id="c",
+            adapter="earthcam",
+            page="usa/x",
+            cam="x",
+            name="X",
+            location="x",
+            retention_days=30,
+            analytics_alpr=False,
+            analytics_face=False,
+            source="ui",
+            analytics_police=True,
+            main_stream="always",
+            settings={},
+        )
+        for key, value in fields.items():
+            setattr(cam, key, value)
+        return cam
+
+    cases = [
+        (ui(), True),
+        (ui(analytics_police=False), False),
+        (ui(main_stream="on_demand"), False),
+        (ui(main_stream="on_demand", settings={"police": {"stream": "sub"}}), True),
+        (ui(settings={"detection": {"enabled": False}}), False),
+    ]
+    for cam, runs in cases:
+        assert cam.police_runs is runs, cam.edge_config()
+        # The badge agrees with the edge's own reading of the same row.
+        assert camera_from_registry(cam.edge_config()).analytics.police is runs
+    # An edge camera's heartbeat already reports what runs.
+    assert ui(source="edge", main_stream="on_demand").police_runs is True
+
+
+def test_an_unticked_box_stays_unticked_when_the_form_is_shown_again() -> None:
+    # A browser sends nothing for an unticked box. Filled from the defaults, police
+    # came back ticked on the page that reports an error and was saved so next time.
+    raw = {"id": "nola-bourbon", "adapter": "dahua", "analytics_alpr": "1"}
+    assert CameraForm.flags(raw) == {
+        "analytics_alpr": "1",
+        "analytics_face": "",
+        "analytics_police": "",
+        "face_cluster_unknowns": "",
+    }
+    shown = CameraForm.blank(**{**raw, **CameraForm.flags(raw)})
+    assert (shown["analytics_alpr"], shown["analytics_face"], shown["analytics_police"]) == (
+        "1",
+        "",
+        "",
+    )
