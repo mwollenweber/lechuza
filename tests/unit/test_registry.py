@@ -47,6 +47,23 @@ def test_camera_from_registry_validates_like_the_config_file() -> None:
     assert generic.adapter == "generic"
 
 
+SIDE: dict[str, object] = {
+    "id": "side",
+    "enabled": True,
+    "source": "ui",
+    "config": {
+        "id": "side",
+        "adapter": "dahua",
+        "host": "192.0.2.5",
+        "credentials_env": "SIDE",
+        "main_stream": "on_demand",
+        "detection": {"enabled": False},
+        "analytics": {"face": False},
+    },
+}
+"""A camera onboarded in the UI, as the registry lists it."""
+
+
 def _agent(tmp_path: Path, factory: FakeCaptureFactory, api: ApiConfig | None = None) -> Agent:
     cfg = EdgeConfig(
         api=api,
@@ -83,43 +100,30 @@ def test_registry_disables_enables_and_onboards(
         assert [r.config.id for r in agent.runners] == ["front"]
         assert agent.runners[0].is_alive()
         agent.apply_registry(
-            [
-                {"id": "front", "enabled": True, "source": "edge", "config": {}},
-                {
-                    "id": "side",
-                    "enabled": True,
-                    "source": "ui",
-                    "config": {
-                        "id": "side",
-                        "adapter": "dahua",
-                        "host": "192.0.2.5",
-                        "credentials_env": "SIDE",
-                        "main_stream": "on_demand",
-                        "detection": {"enabled": False},
-                        "analytics": {"face": False},
-                    },
-                },
-            ]
+            [{"id": "front", "enabled": True, "source": "edge", "config": {}}, SIDE]
         )
         assert sorted(r.config.id for r in agent.runners) == ["front", "side"]
         # Unknown cameras not onboarded in the UI are ignored.
-        agent.apply_registry([{"id": "ghost", "enabled": True, "source": "edge", "config": {}}])
+        agent.apply_registry(
+            [SIDE, {"id": "ghost", "enabled": True, "source": "edge", "config": {}}]
+        )
         assert sorted(r.config.id for r in agent.runners) == ["front", "side"]
         # A bad registry entry is reported and skipped.
         agent.apply_registry(
             [
+                SIDE,
                 {
                     "id": "bad",
                     "enabled": True,
                     "source": "ui",
                     "config": {"id": "bad", "adapter": "dahua", "host": "h", "password": "x"},
-                }
+                },
             ]
         )
         assert sorted(r.config.id for r in agent.runners) == ["front", "side"]
         from edge.metrics import render  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
 
-        agent.apply_registry([{"id": "side", "enabled": False, "source": "ui", "config": {}}])
+        agent.apply_registry([{**SIDE, "enabled": False}])
         text = render(agent.samples())
         assert 'lechuza_camera_enabled{camera="side"} 0.0' in text
         assert 'lechuza_camera_enabled{camera="front"} 1.0' in text
@@ -201,3 +205,92 @@ def test_build_uplink_reads_the_cameras_at_each_heartbeat(
     # A plain list is still accepted, as the backfill command passes one.
     build_uplink(ApiConfig(), EventSpool(Path("a"), Path("f")), "edge", [front])
     assert [p["id"] for p in built["cameras"]()] == ["front"]
+
+
+def _side_config(**changes: object) -> dict[str, object]:
+    return {**SIDE, "config": {**SIDE["config"], **changes}}  # type: ignore[dict-item]
+
+
+def test_registry_edits_restart_a_ui_camera_with_its_new_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SIDE_USER", "u")
+    monkeypatch.setenv("SIDE_PASS", "p")
+    factory = FakeCaptureFactory([FakeCapture(1, hang_after=True) for _ in range(8)])
+    agent = _agent(tmp_path, factory)
+    agent.start()
+    try:
+        agent.apply_registry([SIDE])
+        first = next(r for r in agent.runners if r.config.id == "side")
+        # The same settings again leave the running camera alone.
+        agent.apply_registry([SIDE])
+        assert next(r for r in agent.runners if r.config.id == "side") is first
+        agent.apply_registry([_side_config(host="192.0.2.9", retention_days=7)])
+        second = next(r for r in agent.runners if r.config.id == "side")
+        assert second is not first
+        assert not first.is_alive()
+        assert second.is_alive()
+        assert (second.config.host, second.config.retention_days) == ("192.0.2.9", 7)  # type: ignore[union-attr]
+        # A bad edit is refused and the camera keeps running on its last good settings.
+        agent.apply_registry([_side_config(password="x")])
+        assert next(r for r in agent.runners if r.config.id == "side") is second
+        # An edit made while the camera is off is taken when it is switched back on.
+        agent.apply_registry([{**_side_config(host="192.0.2.10"), "enabled": False}])
+        assert [r.config.id for r in agent.runners] == ["front"]
+        agent.apply_registry([_side_config(host="192.0.2.10")])
+        third = next(r for r in agent.runners if r.config.id == "side")
+        assert third.config.host == "192.0.2.10"  # type: ignore[union-attr]
+    finally:
+        for capture in factory.captures:
+            capture.release()
+        agent.stop()
+
+
+def test_a_ui_camera_moved_to_another_agent_stops_here(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SIDE_USER", "u")
+    monkeypatch.setenv("SIDE_PASS", "p")
+    factory = FakeCaptureFactory([FakeCapture(1, hang_after=True) for _ in range(4)])
+    agent = _agent(tmp_path, factory)
+    agent.start()
+    try:
+        agent.apply_registry([SIDE])
+        side = next(r for r in agent.runners if r.config.id == "side")
+        # The registry lists only this agent's cameras; a config-file camera is kept
+        # even when it is not listed, since its heartbeat creates its row.
+        agent.apply_registry([])
+        assert [r.config.id for r in agent.runners] == ["front"]
+        assert not side.is_alive()
+        assert [c.id for c in agent.reported_cameras()] == ["front"]
+    finally:
+        for capture in factory.captures:
+            capture.release()
+        agent.stop()
+
+
+def test_an_edge_with_an_api_needs_no_cameras_in_its_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SIDE_USER", "u")
+    monkeypatch.setenv("SIDE_PASS", "p")
+    monkeypatch.setenv("LECHUZA_AGENT_KEY", "k")
+    with pytest.raises(ValueError, match="set api"):
+        EdgeConfig(api=None, cameras=[])
+    cfg = EdgeConfig(
+        api=ApiConfig(url="http://127.0.0.1:9", heartbeat_s=3600),
+        agent=AgentConfig(data_dir=tmp_path, metrics_port=0, thumbnails="off"),
+    )
+    factory = FakeCaptureFactory([FakeCapture(1, hang_after=True) for _ in range(2)])
+    agent = Agent(
+        cfg, adapter_factory=lambda c: FakeAdapter(c.id), capture_factory=factory, senders=[]
+    )
+    agent.start()
+    try:
+        assert not agent.runners
+        agent.apply_registry([SIDE])
+        assert [r.config.id for r in agent.runners] == ["side"]
+    finally:
+        for capture in factory.captures:
+            capture.release()
+        agent.stop()

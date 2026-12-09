@@ -832,7 +832,9 @@ class EdgeConfig(BaseModel):
     api: ApiConfig | None = ApiConfig()
     hotlist: HotlistConfig = HotlistConfig()
     alerts: list[AlertConfig] = Field(default_factory=list)
-    cameras: list[CameraConfig] = Field(min_length=1)
+    cameras: list[CameraConfig] = Field(default_factory=list)
+    """Cameras defined on this host. May be empty when ``api`` is set: the
+    edge then runs the cameras onboarded for it in the UI."""
 
     @field_validator("cameras")
     @classmethod
@@ -844,6 +846,16 @@ class EdgeConfig(BaseModel):
                 raise ValueError(msg)
             seen.add(camera.id)
         return cameras
+
+    @model_validator(mode="after")
+    def _has_cameras_somewhere(self) -> Self:
+        if not self.cameras and self.api is None:
+            msg = (
+                "cameras: list at least one camera, "
+                "or set api to run the cameras onboarded in the UI"
+            )
+            raise ValueError(msg)
+        return self
 
 
 def load_config(path: Path) -> EdgeConfig:

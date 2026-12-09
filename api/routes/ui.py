@@ -594,10 +594,14 @@ def _form_values(cam: Camera) -> dict[str, str]:
         device_id=cam.device_id,
         video_id=cam.video_id,
         max_height=str(cam.max_height),
+        earthcam_link=(
+            f"https://www.earthcam.com/{cam.page}/?cam={cam.cam}" if cam.page and cam.cam else ""
+        ),
         main_stream=cam.main_stream,
         retention_days=str(cam.retention_days),
         analytics_alpr="1" if cam.analytics_alpr else "",
         analytics_face="1" if cam.analytics_face else "",
+        analytics_police="1" if cam.analytics_police else "",
         agent_id=cam.agent_id or "",
     )
 

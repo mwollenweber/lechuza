@@ -1224,28 +1224,26 @@ class Agent:
         """Reconcile running cameras with the API's registry.
 
         A camera onboarded in the UI starts here; one disabled there stops;
-        one re-enabled starts again. Cameras from the config file keep their
-        local settings but obey the registry's enabled flag.
+        one re-enabled starts again. Editing a UI camera's settings restarts
+        it with the new ones, and a UI camera the registry no longer lists
+        (moved to another agent) stops and is forgotten. Cameras from the
+        config file keep their local settings but obey the registry's enabled
+        flag.
 
         Args:
             registry: Rows from ``GET /v1/agent/cameras``.
         """
         if self._stop.is_set():
             return
+        listed: set[str] = set()
         for row in registry:
             camera_id = str(row.get("id", ""))
+            listed.add(camera_id)
             enabled = bool(row.get("enabled", True))
             with self._lock:
                 known = self._configs.get(camera_id)
-                if known is None and row.get("source") == "ui":
-                    raw = row.get("config")
-                    try:
-                        known = camera_from_registry(dict(raw) if isinstance(raw, dict) else {})
-                    except ValueError:
-                        log.exception("registry camera rejected", extra={"camera": camera_id})
-                        continue
-                    self._configs[camera_id] = known
-                    log.info("camera onboarded from registry", extra={"camera": camera_id})
+                if camera_id not in self._from_file and row.get("source") == "ui":
+                    known = self._registry_config(camera_id, row.get("config"), known)
                 if known is None:
                     continue
                 runner = self._runners.get(camera_id)
@@ -1265,6 +1263,46 @@ class Agent:
                         continue
                     self._runners[camera_id] = runner
                     runner.start()
+        self._forget_unlisted(listed)
+
+    def _registry_config(
+        self, camera_id: str, raw: object, known: CameraConfig | None
+    ) -> CameraConfig | None:
+        """Take a UI camera's settings from its registry row; call with the lock held.
+
+        A changed camera's runner is stopped, so the caller starts it again
+        with the new settings. A row that fails validation leaves the camera
+        as it was: running on its last good settings, or not at all.
+        """
+        try:
+            config = camera_from_registry(dict(raw) if isinstance(raw, dict) else {})
+        except ValueError:
+            log.exception("registry camera rejected", extra={"camera": camera_id})
+            return known
+        if known is None:
+            log.info("camera onboarded from registry", extra={"camera": camera_id})
+        elif config != known:
+            runner = self._runners.pop(camera_id, None)
+            log.info(
+                "camera settings changed in registry, restarting",
+                extra={"camera": camera_id, "running": runner is not None},
+            )
+            if runner is not None:
+                runner.stop()
+        self._configs[camera_id] = config
+        return config
+
+    def _forget_unlisted(self, listed: set[str]) -> None:
+        """Stop and forget UI cameras the registry no longer offers this agent."""
+        with self._lock:
+            gone = [c for c in self._configs if c not in self._from_file and c not in listed]
+            for camera_id in gone:
+                log.info("camera no longer assigned here, stopping", extra={"camera": camera_id})
+                del self._configs[camera_id]
+                self._disabled.discard(camera_id)
+                runner = self._runners.pop(camera_id, None)
+                if runner is not None:
+                    runner.stop()
 
     def samples(self) -> list[Sample]:
         """All metrics: agent uptime plus every runner's samples."""

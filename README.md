@@ -61,8 +61,12 @@ signed-in account gets the navigation page, with the timeline, search,
 per-plate and per-camera pages, hot list hits and the camera registry
 one click away. Cameras can be onboarded at `/cameras/new` (secrets are
 named by environment variable on the edge host, never typed in) and
-enabled or disabled at `/cameras`; the edge polls the registry with each
-heartbeat and starts or stops streams accordingly. On a plate's page you
+enabled or disabled at `/cameras`. Their settings are stored in the API's
+database (RDS on AWS); the edge polls the registry with each heartbeat,
+starts or stops streams accordingly, and restarts a camera whose settings
+were edited at `/camera/<id>/config`. A camera assigned to another agent
+stops on the old one. An edge with `api` set needs no cameras in its own
+config file: `cameras: []` runs only what the UI assigns it. On a plate's page you
 can hide it, add it to a hot list, or mark it as an OCR error; the edge
 picks those rules up with the next heartbeat too, and `/plates` lists
 them with undo. Cameras listed in
@@ -139,7 +143,14 @@ current playlist URL from it, and opens that URL with the page as Referer.
 Nothing secret is involved and nothing goes in `.env`. EarthCam owns these
 feeds; use them only as its terms or its permission allow.
 
-Add the camera to `edge.local.yaml` with the path of its page under
+Onboard it at `/cameras/new`: choose **EarthCam public webcam**, paste
+the camera's link (with its `?cam=` part, for example
+`https://www.earthcam.com/usa/louisiana/neworleans/bourbonstreet/?cam=bourbonstreet`),
+and pick the agent that should run it. The edge starts it within one
+heartbeat; nothing changes on the edge box. Face recognition starts
+unticked, police detection ticked.
+
+It can also be listed in `edge.local.yaml` with the path of its page under
 `www.earthcam.com` and its `cam` name (the `?cam=` in its link). EarthCam's
 own Louisiana listing has four New Orleans cameras, all at the Cat's Meow,
 Bourbon St and St Peter St:

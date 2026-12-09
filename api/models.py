@@ -42,7 +42,8 @@ class Camera(Base):
     analytics_alpr: Mapped[bool] = mapped_column(Boolean, default=False)
     analytics_face: Mapped[bool] = mapped_column(Boolean, default=True)
     analytics_police: Mapped[bool] = mapped_column(Boolean, default=False)
-    """The edge reads lettering and lights on vehicles; set in the edge config file only."""
+    """The edge reads lettering and lights on vehicles. Set in the edge config file for
+    an edge camera, and in the UI for one onboarded there."""
     retention_days: Mapped[int] = mapped_column(Integer, default=30)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     """A disabled camera's streams are closed on the edge at the next heartbeat."""
@@ -63,6 +64,10 @@ class Camera(Base):
     """Video ID of a YouTube live stream, the ``v=`` part of its watch URL; public."""
     max_height: Mapped[int] = mapped_column(Integer, default=1080)
     """Tallest YouTube rendition the edge reads, in pixels."""
+    page: Mapped[str] = mapped_column(String(200), default="")
+    """Path of an EarthCam camera's page under www.earthcam.com; public."""
+    cam: Mapped[str] = mapped_column(String(64), default="")
+    """An EarthCam camera's name on its page, the ``?cam=`` of its link; public."""
     settings: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
     """Extra per-camera edge settings (zones, alpr, detection) as the edge config holds them."""
     face_cluster_unknowns: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -80,6 +85,11 @@ class Camera(Base):
 
     def edge_config(self) -> dict[str, object]:
         """The camera as an entry of the edge config file, secrets by variable name only."""
+        analytics: dict[str, bool] = {"alpr": self.analytics_alpr, "face": self.analytics_face}
+        if not self.analytics_police:
+            # Left out when on, so the edge's own default applies: on, but off by itself
+            # on a camera that cannot run it rather than refusing the camera.
+            analytics["police"] = False
         base: dict[str, object] = {
             "id": self.id,
             "name": self.name,
@@ -87,7 +97,7 @@ class Camera(Base):
             "location": {"description": self.location, "lat": self.lat, "lon": self.lon},
             "retention_days": self.retention_days,
             "main_stream": self.main_stream,
-            "analytics": {"alpr": self.analytics_alpr, "face": self.analytics_face},
+            "analytics": analytics,
             **dict(self.settings or {}),
         }
         adapter = self.adapter or "dahua"
@@ -103,6 +113,8 @@ class Camera(Base):
             base.update(device_id=self.device_id)
         elif adapter == "youtube":
             base.update(video_id=self.video_id, max_height=self.max_height)
+        elif adapter == "earthcam":
+            base.update(page=self.page, cam=self.cam)
         else:
             base.update(sub_url_env=self.sub_url_env, main_url_env=self.main_url_env or None)
         return base
