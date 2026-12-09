@@ -341,9 +341,7 @@ def timeline(  # pylint: disable=too-many-arguments
         request,
         session,
         "timeline.html",
-        title={"person": "Faces", "vehicle": "Vehicles", "police": "Police vehicles"}.get(
-            kind, "Timeline"
-        ),
+        title={"person": "Faces", "vehicle": "Vehicles", "police": "Police"}.get(kind, "Timeline"),
         camera=camera or None,
         show=show,
         kind=kind,
@@ -1225,10 +1223,23 @@ def identity_hidden(
     return RedirectResponse(f"/identity/{identity_id}", status_code=303)
 
 
+def _evidence(session: Session, event: Event, *, signed_in: bool) -> Event | None:
+    """The officer sighting behind a face's police verdict, if it is stored and may be shown."""
+    police = event.police
+    if police is None or police.person_event_id is None:
+        return None
+    evidence = session.get(Event, police.person_event_id)
+    if evidence is None or (not signed_in and queries.event_hidden(session, evidence.id)):
+        return None
+    return evidence
+
+
 def _sighting_title(event: Event) -> str:
-    """What kind of sighting a page shows: a face, a police vehicle or a plate."""
+    """What kind of sighting a page shows: a face, an officer, a police vehicle or a plate."""
     if event.kind == "person":
         return "Face sighting"
+    if event.kind == "officer":
+        return "Police officer sighting"
     if event.police is not None and event.plate is None:
         return "Police vehicle sighting"
     return "Plate sighting"
@@ -1256,6 +1267,7 @@ def event_page(
         identities=identities,
         faces=queries.unknown_faces(session, limit=60) if event.kind == "person" else [],
         rules=rules,
+        evidence=_evidence(session, event, signed_in=signed_in),
     )
 
 

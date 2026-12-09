@@ -554,8 +554,11 @@ class TrackedVehicle:
         self.markings.append(found)
 
 
-class VehicleTracker:
-    """Group per-frame vehicle observations into tracks and report each once it ends.
+class TrackKeeper[T: TrackedVehicle]:
+    """Group per-frame observations into tracks of type ``T`` and report each once it ends.
+
+    :class:`VehicleTracker` keeps vehicles; ``vision.personnel.PersonTracker``
+    keeps people, on a richer track.
 
     Args:
         max_missed_frames: Analysed frames without a match before a track ends.
@@ -571,7 +574,7 @@ class VehicleTracker:
         max_missed_frames: int = 8,
         min_hits: int = 2,
         max_jump_fraction: float = 0.25,
-        on_track_confirmed: Callable[[TrackedVehicle], None] | None = None,
+        on_track_confirmed: Callable[[T], None] | None = None,
     ) -> None:
         self._on_confirmed = on_track_confirmed
         self._max_jump_fraction = max_jump_fraction
@@ -588,7 +591,7 @@ class VehicleTracker:
         # never reuses. id(obj) would be: Norfair frees an ended object and
         # creates new ones in the same update, so a new vehicle could take the
         # freed address and be added to the old vehicle's track.
-        self._open: dict[int, TrackedVehicle] = {}
+        self._open: dict[int, T] = {}
 
     def _distance(self, detection: norfair.Detection, obj: norfair.tracker.TrackedObject) -> float:
         jump = float(np.linalg.norm(detection.points.mean(axis=0) - obj.estimate.mean(axis=0)))
@@ -599,10 +602,14 @@ class VehicleTracker:
         """Tracks currently alive."""
         return len(self._open)
 
+    def _new_track(self, captured_at: float) -> T:
+        """A fresh track starting at ``captured_at``."""
+        raise NotImplementedError
+
     def update(
-        self, seen: list[Observation], frame: Frame, *, captured_at: float, seq: int
-    ) -> list[TrackedVehicle]:
-        """Feed one analysed frame's vehicles and return tracks that just ended."""
+        self, seen: Sequence[Observation], frame: Frame, *, captured_at: float, seq: int
+    ) -> list[T]:
+        """Feed one analysed frame's observations and return tracks that just ended."""
         self._max_jump_px = max(1.0, frame.shape[1] * self._max_jump_fraction)
         detections = [
             norfair.Detection(points=obs.detection.box.as_points(), data=(seq, i))
@@ -618,7 +625,7 @@ class VehicleTracker:
                 continue
             track = self._open.get(key)
             if track is None:
-                track = TrackedVehicle(track_id=0, started_at=captured_at, ended_at=captured_at)
+                track = self._new_track(captured_at)
                 self._open[key] = track
             if obj.id is not None:
                 track.track_id = int(obj.id)
@@ -628,11 +635,18 @@ class VehicleTracker:
         ended = [self._open.pop(key) for key in list(self._open) if key not in alive]
         return self._confirmed(ended)
 
-    def flush(self) -> list[TrackedVehicle]:
+    def flush(self) -> list[T]:
         """End every open track."""
         ended = list(self._open.values())
         self._open.clear()
         return self._confirmed(ended)
 
-    def _confirmed(self, tracks: list[TrackedVehicle]) -> list[TrackedVehicle]:
+    def _confirmed(self, tracks: list[T]) -> list[T]:
         return sorted((t for t in tracks if t.hits >= self._min_hits), key=lambda t: t.started_at)
+
+
+class VehicleTracker(TrackKeeper[TrackedVehicle]):
+    """Group per-frame vehicle observations into tracks and report each once it ends."""
+
+    def _new_track(self, captured_at: float) -> TrackedVehicle:
+        return TrackedVehicle(track_id=0, started_at=captured_at, ended_at=captured_at)

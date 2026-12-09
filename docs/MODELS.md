@@ -87,3 +87,13 @@ scaled to 0..1 and normalised with the CLIP mean and std. Measured on an
 Apple Silicon laptop: 20 ms per crop at 2 intra-op threads, 17 ms at 4;
 the comparison with MobileCLIP-S0, TinyCLIP-ViT-8M-16 and CLIP ViT-B/32 is
 in `docs/DECISIONS.md` (2026-12-04).
+
+The person looks (``police.personnel.looks``, off by default) use the same
+image encoder and three more heads made on 2026-12-08 from the text branch
+and tokenizer pinned above, both verified against the hashes in the table:
+`vision/heads/personnel-uniform-tinyclip-vit-39m-16.npz`,
+`personnel-tactical-...` and `personnel-badge-...` (about 7 KB each;
+prompts and input hashes in their metadata). Rebuilding the vehicle head
+from the same inputs reproduced the shipped one to within 3e-7, so the
+inputs are the ones it was made from. The heads are not measured on
+photographs of people; see `docs/DECISIONS.md` (2026-12-08).

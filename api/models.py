@@ -205,7 +205,14 @@ class HotlistHit(Base):
 
 
 class PoliceMatch(Base):
-    """The verdict that a vehicle event is a police vehicle, and the evidence.
+    """The verdict that an event shows police: a vehicle, a person, or a person's face.
+
+    ``subject`` says which. What follows describes a vehicle; a ``person``
+    verdict (on an ``officer`` event) has reason ``markings`` for a word
+    read on the person's clothing or gear, or ``uniform``, ``tactical`` or
+    ``badge`` when only how they are dressed decided, and a ``face`` verdict
+    (on a face sighting) repeats the verdict on the person the face was
+    found on. Neither says who the person is.
 
     ``reason`` is ``markings`` when the edge read a configured word (NOPD,
     POLICE, SHERIFF, OPSO) on it, ``lights`` when it saw only flashing blue
@@ -233,7 +240,16 @@ class PoliceMatch(Base):
     appearance: Mapped[dict[str, object] | None] = mapped_column(JSON, nullable=True)
     """``score``, ``peak``, ``samples``, ``matched`` when the appearance signal ran; else null."""
     vehicle: Mapped[dict[str, object]] = mapped_column(JSON)
-    """The detector's ``label``, ``confidence`` and ``box`` for the vehicle."""
+    """The detector's ``label``, ``confidence`` and ``box`` for the vehicle, or for the
+    person of a ``person`` verdict."""
+    subject: Mapped[str] = mapped_column(String(8), default="vehicle")
+    """``vehicle``, ``person`` or ``face``."""
+    looks: Mapped[dict[str, dict[str, object]] | None] = mapped_column(JSON, nullable=True)
+    """Per look (``uniform``, ``tactical``, ``badge``): ``score``, ``peak``, ``samples`` and
+    ``matched``, when the looks signal ran on the person; else null."""
+    person_event_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+    """On a ``face`` verdict, the ``officer`` event with the evidence. Not a foreign key:
+    the two events arrive in either order and are deleted separately."""
     tag_added: Mapped[bool] = mapped_column(Boolean, default=False)
     """For reason ``plate``: the verdict tagged the sighting ``police``, so taking it off
     takes that tag too. False when the sighting already carried the tag (an admin's)."""
@@ -414,6 +430,9 @@ class Tag(Base):
     )
     plate: Mapped[str | None] = mapped_column(String(16))
     """Normalized plate text, like plate rules."""
+    auto: Mapped[bool] = mapped_column(Boolean, default=False)
+    """A police verdict put this tag here, not an admin; only such a tag is taken
+    off again when the verdict is (``api.police``)."""
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
