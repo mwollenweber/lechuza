@@ -58,11 +58,17 @@ CaptureFactory = Callable[[str], Capture]
 """Opens a capture for an RTSP URL. The default uses OpenCV's FFmpeg backend."""
 
 
-def open_ffmpeg_capture(url: str) -> Capture:
+def open_ffmpeg_capture(
+    url: str, *, open_timeout_ms: int = OPEN_TIMEOUT_MS, read_timeout_ms: int = READ_TIMEOUT_MS
+) -> Capture:
     """Open ``url`` with OpenCV's FFmpeg backend, TCP transport, and timeouts.
 
     Args:
-        url: RTSP URL, credentials embedded.
+        url: RTSP URL, credentials embedded, or any other URL FFmpeg reads.
+        open_timeout_ms: Longest the open call may take.
+        read_timeout_ms: Longest one read may wait for a frame. A segmented
+            stream (HLS) needs more than the RTSP default, because frames
+            arrive a segment at a time.
 
     Returns:
         The capture; check ``isOpened()`` before use.
@@ -70,9 +76,9 @@ def open_ffmpeg_capture(url: str) -> Capture:
     os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", FFMPEG_CAPTURE_OPTIONS)
     params = [
         cv2.CAP_PROP_OPEN_TIMEOUT_MSEC,
-        OPEN_TIMEOUT_MS,
+        open_timeout_ms,
         cv2.CAP_PROP_READ_TIMEOUT_MSEC,
-        READ_TIMEOUT_MS,
+        read_timeout_ms,
     ]
     return cv2.VideoCapture(url, cv2.CAP_FFMPEG, params)
 

@@ -24,6 +24,10 @@ NEST_OPEN_TIMEOUT_S: Final = 150.0
 client waits out Google's per-minute command quota and retries throttled calls
 for up to 105 s. Here, not in ``edge.nest``, so the config can check
 ``nest_connect_after_s`` against it without loading aiortc."""
+YOUTUBE_CONNECT_AFTER_S: Final = 90.0
+"""Seconds a YouTube reader may spend opening, or waiting for a new session's
+first frame. Opening asks YouTube for the stream (several requests, 10 s
+timeout each), then loads a playlist and a first segment of about 5 s."""
 
 DEFAULT_MARKINGS: Final = ("NOPD", "POLICE", "SHERIFF", "OPSO")
 """Words on a marked unit in New Orleans: the city police and the Orleans sheriff."""
@@ -586,8 +590,24 @@ class NestCameraConfig(_CameraBase):
     """SDM device ID, as the UI's Google Nest page lists it; not a secret."""
 
 
+class YouTubeCameraConfig(_CameraBase):
+    """A public YouTube live stream, read as HLS.
+
+    The edge reads one rendition, so ``sub`` and ``main`` both read it and
+    ``main_stream`` has no effect. There are no credentials; the stream must
+    be public and live.
+    """
+
+    adapter: Literal["youtube"]
+    video_id: str = Field(pattern=r"^[A-Za-z0-9_-]{11}$")
+    """The ``v=`` part of the watch URL; public, not a secret."""
+    max_height: int = Field(default=1080, ge=144)
+    """Tallest rendition to read, in pixels. Lower it to save CPU and bandwidth."""
+
+
 CameraConfig = Annotated[
-    DahuaCameraConfig | GenericCameraConfig | NestCameraConfig, Field(discriminator="adapter")
+    DahuaCameraConfig | GenericCameraConfig | NestCameraConfig | YouTubeCameraConfig,
+    Field(discriminator="adapter"),
 ]
 
 

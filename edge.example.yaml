@@ -198,3 +198,17 @@ cameras:
   #   analytics:
   #     alpr: false
   #     face: true
+
+  # A public YouTube live stream. video_id is the v= part of the watch URL;
+  # there are no credentials. The edge asks www.youtube.com for the stream
+  # and reads HLS video from googlevideo.com, so it needs outbound HTTPS.
+  # One rendition is read for both sub and main; max_height picks it.
+  # Frames trail the scene by tens of seconds (not measured).
+  # - id: street-view
+  #   name: Street view (YouTube live)
+  #   adapter: youtube
+  #   video_id: xqdukYhcGEU
+  #   max_height: 1080
+  #   analytics:
+  #     alpr: false
+  #     face: false

@@ -30,11 +30,13 @@ from edge.adapters.base import (
 from edge.adapters.dahua import DahuaCamera
 from edge.adapters.generic import GenericCamera
 from edge.adapters.nest import ApiSdm, NestCamera
+from edge.adapters.youtube import YouTubeCamera
 from edge.alerts import AlertDispatcher, AlertSender, EmailSender, SlackSender, WebhookSender
 from edge.alpr import AlprWorker, BackendFactory, PlateEventStore, default_backend
 from edge.api_client import ApiClient, EventSpool, Uplink
 from edge.capture import CaptureFactory, StreamReader, open_ffmpeg_capture
 from edge.config import (
+    YOUTUBE_CONNECT_AFTER_S,
     AgentConfig,
     AlertConfig,
     ApiConfig,
@@ -47,6 +49,7 @@ from edge.config import (
     SlackAlertConfig,
     StreamPolicy,
     WebhookAlertConfig,
+    YouTubeCameraConfig,
     camera_from_registry,
 )
 from edge.detect import CATEGORIES, DetectionWorker, ObjectBackendFactory, default_object_backend
@@ -138,6 +141,8 @@ def build_adapter(config: CameraConfig, api: ApiConfig | None = None) -> CameraA
             msg = f"camera {config.id}: Nest cameras stream through the API; set api"
             raise MissingCredentialsError(msg)
         return NestCamera(config.id, config.device_id, nest_source(api))
+    if isinstance(config, YouTubeCameraConfig):
+        return YouTubeCamera(config.id, config.video_id, max_height=config.max_height)
     assert_never(config)
 
 
@@ -235,7 +240,7 @@ class CameraRunner(threading.Thread):
         settings: Host-wide agent settings.
         adapter: Adapter built for the camera.
         capture_factory: How RTSP sessions are opened; tests inject a fake. An
-            adapter that opens its own sessions (Nest) is used instead of the
+            adapter that opens its own sessions (Nest, YouTube) is used instead of the
             FFmpeg default.
         backend_factory: Builds the ALPR models when ``analytics.alpr`` is on.
         object_backend_factory: Builds the vehicle/person detector.
@@ -279,13 +284,14 @@ class CameraRunner(threading.Thread):
         if isinstance(adapter, CaptureSource) and capture_factory is open_ffmpeg_capture:
             capture_factory = adapter.open_capture
         self._factory = capture_factory
-        # Nest has one stream; every profile reads the sub reader.
-        self.single_stream = isinstance(config, NestCameraConfig)
-        self.connect_after_s = (
-            settings.nest_connect_after_s
-            if isinstance(config, NestCameraConfig)
-            else settings.stale_after_s
-        )
+        # Nest and YouTube have one stream; every profile reads the sub reader.
+        self.single_stream = isinstance(config, NestCameraConfig | YouTubeCameraConfig)
+        connect_after_s = settings.stale_after_s
+        if isinstance(config, NestCameraConfig):
+            connect_after_s = settings.nest_connect_after_s
+        elif isinstance(config, YouTubeCameraConfig):
+            connect_after_s = max(settings.stale_after_s, YOUTUBE_CONNECT_AFTER_S)
+        self.connect_after_s = connect_after_s
         """Seconds a reader may take to open and to deliver a session's first frame."""
         self._clock = clock
         self._stop = threading.Event()
