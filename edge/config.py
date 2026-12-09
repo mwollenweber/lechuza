@@ -31,6 +31,7 @@ MAX_MARKINGS: Final = 16
 """Most marking words a camera may list; the API keeps no more per event."""
 DEFAULT_PERSON_MARKINGS: Final = (
     "NOPD",
+    "POLICE",
     "SHERIFF",
     "OPSO",
     "FBI",
@@ -41,14 +42,15 @@ DEFAULT_PERSON_MARKINGS: Final = (
     "CBP",
     "TROOPER",
 )
-"""Words that mark an officer or agent by themselves: the agency names printed on
-vests and jackets (ERO and HSI are the two arms of ICE). Each is rare on anything
-but a uniform."""
-DEFAULT_PERSON_PAIRED: Final = ("POLICE", "ICE", "AGENT", "SWAT", "MARSHAL", "FEDERAL", "DEPUTY")
+"""Words that mark an officer or agent by themselves: POLICE, as on the back of a duty
+vest, and the agency names printed on vests and jackets (ERO and HSI are the two arms
+of ICE). POLICE alone also matches a private guard's SECURITY POLICE jacket; a vest
+that reads only POLICE is worth that."""
+DEFAULT_PERSON_PAIRED: Final = ("ICE", "AGENT", "SWAT", "MARSHAL", "FEDERAL", "DEPUTY")
 """Words that mark an officer only beside another marking read on the person in the
 same frame (POLICE ICE, FEDERAL AGENT, DEPUTY MARSHAL). Alone they are on protest
-shirts (ICE OUT), private security jackets (SECURITY POLICE), job titles (REAL
-ESTATE AGENT) and names (MARSHALL, which MARSHAL matches as a prefix)."""
+shirts (ICE OUT), job titles (REAL ESTATE AGENT) and names (MARSHALL, which MARSHAL
+matches as a prefix)."""
 DEFAULT_NEGATIONS: Final = ("ABOLISH", "DEFUND", "MELT", "FUCK", "CHINGA", "STOP")
 """Words that, read on the same person in the same frame as a marking, mean a
 slogan on a shirt or a sign (ABOLISH ICE, DEFUND POLICE), not a uniform."""
@@ -413,8 +415,9 @@ class PersonnelConfig(BaseModel):
     written with what is known so far; a person still in view may yet turn and
     show lettering."""
 
-    alert: bool = False
-    """Send each police personnel event to the channels under ``alerts:``; off by default."""
+    alert: bool = True
+    """Send each police personnel event to the channels under ``alerts:``; on by default.
+    Nothing is sent while ``alerts:`` lists no channels."""
     alert_cooldown_s: int = Field(default=600, ge=0)
     """Seconds after a personnel alert from this camera during which further
     personnel events are held; the newest goes out when it ends, with the

@@ -234,12 +234,12 @@ With `analytics.police` on, the edge also looks at every person the
 detector finds (`police.personnel`, on by default; `enabled: false` keeps
 police detection to vehicles). It cuts the person out of the main stream
 and reads the lettering on them with the same text reader, comparing the
-words with two lists. Agency names under `police.personnel.markings`
-(NOPD, SHERIFF, OPSO, FBI, ERO, HSI, DEA, ATF, CBP and TROOPER by default)
-count alone. Words under `paired` (POLICE, ICE, AGENT, SWAT, MARSHAL,
-FEDERAL and DEPUTY) count only beside a second marking read on the person
-in the same frame, so "POLICE ICE" on a vest counts and "ICE OUT" on a
-shirt does not. A marking read in at least two frames makes the person
+words with two lists. Words under `police.personnel.markings` (NOPD,
+POLICE, SHERIFF, OPSO, FBI, ERO, HSI, DEA, ATF, CBP and TROOPER by
+default) count alone, so a vest that reads only "POLICE" counts. Words
+under `paired` (ICE, AGENT, SWAT, MARSHAL, FEDERAL and DEPUTY) count only
+beside a second marking read on the person in the same frame, so "POLICE
+ICE" on a vest counts and "ICE OUT" on a shirt does not. A marking read in at least two frames makes the person
 police when they leave frame. A marking read beside one of the words
 under `unless` (ABOLISH, DEFUND, MELT, STOP and two more) is a slogan and
 counts for nothing, so a shirt that reads "ABOLISH ICE" is not an agent.
@@ -290,9 +290,10 @@ a word on a costume, a security guard's "AGENT" or "SECURITY POLICE"
 jacket, or a sign held in front of a person counts the same as a duty
 vest. A plain-clothes officer with no visible lettering is not found.
 
-Nothing is sent about an officer unless the camera has
-`police: {personnel: {alert: true}}`. Then each officer event goes to the
-channels under `alerts:` with the camera, the words read (or the look
+Each officer event goes to the channels under `alerts:` by default
+(`police.personnel.alert: true`; nothing is sent while `alerts:` lists no
+channels, and `alert: false` turns it off per camera). An alert carries
+the camera, the words read (or the look
 that decided, "no lettering"), the score, the body crop and the link to
 its event page; the webhook's `X-Lechuza-Event` header is
 `police.officer`. `police.personnel.alert_cooldown_s` (10 minutes by

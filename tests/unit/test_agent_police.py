@@ -11,7 +11,14 @@ from types import SimpleNamespace
 import pytest
 
 from edge.agent import Agent, CameraRunner, camera_payload, event_roots
-from edge.config import AgentConfig, ApiConfig, DahuaCameraConfig, EdgeConfig, PoliceConfig
+from edge.config import (
+    AgentConfig,
+    ApiConfig,
+    DahuaCameraConfig,
+    EdgeConfig,
+    PersonnelConfig,
+    PoliceConfig,
+)
 from edge.metrics import Sample
 from tests.unit.fakes import FakeAdapter
 
@@ -25,7 +32,12 @@ class _Reader:
 
 
 def _config(
-    tmp_path: Path, *, police: bool, alert: bool = False, api: ApiConfig | None = None
+    tmp_path: Path,
+    *,
+    police: bool,
+    alert: bool = False,
+    api: ApiConfig | None = None,
+    personnel: PersonnelConfig | None = None,
 ) -> EdgeConfig:
     return EdgeConfig(
         api=api,
@@ -38,7 +50,7 @@ def _config(
                 host="h",
                 location={"description": "Eleonore St"},  # type: ignore[arg-type]
                 analytics={"alpr": False, "face": False, "police": police},  # type: ignore[arg-type]
-                police=PoliceConfig(alert=alert),
+                police=PoliceConfig(alert=alert, personnel=personnel or PersonnelConfig()),
             )
         ],
     )
@@ -115,7 +127,16 @@ def test_police_worker_gets_the_dispatcher_camera_details_and_event_link(
     assert quiet.runners[0].police is not None
     assert quiet.runners[0].police._alerts is None  # pylint: disable=protected-access
     assert quiet.runners[0].event_url == ""
+    # Personnel alerts are on by default; with no channels that is not worth a warning.
     assert not any("no alert channels" in r.getMessage() for r in caplog.records)
+    # Turned on in the config file, they are expected, and the missing channels are said.
+    Agent(
+        _config(tmp_path / "asked", police=True, personnel=PersonnelConfig(alert=True)),
+        adapter_factory=lambda c: FakeAdapter(c.id),
+        text_backend_factory=lambda _c: _Reader(),
+        senders=[],
+    )
+    assert any("no alert channels" in r.getMessage() for r in caplog.records)
 
 
 def test_a_camera_rebuilt_from_the_registry_keeps_its_cooldown_and_is_checked_again(
