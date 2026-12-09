@@ -84,9 +84,14 @@ def test_bad_id_is_rejected(tmp_path: Path) -> None:
         load_config(_write(tmp_path, text))
 
 
-def test_at_least_one_camera(tmp_path: Path) -> None:
+def test_at_least_one_camera_without_an_api(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="cameras"):
-        load_config(_write(tmp_path, "cameras: []\n"))
+        load_config(_write(tmp_path, "api: null\ncameras: []\n"))
+
+
+def test_with_an_api_the_cameras_may_all_come_from_the_ui(tmp_path: Path) -> None:
+    assert load_config(_write(tmp_path, "cameras: []\n")).cameras == []
+    assert load_config(_write(tmp_path, "agent: {name: site}\n")).cameras == []
 
 
 def test_top_level_must_be_mapping(tmp_path: Path) -> None:

@@ -9,6 +9,7 @@
       <option value="dahua" {{ 'selected' if form.adapter == 'dahua' else '' }}>Dahua (RTSP + CGI on the LAN)</option>
       <option value="generic" {{ 'selected' if form.adapter == 'generic' else '' }}>Generic RTSP</option>
       <option value="nest" {{ 'selected' if form.adapter == 'nest' else '' }}>Google Nest (WebRTC through Google)</option>
+      <option value="earthcam" {{ 'selected' if form.adapter == 'earthcam' else '' }}>EarthCam public webcam</option>
       <option value="youtube" {{ 'selected' if form.adapter == 'youtube' else '' }}>YouTube live stream</option>
     </select>
   </label>
@@ -54,6 +55,11 @@
       </label>
     </div>
     <p class="stat" style="margin:4px 0">The stream must be public and live. Video comes from YouTube, not the LAN, so the edge needs outbound internet access and Google sees its address. There are no credentials. One stream is read for detection, plates and faces alike, and frames trail the scene by tens of seconds.</p>
+  </div>
+
+  <div data-adapters="earthcam">
+    <label>EarthCam link <input type="text" name="earthcam_link" value="{{ form.earthcam_link }}" placeholder="https://www.earthcam.com/usa/louisiana/neworleans/bourbonstreet/?cam=bourbonstreet"><small>EarthCam: the camera's page link, with its <code>?cam=</code> part</small></label>
+    <p class="stat" style="margin:4px 0">Video comes from EarthCam, not the LAN, so the edge needs outbound internet access and EarthCam sees its address. There are no credentials: the edge reads a fresh stream token from the public page each time it opens the stream. One stream is read for detection, plates and faces alike, and it runs several seconds behind real time. EarthCam owns these feeds; use them only as its terms or its permission allow.</p>
   </div>
 
   <label data-adapters="dahua generic">Main stream
