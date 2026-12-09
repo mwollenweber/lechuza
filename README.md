@@ -261,6 +261,31 @@ sighting of it, stored or still to come, is a police vehicle sighting
 ("plate tagged police"), with no lettering or lights needed. Take the tag
 off and they are plain plate reads again.
 
+The plate itself can say it too. With plate recognition on, the edge reads
+what is printed on the crop of every plate it reports
+(`alpr.government`, on by default) and names two Louisiana series that only
+government vehicles carry: a State Police plate, which reads STATE POLICE
+under a troop letter and a car number, and a public plate, six digits with
+PUBLIC stacked to the left. A sighting of either is tagged
+`state police plate` or `public plate` and, by default, is a police vehicle
+sighting ("State Police plate", "public plate"). A State Police serial is
+shorter than `plate_rules.min_chars` allows; it is kept when the plate
+reads STATE POLICE. The crop is padded, so a dealer's frame or a sticker
+can read STATE POLICE beside an ordinary plate: that sighting is tagged
+`state police plate` but is police only when the serial is a letter and a
+car number. Of the text on the crop, the event keeps only the lines the
+kind rests on.
+
+A public plate is on every government vehicle, a water board truck or a
+school bus as well as a patrol car, so two things undo that half: take
+`public` out of `alpr.government.police` and public plates are tagged but
+never police, or tag one plate `not police` on its page and its sightings,
+stored and later, stop being police sightings. The stacked PUBLIC is hard
+for the text reader, which finds lines: three of its letters read in order
+beside six digits count. `public_serial_alone: true` lets six digits
+decide with nothing read; other states' plates are six digits too. This
+was tested on drawn plates, not yet on camera footage.
+
 Nothing is sent about a police vehicle unless the camera has
 `police: {alert: true}`. Then each police vehicle event goes to the
 channels under `alerts:`, the ones hot list hits use, with the camera, the
