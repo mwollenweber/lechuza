@@ -184,7 +184,11 @@ and not the first healthy report: the watchdog only gives up on a camera
 that sends no frames after 5 to 8 minutes. The new image has to stay up,
 with no watchdog restart, and report healthy at the end. If it does not,
 the run puts the previous image back and writes the new one's ID to
-`.hold`; later runs skip that image until a newer one is released. A new
+`.hold`; later runs skip that image until a newer one is released. The
+run writes the new image's ID to `.pending` before it starts it, so a run
+stopped during the watch (a reboot, a power cut) does not leave an
+unchecked image in place: the next run watches it again for the full 9
+minutes, or finishes the rollback if it had already failed. A new
 image reaches every site within an hour of its release, while the box is
 awake.
 
