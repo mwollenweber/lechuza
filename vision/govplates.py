@@ -11,7 +11,10 @@ Louisiana issues two plate series that only government vehicles carry
 
 The plate OCR in ``vision.alpr`` reads the serial only, so the legend is
 read from the plate crop with the scene text reader (``vision.text``). The
-legend decides. The serial alone decides nothing unless the caller says so:
+legend decides the kind. The crop is padded, and a dealer's frame or a
+sticker beside an ordinary plate can read STATE POLICE too, so
+``serial_fits`` says whether the serial agrees and callers should not call
+a plate police when it does not. The serial alone decides nothing unless the caller says so:
 six digits are also what other states' plates and a read that dropped its
 letters look like.
 
@@ -68,6 +71,8 @@ class PlateClass:
         confidence: The weakest text read the verdict rests on; for
             ``serial`` the caller's confidence in the plate read.
         serial_fits: Whether the serial has the series' format.
+        lines: The text reads the verdict rests on, and no other line of
+            the crop: a dealer's frame or a sticker is not evidence.
     """
 
     kind: PlateKind
@@ -75,6 +80,7 @@ class PlateClass:
     evidence: Literal["legend", "letters", "serial"]
     confidence: float
     serial_fits: bool
+    lines: tuple[TextRead, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         """Plain mapping for JSON records."""
@@ -116,23 +122,24 @@ def legend_image(plate: Frame, width: int = LEGEND_WIDTH) -> Frame:
     )
 
 
-def _stacked_letters(reads: Sequence[TextRead]) -> tuple[int, float]:
-    """How many letters of ``PUBLIC`` the single-letter reads spell, top to bottom.
+def _stacked_letters(reads: Sequence[TextRead]) -> list[TextRead]:
+    """The single-letter reads that spell letters of ``PUBLIC`` in order, top to bottom.
 
-    Returns the count and the weakest confidence among the letters used.
+    Only a letter read as a letter counts: a lone digit, from a
+    registration sticker for one, is not folded onto its look-alike.
     """
     singles = sorted(
-        (r for r in reads if len(fold(r.text)) == 1),
+        (r for r in reads if len(r.text.strip()) == 1 and r.text.strip().isalpha()),
         key=lambda r: r.box.y1,
     )
     position = 0
-    used: list[float] = []
+    used: list[TextRead] = []
     for read in singles:
-        found = PUBLIC_LEGEND.find(fold(read.text), position)
+        found = PUBLIC_LEGEND.find(read.text.strip().upper(), position)
         if found >= 0:
             position = found + 1
-            used.append(read.confidence)
-    return len(used), min(used, default=0.0)
+            used.append(read)
+    return used
 
 
 def classify_plate(
@@ -155,17 +162,20 @@ def classify_plate(
     Returns:
         The class, or ``None`` for any other plate.
     """
-    words: dict[str, float] = {}
+    words: dict[str, TextRead] = {}
     for read in reads:
         for word in fold(read.text).split():
-            words[word] = max(words.get(word, 0.0), read.confidence)
+            if word not in words or read.confidence > words[word].confidence:
+                words[word] = read
     if "STATE" in words and "POLICE" in words:
+        lines = tuple(dict.fromkeys((words["STATE"], words["POLICE"])))
         return PlateClass(
             kind="state_police",
             legend=STATE_POLICE_LEGEND,
             evidence="legend",
-            confidence=min(words["STATE"], words["POLICE"]),
+            confidence=min(line.confidence for line in lines),
             serial_fits=state_police_serial(serial),
+            lines=lines,
         )
     six_digits = public_serial(serial)
     if PUBLIC_LEGEND in words:
@@ -173,19 +183,21 @@ def classify_plate(
             kind="public",
             legend=PUBLIC_LEGEND,
             evidence="legend",
-            confidence=words[PUBLIC_LEGEND],
+            confidence=words[PUBLIC_LEGEND].confidence,
             serial_fits=six_digits,
+            lines=(words[PUBLIC_LEGEND],),
         )
     if not six_digits:
         return None
-    letters, confidence = _stacked_letters(reads)
-    if letters >= MIN_STACKED_LETTERS:
+    letters = _stacked_letters(reads)
+    if len(letters) >= MIN_STACKED_LETTERS:
         return PlateClass(
             kind="public",
             legend=PUBLIC_LEGEND,
             evidence="letters",
-            confidence=confidence,
+            confidence=min(letter.confidence for letter in letters),
             serial_fits=True,
+            lines=tuple(letters),
         )
     if public_serial_alone:
         return PlateClass(

@@ -1473,6 +1473,22 @@ What was built on it.
 - Like a sighting of a plate tagged `police`, these are plate reads and
   take the plate verdicts, so they stay out of the police view's accuracy
   figure, which measures the lettering and lights detector.
+- Revised after review the same day. The legend match has no position
+  check and the crop is padded by 15%, so STATE POLICE on a dealer's
+  frame or a sticker beside an ordinary plate would match: such a plate
+  is named and tagged but is police only when its serial is a letter and
+  one to four digits. Whether Louisiana issues a specialty plate that
+  reads STATE POLICE (a retired trooper or supporter plate) was not
+  checked; one with a serial of that format would be called a marked
+  unit. A lone digit no longer counts as a letter of the stacked PUBLIC.
+  The event keeps only the text lines the kind rests on, not everything
+  read on the crop. Too-short reads outside the zones are not read, the
+  legend's answer for a too-short text is reused while it stays in view
+  (a no after two frames), and a too-short track whose best crop does
+  not read STATE POLICE is dropped instead of stored as a plain plate.
+  The plate workers share one text reader per process behind a lock. A
+  plate tagged both `police` and `not police` keeps its stored sightings
+  police for the tag, as a new sighting would be.
 - Not done: no police alert is sent for these sightings (hot lists still
   alert on the plate), and sightings stored before this change are not
   reclassified, since their legends were never read.

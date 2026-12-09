@@ -647,6 +647,17 @@ def test_a_public_plate_is_police_unless_the_edge_or_an_admin_says_otherwise(
     assert f'id="{later}"' not in client.get("/timeline?kind=police").text
     assert f"/event/{later}" in client.get("/tag/public plate").text
 
+    # A plate an admin tagged police stays police when it is also tagged not police:
+    # the stored sighting trades the legend's verdict for the tag's, as a new one would.
+    _tag_plate(client, "654321", "police")
+    assert f'id="{truck}"' in client.get("/timeline?kind=police").text
+    both = _government(client, agent_headers, "777888", "public")
+    _tag_plate(client, "777888", "police")
+    _tag_plate(client, "777888", "not police")
+    assert f'id="{both}"' in client.get("/timeline?kind=police").text
+    assert "plate tagged police" in client.get(f"/event/{both}").text
+    assert client.get(f"/event/{both}").text.count('href="/tag/police"') == 1
+
     # Tagging and untagging a government plate police leaves the legend's verdict alone.
     _tag_plate(client, "123456", "police")
     _untag_plate(client, "123456", "police")

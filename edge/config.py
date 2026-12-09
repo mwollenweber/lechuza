@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator,
 
 from vision.appearance import DEFAULT_MODEL as DEFAULT_APPEARANCE_MODEL
 from vision.appearance import MODELS as APPEARANCE_MODELS
+from vision.govplates import LEGEND_WIDTH
 from vision.plates import PlateRules
 from vision.zones import Zone
 
@@ -162,7 +163,7 @@ class GovernmentPlatesConfig(BaseModel):
     it. Other states' plates, and a read that lost its letters, are six digits too."""
     min_text_confidence: float = Field(default=0.5, ge=0, le=1)
     """Lines the text reader scores below this are not read as a legend."""
-    crop_width: int = Field(default=480, ge=64, le=1920)
+    crop_width: int = Field(default=LEGEND_WIDTH, ge=64, le=1920)
     """Plate crops narrower than this are enlarged before the legend is read."""
     onnx_threads: int = Field(default=2, ge=0)
     """ONNX Runtime threads for the text reader; 0 keeps its default."""
