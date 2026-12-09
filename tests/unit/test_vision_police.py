@@ -23,6 +23,7 @@ from vision.police import (
     LightSample,
     Marking,
     Observation,
+    Shot,
     TrackedVehicle,
     VehicleTracker,
     find_markings,
@@ -636,3 +637,14 @@ def test_only_the_subject_inside_a_padded_crop_is_ranked() -> None:
     # A smeared vehicle in front of a busy background, then a sharp one in front of a wall.
     track = _pass([(1.0, padded(300, sharp=False)), (2.5, padded(340, sharp=True))])
     assert track.best.seq == 2
+
+
+def test_two_shots_of_the_same_frame_compare_by_identity() -> None:
+    detection = ObjectDetection("vehicle", "car", 0.9, Box(0, 0, 4, 4))
+    pixels = np.zeros((4, 4, 3), dtype=np.uint8)
+    one = Shot(detection, 7, 1.0, pixels, 2.0)
+    other = Shot(detection, 7, 1.0, pixels.copy(), 2.0)
+    # The generated equality reached the crop and raised on the array's truth value.
+    assert one != other
+    assert one in [one]
+    assert other not in [one]
