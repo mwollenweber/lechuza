@@ -9,7 +9,8 @@ exactly what produced it.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from importlib import metadata
 from typing import Protocol
 
@@ -150,6 +151,10 @@ class PlateRecognizer:
             reported in :attr:`rejected`.
         detector_model: Name recorded in ``model_versions``.
         ocr_model: Name recorded in ``model_versions``.
+        short_serial: Says whether a read shorter than ``rules.min_chars``
+            may still be a plate (a State Police serial is a letter and a
+            car number). Such reads are set aside in :attr:`short` for the
+            caller to confirm; without it they are rejected like any other.
     """
 
     def __init__(
@@ -161,8 +166,13 @@ class PlateRecognizer:
         rules: PlateRules = DEFAULT_RULES,
         detector_model: str = "fake",
         ocr_model: str = "fake",
+        short_serial: Callable[[str], bool] | None = None,
     ) -> None:
         self._backend = backend
+        self._short_serial = short_serial
+        self.short: list[PlateRead] = []
+        """Reads on the last call that failed only ``min_chars`` and that ``short_serial``
+        accepted. They are not plates until the caller confirms them."""
         self.min_detection_confidence = min_detection_confidence
         self.min_ocr_confidence = min_ocr_confidence
         self.rules = rules
@@ -201,6 +211,7 @@ class PlateRecognizer:
         height, width = frame.shape[:2]
         reads: list[PlateRead] = []
         self.rejected = []
+        self.short = []
         for raw in self._backend.predict(frame):
             if raw.detection_confidence < self.min_detection_confidence:
                 continue
@@ -208,13 +219,14 @@ class PlateRecognizer:
             if not raw.char_confidences:
                 continue
             reason = check_plate(text, self.rules)
-            if reason is not None:
+            short = reason is not None and self._is_short_serial(text)
+            if reason is not None and not short:
                 self.rejected.append((text, reason))
                 continue
             ocr_confidence = min(raw.char_confidences)
             if ocr_confidence < self.min_ocr_confidence:
                 continue
-            reads.append(
+            (self.short if short else reads).append(
                 PlateRead(
                     box=Box(raw.x1, raw.y1, raw.x2, raw.y2).clamp(width, height),
                     detection_confidence=raw.detection_confidence,
@@ -225,6 +237,13 @@ class PlateRecognizer:
                 )
             )
         return reads
+
+    def _is_short_serial(self, text: str) -> bool:
+        """True when ``text`` fails the rules only for its length and the caller wants it."""
+        if self._short_serial is None or len(text) >= self.rules.min_chars:
+            return False
+        lenient = replace(self.rules, min_chars=1)
+        return check_plate(text, lenient) is None and self._short_serial(text)
 
 
 class FastAlprBackend:
