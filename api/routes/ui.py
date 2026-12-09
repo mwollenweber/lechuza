@@ -592,6 +592,8 @@ def _form_values(cam: Camera) -> dict[str, str]:
         sub_url_env=cam.sub_url_env,
         main_url_env=cam.main_url_env,
         device_id=cam.device_id,
+        video_id=cam.video_id,
+        max_height=str(cam.max_height),
         main_stream=cam.main_stream,
         retention_days=str(cam.retention_days),
         analytics_alpr="1" if cam.analytics_alpr else "",

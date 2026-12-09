@@ -59,6 +59,10 @@ class Camera(Base):
     main_stream: Mapped[str] = mapped_column(String(16), default="always")
     device_id: Mapped[str] = mapped_column(String(256), default="")
     """SDM device ID of a Nest camera; not a secret."""
+    video_id: Mapped[str] = mapped_column(String(16), default="")
+    """Video ID of a YouTube live stream, the ``v=`` part of its watch URL; public."""
+    max_height: Mapped[int] = mapped_column(Integer, default=1080)
+    """Tallest YouTube rendition the edge reads, in pixels."""
     settings: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
     """Extra per-camera edge settings (zones, alpr, detection) as the edge config holds them."""
     face_cluster_unknowns: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -97,6 +101,8 @@ class Camera(Base):
             )
         elif adapter == "nest":
             base.update(device_id=self.device_id)
+        elif adapter == "youtube":
+            base.update(video_id=self.video_id, max_height=self.max_height)
         else:
             base.update(sub_url_env=self.sub_url_env, main_url_env=self.main_url_env or None)
         return base

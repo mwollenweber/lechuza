@@ -131,8 +131,10 @@ Things to know:
 
 ### Reading a YouTube live stream
 
-A public YouTube live stream can be a camera. Add it to the edge config
-file (`edge.local.yaml`); the onboarding form does not offer it yet.
+A public YouTube live stream can be a camera. Onboard it at
+`/cameras/new`: choose **YouTube live stream** and paste the stream's
+link, or its video ID. It can also be listed in the edge config file
+(`edge.local.yaml`):
 
 ```yaml
 cameras:
