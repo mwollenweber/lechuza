@@ -31,7 +31,8 @@ def add_tags(session: Session, kind: str, target: str, text: str) -> list[Tag]:
     """Tag a picture, identity or plate; ``text`` may hold several names separated by commas.
 
     Names already on the target are skipped. Tagging a plate ``police`` makes
-    its sightings police vehicle sightings; see ``api.police``.
+    its sightings police vehicle sightings, and tagging it ``not police``
+    keeps a public or State Police legend from doing so; see ``api.police``.
 
     Raises:
         ValueError: On an unknown kind, a missing target, or no usable name.
@@ -46,6 +47,8 @@ def add_tags(session: Session, kind: str, target: str, text: str) -> list[Tag]:
     session.add_all(added)
     if kind == "plate" and any(tag.name == police.POLICE_TAG for tag in added):
         police.plate_tagged(session, str(value))
+    if kind == "plate" and any(tag.name == police.NOT_POLICE_TAG for tag in added):
+        police.plate_not_police(session, str(value))
     return added
 
 
