@@ -561,28 +561,32 @@ def test_unknown_face_grouping_toggle(client: httpx.Client, agent_headers: dict[
     assert client.post("/cameras/nope/cluster", data={"enabled": "1"}).status_code == 404
 
 
-def test_the_config_page_keeps_unknown_face_grouping_on_save(
-    client: httpx.Client, agent_headers: dict[str, str]
-) -> None:
+def test_the_config_page_keeps_unknown_face_grouping_on_save(client: httpx.Client) -> None:
     created = client.post(
         "/cameras/new",
         data={**FORM, "analytics_face": "1", "face_cluster_unknowns": "1"},
         follow_redirects=False,
     )
     assert created.status_code == 303
-    page = client.get("/camera/side-alley/config").text
-    box = next(line for line in page.splitlines() if 'name="face_cluster_unknowns"' in line)
-    assert "checked" in box
-    # Saving the form as shown, box ticked, keeps the camera grouping unknown faces.
-    saved = client.post(
-        "/camera/side-alley/config",
-        data={**FORM, "analytics_face": "1", "face_cluster_unknowns": "1"},
-        follow_redirects=False,
-    )
+
+    def shown() -> dict[str, str]:
+        """The form as the page shows it; a browser sends the box only when it is ticked."""
+        page = client.get("/camera/side-alley/config").text
+        box = next(line for line in page.splitlines() if 'name="face_cluster_unknowns"' in line)
+        ticked = {"face_cluster_unknowns": "1"} if "checked" in box else {}
+        return {**FORM, "analytics_face": "1", **ticked}
+
+    assert "face_cluster_unknowns" in shown()
+    # Saving the form as shown keeps the camera grouping unknown faces.
+    saved = client.post("/camera/side-alley/config", data=shown(), follow_redirects=False)
     assert saved.status_code == 303
-    assert "grouping unknown faces" in client.get("/camera/side-alley/config").text
-    registry = client.get("/v1/agent/cameras", headers=agent_headers).json()["cameras"]
-    assert any(c["id"] == "side-alley" for c in registry)
+    assert "Stop grouping unknown faces" in client.get("/camera/side-alley/config").text
+    # Unticking the box and saving turns grouping off, and the page then shows it unticked.
+    unticked = {k: v for k, v in shown().items() if k != "face_cluster_unknowns"}
+    saved = client.post("/camera/side-alley/config", data=unticked, follow_redirects=False)
+    assert saved.status_code == 303
+    assert "Stop grouping unknown faces" not in client.get("/camera/side-alley/config").text
+    assert "face_cluster_unknowns" not in shown()
 
 
 def test_a_failed_save_shows_the_boxes_as_they_were_submitted(client: httpx.Client) -> None:
