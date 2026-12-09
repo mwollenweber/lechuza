@@ -1,12 +1,24 @@
-{# The police vehicle verdict on a sighting: what was read on it, what its roof showed, or that its plate is tagged police. #}
-{% macro police_block(p) %}
-{% set why = {'markings': 'a configured marking was read on the vehicle', 'lights': 'blue lights on the roof swung between bright and dark across the frames: a strobe', 'plate': 'no lettering or lights were seen: the plate is tagged police', 'appearance': 'no lettering or lights: the appearance encoder scored the crop as a police look-alike (the weakest signal)'} %}
-<div class="text"><span class="badge police" title="{{ why.get(p.reason, '') }}">{{ 'police look-alike' if p.reason == 'appearance' else 'police vehicle' }}</span>{% if p.markings %} {{ p.markings | join(' · ') }}{% endif %}</div>
+{# The police verdict on a sighting: what was read on the vehicle or the person, what the roof showed, how the person is dressed, or that the plate is tagged police. ``evidence`` is the officer event behind a face's verdict, when it exists. #}
+{% macro police_block(p, evidence=none) %}
+{% set on_person = p.subject in ('person', 'face') %}
+{% set why = {'markings': 'a configured marking was read on the ' ~ ('person' if on_person else 'vehicle'), 'lights': 'blue lights on the roof swung between bright and dark across the frames: a strobe', 'plate': 'no lettering or lights were seen: the plate is tagged police', 'appearance': 'no lettering or lights: the appearance encoder scored the crop as a police look-alike (the weakest signal)', 'uniform': 'no lettering was read: the looks encoder scored the clothing as a police uniform (zero-shot, the weakest signal)', 'tactical': 'no lettering was read: the looks encoder scored the kit as tactical gear (zero-shot, the weakest signal)', 'badge': 'no lettering was read: the looks encoder scored the torso as showing a badge (zero-shot, the weakest signal)'} %}
+<div class="text"><span class="badge police" title="{{ why.get(p.reason, '') }}">{{ 'police look-alike' if p.reason == 'appearance' else ('police officer' if on_person else 'police vehicle') }}</span>{% if p.markings %} {{ p.markings | join(' · ') }}{% endif %}</div>
 <div class="meta" title="{{ p.reads | map(attribute='text') | join(', ') }}">
-  {{ {'markings': 'lettering', 'lights': 'lights only', 'plate': 'plate tagged police', 'appearance': 'looks only'}.get(p.reason, p.reason) }} <b>{{ "%.2f" | format(p.score) }}</b>
+  {{ {'markings': 'lettering', 'lights': 'lights only', 'plate': 'plate tagged police', 'appearance': 'looks only', 'uniform': 'looks only: uniform', 'tactical': 'looks only: tactical gear', 'badge': 'looks only: badge'}.get(p.reason, p.reason) }} <b>{{ "%.2f" | format(p.score) }}</b>
   {% if p.lights.flashing %} · <span class="badge police">flashing blue</span>{% elif p.lights.lit %} · blue on roof{% endif %}
   {% if p.appearance %} · looks police {{ "%.2f" | format(p.appearance.score) }}{% if p.appearance.matched and p.reason != 'appearance' %} <span class="badge police">look-alike</span>{% endif %}{% endif %}
-  {% if p.vehicle.label %} · {{ p.vehicle.label }}{% endif %}
+  {% if p.looks %}{% for look in ('uniform', 'tactical', 'badge') if p.looks.get(look) and p.looks[look].samples %} · {{ look }} {{ "%.2f" | format(p.looks[look].score) }}{% endfor %}{% endif %}
+  {% if p.vehicle.label and not on_person %} · {{ p.vehicle.label }}{% endif %}
   {% if p.reads %} · {{ p.reads | length }} line{{ '' if p.reads | length == 1 else 's' }} read{% endif %}
+  {% if p.subject == 'face' %} · judged on the person, not the face{% if evidence %} (<a href="/event/{{ evidence.id }}">evidence</a>){% endif %}{% endif %}
 </div>
+{% endmacro %}
+
+{# The admin's Police / Not police buttons on a face card, whose form otherwise attaches the face to a person. #}
+{% macro police_verdict(ev) %}
+{% if ev.police %}
+<div>{% if ev.label %}<span class="badge {{ ev.label.verdict }}">{{ ev.label.verdict | replace('_', ' ') }}</span>{% else %}<span class="badge none">police: unlabeled</span>{% endif %}</div>
+<button class="ok" type="submit" name="verdict" value="police" formaction="/label" formnovalidate title="the person this face is on is police">Police</button>
+<button class="bad" type="submit" name="verdict" value="not_police" formaction="/label" formnovalidate title="the person this face is on is not police; the face stays">Not police</button>
+{% endif %}
 {% endmacro %}

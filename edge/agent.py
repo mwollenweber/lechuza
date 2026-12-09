@@ -54,6 +54,7 @@ from edge.faces import FaceBackendFactory, FaceEventStore, FaceWorker, default_f
 from edge.hotlist import HotlistWatcher
 from edge.metrics import MetricsServer, Sample
 from edge.parking_store import ParkedCarStore
+from edge.personnel import PersonnelEventStore, PersonnelWorker
 from edge.police import (
     AlertCooldown,
     PoliceEventStore,
@@ -245,6 +246,7 @@ class CameraRunner(threading.Thread):
         alerts: Shared alert dispatcher.
         event_url: Base of the event pages linked from alerts (``ApiConfig.event_url``).
         police_cooldown: The camera's police alert cooldown, which outlives this runner.
+        personnel_cooldown: The same for police personnel alerts.
         clock: Monotonic clock, injectable for tests.
     """
 
@@ -264,6 +266,7 @@ class CameraRunner(threading.Thread):
         alerts: AlertDispatcher | None = None,
         event_url: str = "",
         police_cooldown: AlertCooldown | None = None,
+        personnel_cooldown: AlertCooldown | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__(name=f"camera:{config.id}", daemon=True)
@@ -272,6 +275,7 @@ class CameraRunner(threading.Thread):
         self.adapter = adapter
         self.event_url = event_url
         self.police_cooldown = police_cooldown
+        self.personnel_cooldown = personnel_cooldown
         if isinstance(adapter, CaptureSource) and capture_factory is open_ffmpeg_capture:
             capture_factory = adapter.open_capture
         self._factory = capture_factory
@@ -300,6 +304,12 @@ class CameraRunner(threading.Thread):
                 backend_factory=object_backend_factory,
                 clock=clock,
             )
+        # Before the face worker, which asks it about the person each face is on.
+        self.personnel: PersonnelWorker | None = (
+            self._personnel_worker(spool, alerts, text_backend_factory, clock)
+            if config.analytics.police and config.police.personnel.enabled
+            else None
+        )
         self.faces: FaceWorker | None = (
             self._face_worker(spool, face_backend_factory, clock) if config.analytics.face else None
         )
@@ -338,6 +348,36 @@ class CameraRunner(threading.Thread):
                 settings.data_dir / "faces", config.id, retention_days=config.retention_days
             ),
             spool=spool,
+            police=self.personnel,
+            police_hold_s=config.police.personnel.face_hold_s,
+            backend_factory=backend_factory,
+            clock=clock,
+        )
+
+    def _personnel_worker(
+        self,
+        spool: EventSpool | None,
+        alerts: AlertDispatcher | None,
+        backend_factory: TextBackendFactory,
+        clock: Callable[[], float],
+    ) -> PersonnelWorker:
+        config, settings = self.config, self.settings
+        profile = StreamProfile(config.police.stream)
+        return PersonnelWorker(
+            config.id,
+            config.police,
+            config.zones,
+            lambda: self.reader(profile),
+            persons=self.detector,
+            store=PersonnelEventStore(
+                settings.data_dir / "police", config.id, retention_days=config.retention_days
+            ),
+            spool=spool,
+            alerts=alerts,
+            camera_name=config.name,
+            location=config.location.description,
+            event_url=self.event_url,
+            cooldown=self.personnel_cooldown,
             backend_factory=backend_factory,
             clock=clock,
         )
@@ -432,7 +472,8 @@ class CameraRunner(threading.Thread):
 
     def workers(self) -> list[threading.Thread]:
         """The analysis threads this camera runs (detection, ALPR, faces, police)."""
-        return [w for w in (self.detector, self.alpr, self.faces, self.police) if w is not None]
+        threads = (self.detector, self.alpr, self.faces, self.police, self.personnel)
+        return [w for w in threads if w is not None]
 
     def stream_silence(self, now: float | None = None) -> dict[str, float]:
         """Seconds since each kept-open stream last delivered a frame; see :class:`Activity`."""
@@ -448,27 +489,18 @@ class CameraRunner(threading.Thread):
         self.activity.started()
         for profile in self.profiles():
             self._start_reader(profile)
-        if self.detector is not None:
-            self.detector.start()
-        if self.alpr is not None:
-            self.alpr.start()
-        if self.faces is not None:
-            self.faces.start()
-        if self.police is not None:
-            self.police.start()
+        for worker in self.workers():
+            worker.start()
         try:
             while not self._stop.is_set():
                 self.tick()
                 self._stop.wait(1.0)
         finally:
-            if self.police is not None:
-                self.police.stop()
-            if self.faces is not None:
-                self.faces.stop()
-            if self.alpr is not None:
-                self.alpr.stop()
-            if self.detector is not None:
-                self.detector.stop()
+            # Personnel before the faces: a held face is written with its person's
+            # final verdict. The detector last: the others read its boxes.
+            for stopping in (self.police, self.personnel, self.faces, self.alpr, self.detector):
+                if stopping is not None:
+                    stopping.stop()
             for reader in self.readers.values():
                 reader.stop()
 
@@ -916,6 +948,75 @@ class CameraRunner(threading.Thread):
                     ),
                 )
             )
+        if self.personnel is not None:
+            personnel = self.personnel.stats()
+            out.extend(
+                (
+                    Sample(
+                        "lechuza_personnel_frames_analysed_total",
+                        personnel.frames_analysed,
+                        "counter",
+                        "Frames whose people were read for police lettering and looks",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_personnel_crops_read_total",
+                        personnel.crops_read,
+                        "counter",
+                        "Person crops run through the text reader",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_personnel_markings_total",
+                        personnel.markings,
+                        "counter",
+                        "Text reads on people that matched a configured police marking",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_personnel_looks_scored_total",
+                        personnel.looks_scored,
+                        "counter",
+                        "Person crops scored by the looks encoder (0 when the signal is off)",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_personnel_events_total",
+                        personnel.events,
+                        "counter",
+                        "Police personnel events written",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_personnel_alerts_total",
+                        personnel.alerts,
+                        "counter",
+                        "Police personnel alerts queued for the channels",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_personnel_alerts_suppressed_total",
+                        personnel.alerts_suppressed,
+                        "counter",
+                        "Personnel events the alert cooldown held and dropped for a newer one",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_personnel_inference_ms",
+                        personnel.inference_ms,
+                        "gauge",
+                        "Text reading plus looks scoring per analysed frame (EWMA)",
+                        camera,
+                    ),
+                    Sample(
+                        "lechuza_personnel_ready",
+                        -1.0 if personnel.failed else float(personnel.ready),
+                        "gauge",
+                        "Text reader loaded (1), loading (0), failed (-1)",
+                        camera,
+                    ),
+                )
+            )
         health = -1.0 if self.last_health is None else float(self.last_health.ok)
         out.append(
             Sample(
@@ -977,6 +1078,9 @@ class Agent:
         )
         self._police_cooldowns: dict[str, AlertCooldown] = {}
         """Each camera's police alert cooldown, kept across its runners."""
+        self._personnel_cooldowns: dict[str, AlertCooldown] = {}
+        """The same for police personnel alerts: an officer on foot is not
+        held back by a unit parked in view, nor the other way round."""
         if adapter_factory is build_adapter:
             adapter_factory = functools.partial(build_adapter, api=config.api)
         self._adapter_factory = adapter_factory
@@ -1047,9 +1151,15 @@ class Agent:
 
     def _make_runner(self, camera: CameraConfig) -> CameraRunner:
         # Here rather than at start-up, so a camera from the registry is checked too.
-        if camera.analytics.police and camera.police.alert and not self.alerts.senders:
+        police = camera.police
+        personnel = police.personnel
+        # Personnel alerts are on by default, so only an explicit setting means someone
+        # expects them; a default with no channels is not worth a warning on every start.
+        asked_for_personnel = personnel.alert and "alert" in personnel.model_fields_set
+        wants_alerts = police.alert or (personnel.enabled and asked_for_personnel)
+        if camera.analytics.police and wants_alerts and not self.alerts.senders:
             log.warning(
-                "police.alert is on but no alert channels are configured; nothing will be sent",
+                "police alerts are on but no alert channels are configured; nothing will be sent",
                 extra={"camera": camera.id},
             )
         return CameraRunner(
@@ -1066,6 +1176,7 @@ class Agent:
             alerts=self.alerts,
             event_url=self.config.api.event_url if self.config.api is not None else "",
             police_cooldown=self._police_cooldowns.setdefault(camera.id, AlertCooldown()),
+            personnel_cooldown=self._personnel_cooldowns.setdefault(camera.id, AlertCooldown()),
         )
 
     def apply_registry(self, registry: list[dict[str, object]]) -> None:

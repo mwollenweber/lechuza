@@ -246,7 +246,10 @@ def _fetch_models(args: argparse.Namespace) -> int:
         return 2
     needed = needed_models(config.cameras)
     if not needed:
-        print("no camera has police.appearance enabled; nothing to fetch", file=sys.stderr)  # noqa: T201
+        print(  # noqa: T201
+            "no camera has police.appearance or police.personnel.looks enabled; nothing to fetch",
+            file=sys.stderr,
+        )
         return 0
     failures = 0
     for path, spec in sorted(needed.items()):

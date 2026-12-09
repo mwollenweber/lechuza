@@ -1,0 +1,558 @@
+"""Tests for police personnel: officer events, verdicts on faces, labels, and tags on people."""
+
+# pylint: disable=redefined-outer-name,unused-argument,unused-import
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import boto3
+import httpx
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from api import police as police_rules
+from api import queries, retention
+from api.db import make_engine, make_session_factory
+from api.models import Camera, Event, FaceMatch, Tag
+from api.settings import Settings
+from api.storage import event_key
+from tests.api.conftest import BUCKET
+from tests.api.test_agent_api import CAMERAS, EVENT
+from tests.api.test_faces import _crop, _face_key, _match, jobs  # noqa: F401
+from worker.face import FaceJobs
+
+STARTED = "2026-12-08T15:00:00+00:00"
+LOOKS = {
+    "uniform": {"score": 0.62, "peak": 0.8, "samples": 5, "matched": False},
+    "tactical": {"score": 0.95, "peak": 0.99, "samples": 5, "matched": True},
+    "badge": {"score": 0.1, "peak": 0.3, "samples": 5, "matched": False},
+}
+OFFICER = {
+    "subject": "person",
+    "police": True,
+    "score": 0.91,
+    "reason": "markings",
+    "markings": ["POLICE", "ICE"],
+    "reads": [{"text": "POLICE", "confidence": 0.91}, {"text": "ICE<script>", "confidence": 0.8}],
+    "looks": LOOKS,
+    "person": {
+        "label": "person",
+        "confidence": 0.9,
+        "box": {"x1": 400, "y1": 300, "x2": 700, "y2": 1100},
+    },
+}
+FACE_VERDICT = {
+    "subject": "face",
+    "score": 0.91,
+    "reason": "markings",
+    "markings": ["POLICE", "ICE"],
+    "looks": None,
+    "person_event": None,
+}
+
+
+def _officer_body(police: dict[str, object] | None, kind: str = "officer") -> dict[str, object]:
+    event_id = str(uuid.uuid7())
+    started = datetime.fromisoformat(STARTED)
+    return {
+        "event_id": event_id,
+        "camera_id": "front-gate",
+        "kind": kind,
+        "motion": "passing",
+        "track_id": 4,
+        "started_at": STARTED,
+        "ended_at": "2026-12-08T15:00:06+00:00",
+        "stream": "main",
+        "frame_seq": 40,
+        "hits": 5,
+        "plate": None,
+        "reads": [],
+        "police": police,
+        "model_versions": {
+            "text_reader": "PP-OCRv6-small",
+            "object_detector": "rf-detr-nano-384-coco",
+        },
+        "thresholds": {"min_text_confidence": 0.5, "min_person_px": 64.0},
+        "hotlist_hits": [],
+        "keys": {
+            name: event_key("front-gate", started, event_id, name)
+            for name in (
+                "vehicle.jpg" if kind == "vehicle" else "person.jpg",
+                "frame.jpg",
+                "annotated.jpg",
+            )
+        },
+    }
+
+
+def _officer(
+    client: httpx.Client, headers: dict[str, str], police: dict[str, object] | None = None
+) -> str:
+    """Post an officer sighting carrying a police verdict and the body crop; returns its id."""
+    body = _officer_body(police or OFFICER)
+    response = client.post("/v1/agent/events", json=body, headers=headers)
+    assert response.status_code == 201, response.text
+    return str(body["event_id"])
+
+
+def _face(
+    client: httpx.Client,
+    headers: dict[str, str],
+    police: dict[str, object] | None = None,
+    crop: bytes | None = None,
+) -> str:
+    """Post a face sighting, with the verdict on its person when ``police`` is given."""
+    event_id = str(uuid.uuid7())
+    if crop is not None:
+        boto3.client("s3").put_object(Bucket=BUCKET, Key=_face_key(event_id), Body=crop)
+    frame = event_key(
+        "front-gate", datetime.fromisoformat(str(EVENT["started_at"])), event_id, "frame.jpg"
+    )
+    body = {
+        **EVENT,
+        "event_id": event_id,
+        "kind": "person",
+        "plate": None,
+        "reads": [],
+        "hotlist_hits": [],
+        "face": {"box": {"x1": 1000, "y1": 400, "x2": 1100, "y2": 520}, "score": 0.9, "size": 100},
+        "keys": {"face.jpg": _face_key(event_id), "frame.jpg": frame},
+        **({"police": police} if police is not None else {}),
+    }
+    response = client.post("/v1/agent/events", json=body, headers=headers)
+    assert response.status_code == 201, response.text
+    return event_id
+
+
+@pytest.fixture
+def sessions(settings: Settings) -> sessionmaker[Session]:
+    return make_session_factory(make_engine(settings.database_url))
+
+
+def _tags(session: Session, *, event: str | None = None, identity: object = None) -> set[str]:
+    column = Tag.event_id if event is not None else Tag.identity_id
+    value = uuid.UUID(event) if event is not None else identity
+    return set(session.scalars(select(Tag.name).where(column == value)))
+
+
+def _label(client: httpx.Client, event_id: str, verdict: str) -> httpx.Response:
+    return client.post(
+        "/label", data={"event_id": event_id, "verdict": verdict}, follow_redirects=False
+    )
+
+
+def test_an_officer_event_is_stored_tagged_and_shown(
+    client: httpx.Client,
+    anon: httpx.Client,
+    agent_headers: dict[str, str],
+    sessions: sessionmaker[Session],
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    grant = client.post(
+        "/v1/agent/uploads",
+        json={
+            "camera_id": "front-gate",
+            "event_id": str(uuid.uuid7()),
+            "started_at": STARTED,
+            "files": ["person.jpg", "frame.jpg"],
+        },
+        headers=agent_headers,
+    )
+    assert grant.status_code == 200
+    assert grant.json()["keys"]["person.jpg"].endswith("/person.jpg")
+
+    officer = _officer(client, agent_headers)
+    with sessions() as session:
+        event = session.get(Event, uuid.UUID(officer))
+        assert event is not None
+        assert event.kind == "officer"
+        assert event.crop_s3_key is not None
+        assert event.crop_s3_key.endswith("/person.jpg")
+        assert event.face is None  # nothing is matched to anyone
+        assert event.police is not None
+        assert event.police.subject == "person"
+        assert event.police.markings == ["POLICE", "ICE"]
+        assert event.police.looks == LOOKS
+        assert event.police.vehicle["label"] == "person"
+        assert [r["text"] for r in event.police.reads] == ["POLICE", "ICEscript"]
+        assert {(t.name, t.auto) for t in event.tags} == {("police", True), ("ice", True)}
+
+    view = client.get("/timeline?show=all&kind=police").text
+    assert "police officer" in view
+    assert "POLICE · ICE" in view
+    assert "tactical 0.95" in view
+    assert "person crop" in view
+    assert "this is a police officer or agent" in view
+    assert "<script>" not in view
+    assert f'id="{officer}"' in client.get("/timeline?show=all").text
+    assert f'id="{officer}"' not in client.get("/timeline?show=all&kind=person").text
+    assert f'id="{officer}"' not in client.get("/timeline?show=all&kind=vehicle").text
+    page = client.get(f"/event/{officer}").text
+    assert "Police officer sighting" in page
+    assert "2 lines read on the person" in page
+    assert (
+        f'id="{officer}"' in client.get("/tag/ice").text or officer in client.get("/tag/ice").text
+    )
+    assert "police officer" in client.get("/").text or officer in client.get("/timeline").text
+
+    # A false positive leaves the visitor's timelines, as a vehicle's does; the tags stay.
+    assert f'id="{officer}"' in anon.get("/timeline?show=all&kind=police").text
+    assert _label(client, officer, "not_police").status_code == 303
+    assert f'id="{officer}"' not in anon.get("/timeline?show=all&kind=police").text
+    assert f'id="{officer}"' not in anon.get("/timeline?show=all").text
+    assert f'id="{officer}"' in client.get("/timeline?show=all&kind=police").text
+    assert _label(client, officer, "correct").status_code == 400  # not a plate read
+    with sessions() as session:
+        assert _tags(session, event=officer) == {"police", "ice"}
+
+
+def test_a_look_alone_is_a_reason_and_is_said_to_be_the_weakest(
+    client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    officer = _officer(
+        client, agent_headers, {**OFFICER, "reason": "tactical", "markings": [], "reads": []}
+    )
+    view = client.get("/timeline?show=all&kind=police").text
+    assert f'id="{officer}"' in view
+    assert "looks only: tactical gear" in view
+    assert "the weakest signal" in view
+
+
+def test_a_verdict_must_fit_its_event(
+    client: httpx.Client, agent_headers: dict[str, str], sessions: sessionmaker[Session]
+) -> None:
+    def post(body: dict[str, object]) -> httpx.Response:
+        return client.post("/v1/agent/events", json=body, headers=agent_headers)
+
+    # An officer event is only kept for its verdict.
+    assert post(_officer_body(None)).status_code == 422
+    assert post(_officer_body({**OFFICER, "subject": "vehicle"})).status_code == 422
+    # Lights are a vehicle's reason and a uniform a person's.
+    assert post(_officer_body({**OFFICER, "reason": "lights"})).status_code == 422
+    vehicle_in_uniform = {**OFFICER, "subject": "vehicle", "reason": "uniform"}
+    assert post(_officer_body(vehicle_in_uniform, kind="vehicle")).status_code == 422
+    assert post(_officer_body({**OFFICER, "looks": {"cape": LOOKS["badge"]}})).status_code == 422
+    # A person's verdict on a vehicle event is dropped; the event is kept.
+    stray = _officer_body(OFFICER, kind="vehicle")
+    assert post(stray).status_code == 201
+    # A face verdict needs a face.
+    faceless = {
+        **_officer_body({**FACE_VERDICT}, kind="person"),
+        "keys": {},
+    }
+    assert post(faceless).status_code == 201
+    with sessions() as session:
+        for body in (stray, faceless):
+            event = session.get(Event, uuid.UUID(str(body["event_id"])))
+            assert event is not None
+            assert event.police is None
+            assert not event.tags
+
+
+def test_a_face_carries_the_verdict_on_its_person(
+    client: httpx.Client,
+    anon: httpx.Client,
+    agent_headers: dict[str, str],
+    sessions: sessionmaker[Session],
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    officer = _officer(client, agent_headers)
+    face = _face(client, agent_headers, {**FACE_VERDICT, "person_event": officer})
+    plain = _face(client, agent_headers)
+    with sessions() as session:
+        event = session.get(Event, uuid.UUID(face))
+        assert event is not None
+        assert event.kind == "person"
+        assert event.face is not None  # still a face sighting like any other
+        assert event.police is not None
+        assert event.police.subject == "face"
+        assert event.police.person_event_id == uuid.UUID(officer)
+        # Unconfirmed, the edge's word alone puts no tag on a face.
+        assert _tags(session, event=face) == set()
+        assert _tags(session, event=plain) == set()
+
+    police_view = client.get("/timeline?show=all&kind=police").text
+    assert f'id="{face}"' in police_view
+    assert f'id="{plain}"' not in police_view
+    assert "judged on the person, not the face" in client.get("/timeline?show=all&kind=person").text
+    page = client.get(f"/event/{face}").text
+    assert f'href="/event/{officer}">evidence</a>' in page
+    assert 'value="not_police"' in page
+    # Visitors see a plain face until an admin confirms it.
+    assert f'id="{face}"' not in anon.get("/timeline?show=all&kind=police").text
+    faces_view = anon.get("/timeline?show=all&kind=person").text
+    assert f'id="{face}"' in faces_view
+    assert "police officer" not in faces_view
+    assert "police officer" not in anon.get(f"/event/{face}").text
+    # A plain face takes no police verdict.
+    assert _label(client, plain, "not_police").status_code == 400
+
+
+def test_a_confirmed_face_shows_its_verdict_until_labeled_otherwise(
+    client: httpx.Client,
+    anon: httpx.Client,
+    agent_headers: dict[str, str],
+    sessions: sessionmaker[Session],
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    officer = _officer(client, agent_headers)
+    face = _face(client, agent_headers, {**FACE_VERDICT, "person_event": officer})
+    assert _label(client, face, "police").status_code == 303
+    with sessions() as session:
+        assert _tags(session, event=face) == {"police", "ice"}
+    assert f'id="{face}"' in anon.get("/timeline?show=all&kind=police").text
+    faces_view = anon.get("/timeline?show=all&kind=person").text
+    assert "police officer" in faces_view
+    assert "judged on the person, not the face" in faces_view
+
+    # Not police: the face stays everywhere it was, without the badge or the tags.
+    assert _label(client, face, "not_police").status_code == 303
+    assert f'id="{face}"' not in anon.get("/timeline?show=all&kind=police").text
+    faces_view = anon.get("/timeline?show=all&kind=person").text
+    assert f'id="{face}"' in faces_view
+    assert "police officer" not in faces_view
+    assert "police officer" not in anon.get(f"/event/{face}").text
+    assert "police officer" in client.get(f"/event/{face}").text  # the admin sees what was said
+    assert f'id="{face}"' in client.get("/timeline?show=all&kind=police").text
+    with sessions() as session:
+        assert _tags(session, event=face) == set()
+    # And back again.
+    assert _label(client, face, "police").status_code == 303
+    with sessions() as session:
+        assert _tags(session, event=face) == {"police", "ice"}
+    assert "police officer" in anon.get("/timeline?show=all&kind=person").text
+
+    # The evidence link is only offered while the officer event exists; a face an admin
+    # confirmed keeps its verdict without it.
+    client.post(f"/event/{officer}/delete", follow_redirects=False)
+    assert "evidence</a>" not in client.get(f"/event/{face}").text
+    with sessions() as session:
+        kept = session.get(Event, uuid.UUID(face))
+        assert kept is not None
+        assert kept.police is not None
+
+
+def test_a_hand_tag_on_a_face_survives_a_not_police_label(
+    client: httpx.Client, agent_headers: dict[str, str], sessions: sessionmaker[Session]
+) -> None:
+    face = _face(client, agent_headers, FACE_VERDICT)
+    added = client.post(
+        "/tags/add",
+        data={"kind": "event", "target": face, "names": "protest, police"},
+        follow_redirects=False,
+    )
+    assert added.status_code == 303
+    _label(client, face, "police")  # the verdict's own tags join the admin's
+    _label(client, face, "not_police")
+    with sessions() as session:
+        # Both tags are the admin's: the face carried none of the verdict's when they were added.
+        assert _tags(session, event=face) == {"protest", "police"}
+
+
+def _cluster(sessions: sessionmaker[Session]) -> None:
+    with sessions() as session:
+        camera = session.get(Camera, "front-gate")
+        assert camera is not None
+        camera.face_cluster_unknowns = True
+        session.commit()
+
+
+def test_a_person_is_tagged_police_while_a_face_of_theirs_is(
+    client: httpx.Client,
+    agent_headers: dict[str, str],
+    sessions: sessionmaker[Session],
+    jobs: FaceJobs,  # noqa: F811
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    _cluster(sessions)
+    # The same face twice, first in plain clothes, then in a vest that reads POLICE ICE.
+    first = _match(jobs, _face(client, agent_headers, crop=_crop(10)))
+    assert first.status == "new"
+    person = first.identity_id
+    assert person is not None
+    with sessions() as session:
+        assert _tags(session, identity=person) == set()
+    in_vest = _face(client, agent_headers, FACE_VERDICT, crop=_crop(10))
+    assert _match(jobs, in_vest).identity_id == person
+    with sessions() as session:
+        # The edge's word alone tags nobody.
+        assert _tags(session, identity=person) == set()
+    assert f"/identity/{person}" not in client.get("/tag/police").text
+    _label(client, in_vest, "police")
+    with sessions() as session:
+        tag = session.scalar(select(Tag).where(Tag.identity_id == person))
+        assert tag is not None
+        assert (tag.name, tag.auto) == ("police", True)
+    assert f"/identity/{person}" in client.get("/tag/police").text
+
+    # Somebody else, first seen in the vest and confirmed: tagged as they are made.
+    vest_too = _face(client, agent_headers, FACE_VERDICT, crop=_crop(20))
+    _label(client, vest_too, "police")
+    other = _match(jobs, vest_too)
+    assert other.status == "new"
+    with sessions() as session:
+        assert _tags(session, identity=other.identity_id) == {"police"}
+
+    # The only police sighting was a false positive: the tag goes, and comes back with it.
+    _label(client, in_vest, "not_police")
+    with sessions() as session:
+        assert _tags(session, identity=person) == set()
+    _label(client, in_vest, "police")
+    with sessions() as session:
+        assert _tags(session, identity=person) == {"police"}
+
+    # Detached by hand, the sighting takes the tag with it; attached to someone else, it brings it.
+    detach = client.post(
+        f"/face/{in_vest}/assign", data={"identity_id": ""}, follow_redirects=False
+    )
+    assert detach.status_code == 303
+    with sessions() as session:
+        assert _tags(session, identity=person) == set()
+    named = client.post(
+        f"/face/{in_vest}/assign", data={"new_name": "Pat Example"}, follow_redirects=False
+    )
+    assert named.status_code == 303
+    with sessions() as session:
+        match = session.get(FaceMatch, uuid.UUID(in_vest))
+        assert match is not None
+        assert match.identity_id not in (None, person)
+        assert _tags(session, identity=match.identity_id) == {"police"}
+        newcomer = match.identity_id
+
+    # Deleting the sighting takes the tag off the person it was the only evidence for.
+    client.post(f"/event/{in_vest}/delete", follow_redirects=False)
+    with sessions() as session:
+        assert _tags(session, identity=newcomer) == set()
+
+
+def test_a_tag_an_admin_put_on_a_person_is_left_alone(
+    client: httpx.Client,
+    agent_headers: dict[str, str],
+    sessions: sessionmaker[Session],
+    jobs: FaceJobs,  # noqa: F811
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    _cluster(sessions)
+    plain = _face(client, agent_headers, crop=_crop(10))
+    person = _match(jobs, plain).identity_id
+    client.post(
+        "/tags/add",
+        data={"kind": "identity", "target": str(person), "names": "police"},
+        follow_redirects=False,
+    )
+    in_vest = _face(client, agent_headers, FACE_VERDICT, crop=_crop(10))
+    _match(jobs, in_vest)
+    _label(client, in_vest, "not_police")
+    with sessions() as session:
+        tag = session.scalar(select(Tag).where(Tag.identity_id == person))
+        assert tag is not None
+        assert (tag.name, tag.auto) == ("police", False)
+
+
+def test_merging_people_and_expiry_keep_the_tag_true(
+    client: httpx.Client,
+    agent_headers: dict[str, str],
+    settings: Settings,
+    sessions: sessionmaker[Session],
+    jobs: FaceJobs,  # noqa: F811
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    _cluster(sessions)
+    plain = _match(jobs, _face(client, agent_headers, crop=_crop(10))).identity_id
+    soon = datetime.now(tz=UTC) + timedelta(days=1)
+    in_vest = _face(client, agent_headers, FACE_VERDICT, crop=_crop(20))
+    officer = _match(jobs, in_vest).identity_id
+    _label(client, in_vest, "police")
+    assert plain is not None
+    assert officer is not None
+    with sessions() as session:
+        # Merged into the plain-clothes person, the officer's sighting tags the survivor.
+        queries.merge_identities(session, officer, plain)
+        session.commit()
+        assert _tags(session, identity=plain) == {"police"}
+        assert police_rules.identity_is_police(session, plain)
+        event = session.get(Event, uuid.UUID(in_vest))
+        assert event is not None
+        event.expires_at = soon - timedelta(days=2)
+        session.commit()
+    # The nightly purge deletes the sighting; the person is no longer tagged for it.
+    assert retention.purge(settings) >= 1
+    with sessions() as session:
+        assert session.get(Event, uuid.UUID(in_vest)) is None
+        assert _tags(session, identity=plain) == set()
+
+
+def test_labeling_an_officer_labels_the_faces_found_on_them(
+    client: httpx.Client,
+    agent_headers: dict[str, str],
+    sessions: sessionmaker[Session],
+    jobs: FaceJobs,  # noqa: F811
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    _cluster(sessions)
+    officer = _officer(client, agent_headers)
+    face = _face(client, agent_headers, {**FACE_VERDICT, "person_event": officer}, crop=_crop(10))
+    person = _match(jobs, face).identity_id
+    assert person is not None
+
+    # Confirming the officer confirms the face: it is tagged, and so is its person.
+    assert _label(client, officer, "police").status_code == 303
+    with sessions() as session:
+        assert _tags(session, event=face) == {"police", "ice"}
+        assert _tags(session, identity=person) == {"police"}
+
+    # A false positive on the officer (a protest shirt) takes the tags off the face and
+    # the person too, without anyone having to find the face.
+    assert _label(client, officer, "not_police").status_code == 303
+    with sessions() as session:
+        assert _tags(session, event=face) == set()
+        assert _tags(session, identity=person) == set()
+        event = session.get(Event, uuid.UUID(face))
+        assert event is not None
+        assert event.label is not None
+        assert event.label.verdict == "not_police"
+
+
+def test_an_unconfirmed_face_loses_its_verdict_with_its_officer(
+    client: httpx.Client,
+    agent_headers: dict[str, str],
+    settings: Settings,
+    sessions: sessionmaker[Session],
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    officer = _officer(client, agent_headers)
+    face = _face(client, agent_headers, {**FACE_VERDICT, "person_event": officer})
+    confirmed = _face(client, agent_headers, {**FACE_VERDICT, "person_event": officer})
+    _label(client, confirmed, "police")
+
+    # Deleted as junk, the officer sighting takes the unconfirmed copy of its verdict along.
+    client.post(f"/event/{officer}/delete", follow_redirects=False)
+    with sessions() as session:
+        plain = session.get(Event, uuid.UUID(face))
+        assert plain is not None
+        assert plain.police is None
+        kept = session.get(Event, uuid.UUID(confirmed))
+        assert kept is not None
+        assert kept.police is not None
+        assert _tags(session, event=confirmed) == {"police", "ice"}
+    assert f'id="{face}"' not in client.get("/timeline?show=all&kind=police").text
+
+    # The same when the officer sighting expires.
+    later = _officer(client, agent_headers)
+    late_face = _face(client, agent_headers, {**FACE_VERDICT, "person_event": later})
+    with sessions() as session:
+        expired = session.get(Event, uuid.UUID(later))
+        assert expired is not None
+        expired.expires_at = datetime.now(tz=UTC) - timedelta(days=1)
+        kept_face = session.get(Event, uuid.UUID(late_face))
+        assert kept_face is not None
+        kept_face.expires_at = datetime.now(tz=UTC) + timedelta(days=30)
+        session.commit()
+    assert retention.purge(settings) >= 1
+    with sessions() as session:
+        stays = session.get(Event, uuid.UUID(late_face))
+        assert stays is not None
+        assert stays.police is None

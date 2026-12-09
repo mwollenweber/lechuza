@@ -29,6 +29,35 @@ DEFAULT_MARKINGS: Final = ("NOPD", "POLICE", "SHERIFF", "OPSO")
 """Words on a marked unit in New Orleans: the city police and the Orleans sheriff."""
 MAX_MARKINGS: Final = 16
 """Most marking words a camera may list; the API keeps no more per event."""
+DEFAULT_PERSON_MARKINGS: Final = (
+    "NOPD",
+    "POLICE",
+    "SHERIFF",
+    "OPSO",
+    "FBI",
+    "ERO",
+    "HSI",
+    "DEA",
+    "ATF",
+    "CBP",
+    "TROOPER",
+)
+"""Words that mark an officer or agent by themselves: POLICE, as on the back of a duty
+vest, and the agency names printed on vests and jackets (ERO and HSI are the two arms
+of ICE). POLICE alone also matches a private guard's SECURITY POLICE jacket; a vest
+that reads only POLICE is worth that."""
+DEFAULT_PERSON_PAIRED: Final = ("ICE", "AGENT", "SWAT", "MARSHAL", "FEDERAL", "DEPUTY")
+"""Words that mark an officer only beside another marking read on the person in the
+same frame (POLICE ICE, FEDERAL AGENT, DEPUTY MARSHAL). Alone they are on protest
+shirts (ICE OUT), job titles (REAL ESTATE AGENT) and names (MARSHALL, which MARSHAL
+matches as a prefix)."""
+DEFAULT_NEGATIONS: Final = ("ABOLISH", "DEFUND", "MELT", "FUCK", "CHINGA", "STOP")
+"""Words that, read on the same person in the same frame as a marking, mean a
+slogan on a shirt or a sign (ABOLISH ICE, DEFUND POLICE), not a uniform."""
+DEFAULT_NEGATIONS_BEFORE: Final = ("NO", "NOT", "ANTI")
+"""Words that cancel a marking only when read right before it in the same line
+(NO ICE). Anywhere else on a person they mean nothing: a vest that reads POLICE
+may also read BADGE NO 4521."""
 
 FORBIDDEN_KEYS = frozenset(
     {
@@ -310,8 +339,116 @@ class AppearanceConfig(BaseModel):
         return self.models_dir / APPEARANCE_MODELS[self.model].file
 
 
+def _tidy_words(value: list[str], what: str, *, required: bool = True) -> list[str]:
+    """Strip, deduplicate without regard to case, and bound a list of words."""
+    seen: dict[str, str] = {}
+    for word in (w.strip() for w in value):
+        if word:
+            seen.setdefault(word.upper(), word)
+    words = list(seen.values())
+    if required and not words:
+        msg = f"{what}: at least one word is required"
+        raise ValueError(msg)
+    if any(len(w) > 16 for w in words):
+        msg = f"{what}: a word may have at most 16 characters"
+        raise ValueError(msg)
+    if len(words) > MAX_MARKINGS:
+        msg = f"{what}: at most {MAX_MARKINGS} words"
+        raise ValueError(msg)
+    return words
+
+
+class PersonLooksConfig(BaseModel):
+    """How a person is dressed: a uniform, tactical kit, a badge; see ``vision.personnel``.
+
+    Off by default. When on, the agent needs the pinned image encoder on
+    disk (``edge fetch-models``; the encoder is ``police.appearance.model``
+    under ``police.appearance.models_dir``) and one head per look. The
+    heads are zero-shot and were not measured on this site's cameras.
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    enabled: bool = False
+    decide: bool = False
+    """True lets a matched look make a person police without any lettering.
+    False, the default, records the looks on a person the lettering made
+    police and nothing more, as ``police.appearance`` does for vehicles: the
+    shipped uniform head scored a plain navy rectangle 0.89."""
+    heads_dir: Path | None = None
+    """Where the heads from ``scripts/police_head.py`` are; ``None`` is the shipped ones."""
+    threshold: float = Field(default=0.9, gt=0, lt=1)
+    """A track whose median crop probability for a look reaches this shows that look."""
+    min_samples: int = Field(default=3, ge=1)
+    """Scored crops of the person needed before a look can match."""
+
+
+class PersonnelConfig(BaseModel):
+    """Police personnel detection on person boxes; runs when ``analytics.police`` is on.
+
+    The stream, frame sampling, text confidence, thread count and tracker
+    limits are the ones of ``police``; only what differs for people is here.
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    enabled: bool = True
+    markings: list[str] = Field(default_factory=lambda: list(DEFAULT_PERSON_MARKINGS), min_length=1)
+    """Words that mark an officer alone; a read matches a whole word, case and 0/O folded."""
+    paired: list[str] = Field(default_factory=lambda: list(DEFAULT_PERSON_PAIRED))
+    """Words that mark an officer only beside a second distinct marking read in the same frame."""
+    unless: list[str] = Field(default_factory=lambda: list(DEFAULT_NEGATIONS))
+    """A frame in which one of these is also read on the person gives no marking."""
+    unless_before: list[str] = Field(default_factory=lambda: list(DEFAULT_NEGATIONS_BEFORE))
+    """One of these read right before a marking in the same line cancels that marking."""
+    min_marking_frames: int = Field(default=2, ge=1)
+    """Analysed frames a marking must be read in before lettering decides the verdict."""
+    person_padding: float = Field(default=0.05, ge=0, le=1)
+    """Context around a person box before reading it."""
+    min_person_px: int = Field(default=64, ge=16)
+    """Width of the person box on the analysed stream below which the crop is not read."""
+    max_crop_width: int = Field(default=480, ge=64)
+    """Crops wider than this are shrunk before reading."""
+    looks: PersonLooksConfig = PersonLooksConfig()
+    face_hold_s: float = Field(default=60.0, ge=0)
+    """Longest a finished face waits for its person's verdict before its event is
+    written with what is known so far; a person still in view may yet turn and
+    show lettering."""
+
+    alert: bool = True
+    """Send each police personnel event to the channels under ``alerts:``; on by default.
+    Nothing is sent while ``alerts:`` lists no channels."""
+    alert_cooldown_s: int = Field(default=600, ge=0)
+    """Seconds after a personnel alert from this camera during which further
+    personnel events are held; the newest goes out when it ends, with the
+    count of the rest. Separate from the vehicle cooldown. 0 alerts on every event."""
+
+    @field_validator("markings")
+    @classmethod
+    def _tidy_markings(cls, value: list[str]) -> list[str]:
+        return _tidy_words(value, "personnel.markings")
+
+    @field_validator("paired")
+    @classmethod
+    def _tidy_paired(cls, value: list[str]) -> list[str]:
+        return _tidy_words(value, "personnel.paired", required=False)
+
+    @field_validator("unless")
+    @classmethod
+    def _tidy_unless(cls, value: list[str]) -> list[str]:
+        return _tidy_words(value, "personnel.unless", required=False)
+
+    @field_validator("unless_before")
+    @classmethod
+    def _tidy_unless_before(cls, value: list[str]) -> list[str]:
+        return _tidy_words(value, "personnel.unless_before", required=False)
+
+
 class PoliceConfig(BaseModel):
-    """Police vehicle detection settings; used only when ``analytics.police`` is on."""
+    """Police detection settings; used only when ``analytics.police`` is on.
+
+    Vehicles are judged by the settings here, people by ``personnel``.
+    """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
@@ -334,6 +471,7 @@ class PoliceConfig(BaseModel):
     """Crops wider than this are shrunk before reading; door lettering stays legible."""
     lights: LightsConfig = LightsConfig()
     appearance: AppearanceConfig = AppearanceConfig()
+    personnel: PersonnelConfig = PersonnelConfig()
     max_missed_frames: int = Field(default=8, ge=1)
     """Analysed frames without a match before a track ends and its verdict is made."""
     min_hits: int = Field(default=2, ge=1)
@@ -348,21 +486,7 @@ class PoliceConfig(BaseModel):
     @field_validator("markings")
     @classmethod
     def _tidy_markings(cls, value: list[str]) -> list[str]:
-        seen: dict[str, str] = {}
-        for word in (w.strip() for w in value):
-            if word:
-                seen.setdefault(word.upper(), word)
-        words = list(seen.values())
-        if not words:
-            msg = "markings: at least one word is required"
-            raise ValueError(msg)
-        if any(len(w) > 16 for w in words):
-            msg = "markings: a word may have at most 16 characters"
-            raise ValueError(msg)
-        if len(words) > MAX_MARKINGS:
-            msg = f"markings: at most {MAX_MARKINGS} words"
-            raise ValueError(msg)
-        return words
+        return _tidy_words(value, "markings")
 
 
 class _CameraBase(BaseModel):

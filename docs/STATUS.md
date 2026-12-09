@@ -102,6 +102,10 @@ at its end.
     the track of one that had just left.
   - PR #60: police vehicle detection is on by default
     (`analytics.police`); alerts and the appearance signal stay off.
+  - mwollenweber/lechuza#4 (draft, opened 2026-12-08): police personnel.
+    Lettering on a person makes an `officer` event; a face on that person
+    and the identity it matches are tagged `police`. The uniform, tactical
+    and badge heads ship off and evidence only; they are unmeasured.
 
   On 2026-12-07 `main` was at `9fb7c64`; the only open PR was
   Dependabot's #59 (filelock).

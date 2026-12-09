@@ -3,13 +3,13 @@
 {% from "_tags.html" import chips, editor %}
 {% from "_pick.html" import same_person, hide_face %}
 {% from "_wrong.html" import wrong %}
-{% from "_police.html" import police_block %}
+{% from "_police.html" import police_block, police_verdict %}
 {% block header %}
   <span class="stat">events <b>{{ summary.events }}</b></span>
   <span class="stat">labeled <b>{{ summary.labeled }}</b></span>
   {% if kind == 'police' %}{# Police verdicts on the edge's own police verdicts: how often the detector is right. #}
-  <span class="stat" title="labeled a police vehicle">police <b>{{ summary.correct }}</b></span>
-  <span class="stat" title="labeled not a police vehicle: a false positive">not police <b>{{ summary.wrong }}</b></span>
+  <span class="stat" title="labeled police">police <b>{{ summary.correct }}</b></span>
+  <span class="stat" title="labeled not police: a false positive">not police <b>{{ summary.wrong }}</b></span>
   {% else %}
   <span class="stat">correct <b>{{ summary.correct }}</b></span>
   <span class="stat">wrong <b>{{ summary.wrong }}</b></span>
@@ -26,7 +26,7 @@
     <a href="{{ base }}show={{ show }}" class="{{ 'on' if not kind else '' }}">everything</a>
     <a href="{{ base }}show={{ show }}&kind=vehicle" class="{{ 'on' if kind == 'vehicle' else '' }}">vehicles</a>
     <a href="{{ base }}show={{ show }}&kind=person" class="{{ 'on' if kind == 'person' else '' }}">faces</a>
-    <a href="{{ base }}show={{ show }}&kind=police" class="{{ 'on' if kind == 'police' else '' }}" title="vehicles the edge read police lettering on or saw flashing blue lights on, and plates tagged police">police</a>
+    <a href="{{ base }}show={{ show }}&kind=police" class="{{ 'on' if kind == 'police' else '' }}" title="vehicles the edge read police lettering on or saw flashing blue lights on, plates tagged police, and people it read police lettering on or saw dressed as police, with their faces">police</a>
   </nav>
   {% endif %}
   {% if signed_in %}
@@ -45,7 +45,7 @@
 {% if query and (loop.first or (ev.started_at | local('%Y-%m-%d')) != (loop.previtem.started_at | local('%Y-%m-%d'))) %}<h3 class="day">{{ ev.started_at | local('%A %Y-%m-%d') }}</h3>{% endif %}
 <section class="card event{{ ' person' if ev.kind == 'person' else '' }}" id="{{ ev.id }}">
   <div class="plate">
-    <a href="/event/{{ ev.id }}" title="open this sighting"><img src="/img/{{ ev.id }}/plate.jpg" loading="lazy" alt="{{ 'face crop' if ev.kind == 'person' else ('vehicle crop' if ev.police and not ev.plate else 'plate crop') }}" class="{{ 'face' if ev.kind == 'person' else '' }}"></a>
+    <a href="/event/{{ ev.id }}" title="open this sighting"><img src="/img/{{ ev.id }}/plate.jpg" loading="lazy" alt="{{ 'face crop' if ev.kind == 'person' else ('person crop' if ev.kind == 'officer' else ('vehicle crop' if ev.police and not ev.plate else 'plate crop')) }}" class="{{ 'face' if ev.kind == 'person' else '' }}"></a>
     {% if ev.kind == 'person' %}
     <div class="text" style="font-size:24px">{% if ev.face and ev.face.identity %}<a href="/identity/{{ ev.face.identity.id }}">{{ ev.face.identity.label }}</a>{% else %}<span class="stat">unknown face</span>{% endif %}</div>
     <div class="meta">
@@ -60,14 +60,15 @@
       OCR <b>{{ "%.2f" | format(ev.plate.confidence) }}</b> · <span class="badge {{ ev.model_versions.get('motion', 'passing') }}">{{ ev.model_versions.get('motion', 'passing') }}</span>
     </div>
     {% endif %}
-    {% if ev.police %}{{ police_block(ev.police) }}{% endif %}
+    {# Until an admin labels a face Police, everyone else sees the plain face sighting it is. #}
+    {% if ev.police and (is_admin or ev.kind != 'person' or (ev.label and ev.label.verdict == 'police')) %}{{ police_block(ev.police) }}{% endif %}
     {% if matched %}<div class="meta">matched on <b>{{ matched[ev.id] }}</b></div>{% endif %}
     <div class="meta">{{ seen_by(ev.camera) }}{% if place(ev.camera) %} · {{ place(ev.camera) }}{% endif %}</div>
     {% if ev.tags %}<div class="meta">{{ chips(ev.tags) }}</div>{% endif %}
     <div class="meta">{{ ev.started_at | local }} · {{ ev.hits }} reads · {{ ev.stream }} stream, frame {{ ev.frame_seq }}</div>
     {# A face card names the face models and limits; a plate card the plate ones; a police card the text reader's. Nothing unrecorded is printed. #}
     {% if ev.kind == 'person' %}{% set models = [ev.model_versions.get('face_detector'), ev.face.model_version if ev.face and ev.face.model_version != 'pending' else none] | select | list %}{% set limits = [('score ≥ ', ev.thresholds.get('min_score'), ''), ('face ≥ ', ev.thresholds.get('min_size'), ' px')] %}
-    {% elif ev.police and not ev.plate %}{% set models = [ev.model_versions.get('text_reader'), ev.model_versions.get('object_detector')] | select | list %}{% set limits = [('text ≥ ', ev.thresholds.get('min_text_confidence'), ''), ('vehicle ≥ ', ev.thresholds.get('min_vehicle_px'), ' px')] %}
+    {% elif ev.police and not ev.plate %}{% set models = [ev.model_versions.get('text_reader'), ev.model_versions.get('object_detector')] | select | list %}{% set limits = [('text ≥ ', ev.thresholds.get('min_text_confidence'), ''), ('vehicle ≥ ', ev.thresholds.get('min_vehicle_px'), ' px'), ('person ≥ ', ev.thresholds.get('min_person_px'), ' px')] %}
     {% else %}{% set models = [ev.model_versions.get('plate_detector'), ev.model_versions.get('plate_ocr')] | select | list %}{% set limits = [('det ≥ ', ev.thresholds.get('min_detection_confidence'), ''), ('ocr ≥ ', ev.thresholds.get('min_ocr_confidence'), '')] %}{% endif %}
     {% set shown = [] %}{% for label, value, unit in limits if value is not none %}{% set _ = shown.append(label ~ value ~ unit) %}{% endfor %}
     {% if models or shown %}<div class="meta" title="{{ ev.model_versions }}">{{ models | join(' + ') }}{% if models and shown %} · {% endif %}{{ shown | join(', ') }}</div>{% endif %}
@@ -96,12 +97,14 @@
   {% elif ev.kind == 'person' %}
   <form class="label" method="post" action="/face/{{ ev.id }}/assign">
     <input type="hidden" name="back" value="{{ back }}">
+    <input type="hidden" name="event_id" value="{{ ev.id }}">
     <div>{% if ev.face and ev.face.identity %}<span class="badge correct">{{ ev.face.identity.label }}</span>{% else %}<span class="badge none">nobody attached</span>{% endif %}</div>
     <select name="identity_id" class="plain"><option value="">same person as…</option>{{ same_person(identities, faces, ev.id | string) }}</select>
     <input type="text" name="new_name" placeholder="or give this face a name" class="plain" autocomplete="off" style="font-size:15px; letter-spacing:0; text-transform:none">
     <button class="ok" type="submit">Attach</button>
     {% if ev.face and ev.face.identity %}<button type="submit" name="identity_id" value="" formaction="/face/{{ ev.id }}/assign" title="this is not them">Detach</button>{% endif %}
     {{ hide_face(ev) }}
+    {{ police_verdict(ev) }}
     <button type="submit" class="bad" formaction="/event/{{ ev.id }}/delete" formnovalidate title="remove this sighting and its images" data-confirm="Delete this face sighting and its images?">Delete face</button>
   </form>
   {% elif ev.police and not ev.plate %}
@@ -109,8 +112,8 @@
     <input type="hidden" name="event_id" value="{{ ev.id }}">
     <input type="hidden" name="back" value="{{ back }}">
     <div>{% if ev.label %}<span class="badge {{ ev.label.verdict }}">{{ ev.label.verdict | replace('_', ' ') }}</span>{% else %}<span class="badge none">unlabeled</span>{% endif %}</div>
-    <button class="ok" name="verdict" value="police" title="this is a police vehicle">Police</button>
-    <button class="bad" name="verdict" value="not_police" title="this is not a police vehicle">Not police</button>
+    <button class="ok" name="verdict" value="police" title="this is {{ 'a police officer or agent' if ev.kind == 'officer' else 'a police vehicle' }}">Police</button>
+    <button class="bad" name="verdict" value="not_police" title="this is not {{ 'police' if ev.kind == 'officer' else 'a police vehicle' }}">Not police</button>
     <button type="submit" class="bad" formaction="/event/{{ ev.id }}/delete" formnovalidate title="remove this event and its images" data-confirm="Delete this event and its images?">Delete</button>
   </form>
   {% else %}

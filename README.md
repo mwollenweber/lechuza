@@ -228,6 +228,82 @@ unmarked unit. A head trained on the crops you label Police / Not police
 (`scripts/police_head.py train`) measured markedly better with as few as
 20 labels of each kind; see `docs/DECISIONS.md`.
 
+## Police personnel
+
+With `analytics.police` on, the edge also looks at every person the
+detector finds (`police.personnel`, on by default; `enabled: false` keeps
+police detection to vehicles). It cuts the person out of the main stream
+and reads the lettering on them with the same text reader, comparing the
+words with two lists. Words under `police.personnel.markings` (NOPD,
+POLICE, SHERIFF, OPSO, FBI, ERO, HSI, DEA, ATF, CBP and TROOPER by
+default) count alone, so a vest that reads only "POLICE" counts. Words
+under `paired` (ICE, AGENT, SWAT, MARSHAL, FEDERAL and DEPUTY) count only
+beside a second marking read on the person in the same frame, so "POLICE
+ICE" on a vest counts and "ICE OUT" on a shirt does not. A marking read in at least two frames makes the person
+police when they leave frame. A marking read beside one of the words
+under `unless` (ABOLISH, DEFUND, MELT, STOP and two more) is a slogan and
+counts for nothing, so a shirt that reads "ABOLISH ICE" is not an agent.
+A word under `unless_before` (NO, NOT, ANTI) cancels only the marking it
+stands right before: "NO ICE".
+
+A person judged police becomes an `officer` event with the body crop,
+tagged `police` and with each word read, shown on the timeline's "police"
+view beside police vehicles. The crop is not matched to anyone. People who
+are not judged police leave no record from this worker. A face seen on
+that person is stored as the face sighting it would have been anyway, now
+carrying the verdict and linking to the officer event as its evidence.
+Admins see the verdict at once. Nothing else changes until an admin
+labels the face, or the officer event, Police: then the face is tagged
+`police` and the words read, visitors see its badge, and the person the
+face worker matches it to is tagged `police` for as long as one confirmed
+sighting of theirs is kept. The verdict is on the clothing, not the face. To carry it, a face
+event waits until its person leaves frame, at most
+`police.personnel.face_hold_s` (60 s).
+
+Admins mark an officer or a face Police or Not police. A label on an
+officer event is copied to the faces found on that person. An officer
+event marked Not police leaves visitors' timelines, as a vehicle does.
+Deleted or expired, it takes the verdict off the faces linked to it that
+no admin confirmed. A face
+marked Not police stays where it was and loses the badge and the tags the
+verdict put on it, and its person loses the `police` tag unless another
+sighting still carries it. A tag an admin added by hand is never removed.
+
+Uniforms, tactical gear and badges are a second signal, off by default:
+`police.personnel.looks` scores each person crop (and its torso, for the
+badge) with the CLIP encoder `police.appearance` uses and one linear head
+per look, shipped in `vision/heads/`. Run `edge fetch-models --config
+edge.yaml` once first. The heads are zero-shot, made from text prompts
+(`scripts/police_head.py prompts --subject uniform|tactical|badge`), and
+have not been measured on photographs of people: no labelled set was
+available. The one check made is not encouraging. A plain navy rectangle
+scored 0.89 as a uniform against a threshold of 0.9, so a dark blue shirt
+is likely to match. For that reason looks are evidence only by default,
+recorded on a person the lettering made police. `looks: {decide: true}`
+lets a look whose median reaches `threshold` over at least `min_samples`
+crops make an officer event with no lettering ("looks only" on the card);
+expect false positives until the heads are replaced with ones trained on
+labelled crops (`scripts/police_head.py train`).
+
+Known limits. Lettering is whatever the reader can read at that distance:
+a word on a costume, a security guard's "AGENT" or "SECURITY POLICE"
+jacket, or a sign held in front of a person counts the same as a duty
+vest. A plain-clothes officer with no visible lettering is not found.
+
+Each officer event goes to the channels under `alerts:` by default
+(`police.personnel.alert: true`; nothing is sent while `alerts:` lists no
+channels, and `alert: false` turns it off per camera). An alert carries
+the camera, the words read (or the look
+that decided, "no lettering"), the score, the body crop and the link to
+its event page; the webhook's `X-Lechuza-Event` header is
+`police.officer`. `police.personnel.alert_cooldown_s` (10 minutes by
+default) works as it does for vehicles and is counted separately, so a
+unit parked in view does not hold back an alert about agents on foot.
+`lechuza_personnel_alerts_total` and
+`lechuza_personnel_alerts_suppressed_total` count what was sent and what
+the cooldown dropped. An alert carries the same false positive risk as
+the event behind it, sooner: it goes out before an admin can label it.
+
 ## Deploying
 
 See `docs/DEPLOY.md`: the database, API and workers go to AWS (one small

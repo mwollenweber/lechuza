@@ -1,3 +1,4 @@
+# pylint: disable=too-many-lines  # ~1010 lines; move the face assignment queries out when next touched
 """Read queries for the UI: timeline, per-plate, per-camera, hits.
 
 Search is in ``api.search`` and tags are in ``api.tags``.
@@ -16,6 +17,7 @@ from sqlalchemy import update as sa_update
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.selectable import TableValuedAlias
 
+from api import police
 from api.facefilter import face_excluded
 from api.models import (
     Agent,
@@ -48,7 +50,7 @@ PAGE_SIZES = (25, 50, 100)
 TIMELINE_KINDS = ("vehicle", "person", "police")
 """What a timeline can narrow to; any other ``kind`` lists everything.
 
-``police`` is the vehicle sightings the edge judged to be police vehicles."""
+``police`` is every sighting with a police verdict: vehicles, officers and their faces."""
 
 TIMELINE_SHOWS = ("all", "unlabeled", "hidden")
 """The timeline views; see ``timeline``."""
@@ -232,7 +234,12 @@ def timeline(  # pylint: disable=too-many-arguments
     elif kind in TIMELINE_KINDS:
         stmt = stmt.where(Event.kind == kind)
     if not not_police:
-        stmt = stmt.where(not_(labeled_not_police()))
+        # On the police view a face labeled "not police" is a false positive like any
+        # other; elsewhere it is still a face sighting.
+        stmt = stmt.where(not_(labeled_not_police(faces=kind == "police")))
+        if kind == "police":
+            # A face is listed as police for visitors only once an admin confirmed it.
+            stmt = stmt.where(not_(police.unconfirmed_face()))
     if show == "hidden":
         stmt = stmt.where(_hidden() | _not_a_plate())
     else:
@@ -320,9 +327,10 @@ def summarize(rows: list[Event], right: str = "correct", wrong: str = "wrong") -
 def add_label(session: Session, event_id: uuid.UUID, verdict: str, true_text: str) -> Label:
     """Record a verdict; the newest label per event wins.
 
-    A sighting the edge judged to be a police vehicle and that has no plate
-    takes only the police verdicts; any other takes only the plate verdicts,
-    so a police label never counts as a plate read.
+    A sighting the edge judged police (a vehicle, an officer or an officer's
+    face) and that has no plate takes only the police verdicts; any other
+    takes only the plate verdicts, so a police label never counts as a
+    plate read.
 
     Raises:
         ValueError: On an unknown verdict or event, or a verdict of the other kind.
@@ -336,14 +344,16 @@ def add_label(session: Session, event_id: uuid.UUID, verdict: str, true_text: st
         raise ValueError(msg)
     police_only = event.police is not None and event.plate is None
     if (verdict in POLICE_VERDICTS) != police_only:
-        msg = "police verdicts are for police vehicle sightings only"
+        msg = "police verdicts are for police sightings only"
         if police_only:
-            msg = "a police vehicle sighting takes only police verdicts"
+            msg = "a police sighting takes only police verdicts"
         raise ValueError(msg)
     # Only a wrong read has a true plate; Correct and Not a plate submit the editor's text too.
     true_text = true_text.strip().upper()[:16] if verdict == "wrong" else ""
     label = Label(event_id=event_id, verdict=verdict, true_text=true_text)
     session.add(label)
+    if police_only:
+        police.relabeled(session, event, verdict)
     return label
 
 
@@ -775,12 +785,16 @@ def assign_face(session: Session, event_id: uuid.UUID, identity_id: uuid.UUID | 
     if identity_id is not None and session.get(Identity, identity_id) is None:
         msg = "unknown identity"
         raise ValueError(msg)
+    previous = match.identity_id
     match.identity_id = identity_id
     match.status = "assigned" if identity_id else "unknown"
     if identity_id is not None:
         # Someone recognised the person in it: the picture was good enough after all.
         match.quality_reason = None
         match.quality_override = True
+    # A police face sighting takes the person's police tag with it.
+    police.sync_identity(session, previous)
+    police.sync_identity(session, identity_id)
     return match
 
 
@@ -865,6 +879,7 @@ def merge_identities(session: Session, source: uuid.UUID, target: uuid.UUID) -> 
         dst.kind = "enrolled"
     dst.hidden = dst.hidden or src.hidden
     session.delete(src)
+    police.sync_identity(session, target)
     return int(moved)
 
 
@@ -977,7 +992,14 @@ def delete_event(session: Session, event_id: uuid.UUID) -> list[str]:
             select(Embedding).where(Embedding.source_key == event.crop_s3_key)
         ):
             session.delete(emb)
+    person = event.face.identity_id if event.face is not None else None
+    officer = event.kind == "officer"
     session.delete(event)
+    police.sync_identity(session, person)
+    if officer:
+        # The faces whose verdict rested on this sighting lose it, unless an admin confirmed them.
+        session.flush()
+        police.drop_orphaned_faces(session)
     return keys
 
 

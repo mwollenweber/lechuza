@@ -13,6 +13,10 @@ Two ways to make one, both written as the same ``.npz`` the edge loads:
             --model tinyclip-vit-39m-16 --text-model text_model.onnx \\
             --tokenizer tokenizer.json --out vision/heads/police-tinyclip-vit-39m-16.npz
 
+    ``--subject uniform``, ``tactical`` or ``badge`` makes the head for one
+    look of a person (``vision.personnel``) instead, written as
+    ``personnel-<look>-<model>.npz``.
+
 ``train``
     A logistic regression on the image embeddings of labelled crops: one
     directory of police vehicles (the cards admins marked Police) and one of
@@ -23,7 +27,10 @@ Two ways to make one, both written as the same ``.npz`` the edge loads:
             --encoder models/tinyclip-vit-39m-16-image.onnx \\
             --police crops/police --other crops/other --out police-head.npz
 
-    Point ``police.appearance.head`` at the result. Measured on public photos
+    Point ``police.appearance.head`` at the result. The same command trains
+    a head for a look of a person from body crops (torso crops for the
+    badge): name it ``personnel-<look>-<model>.npz`` in the directory
+    ``police.personnel.looks.heads_dir`` points at. Measured on public photos
     (``docs/DECISIONS.md``, 2026-12-04), a head trained on 20 crops of each
     kind already beat the zero-shot head; 160 of each was better again.
 """
@@ -60,6 +67,60 @@ OTHER_PROMPTS = (
     "a photo of a van",
     "a photo of a family car in a driveway",
 )
+PERSON_OTHER_PROMPTS = (
+    "a photo of a person",
+    "a photo of a person in everyday clothes",
+    "a photo of a pedestrian walking down the street",
+    "a photo of a person in a t-shirt and jeans",
+    "a photo of a delivery driver carrying a package",
+    "a photo of a construction worker in a high-visibility vest",
+    "a photo of a jogger",
+    "a photo of a person in a jacket and a backpack",
+)
+SUBJECTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "vehicle": (POLICE_PROMPTS, OTHER_PROMPTS),
+    "uniform": (
+        (
+            "a photo of a police officer in uniform",
+            "a photo of a uniformed police officer on patrol",
+            "a photo of a sheriff's deputy in uniform",
+            "a photo of a law enforcement officer wearing a duty belt",
+            "a photo of a police officer in a dark blue uniform shirt",
+        ),
+        PERSON_OTHER_PROMPTS,
+    ),
+    "tactical": (
+        (
+            "a photo of a SWAT officer in tactical gear",
+            "a photo of a federal agent wearing a tactical vest and a helmet",
+            "a photo of an officer in body armor carrying a rifle",
+            "a photo of a masked agent in a plate carrier",
+            "a photo of a police officer in riot gear",
+            "a photo of an officer in camouflage and a ballistic vest",
+        ),
+        PERSON_OTHER_PROMPTS,
+    ),
+    "badge": (
+        (
+            "a photo of a police badge pinned to a shirt",
+            "a photo of a metal law enforcement badge on a chest",
+            "a photo of a badge hanging from a neck chain",
+            "a photo of a sheriff's star on a uniform",
+            "a photo of a badge clipped to a belt",
+        ),
+        (
+            "a photo of a plain shirt",
+            "a photo of a person's chest in a t-shirt",
+            "a photo of a jacket with a zipper",
+            "a photo of a shirt with a logo",
+            "a photo of a name tag on a shirt",
+            "a photo of a lanyard with an ID card",
+        ),
+    ),
+}
+"""Prompt pairs per subject: the vehicle head, and one head per person look
+(``vision.personnel.LOOKS``). The badge prompts describe a torso, the part of
+the person crop that head is scored on."""
 LOGIT_SCALE = 100.0
 """CLIP's learned temperature: cosine similarities are multiplied by this before the softmax."""
 CONTEXT_LENGTH = 77
@@ -99,8 +160,9 @@ def _text_embeddings(text_model: Path, tokenizer: Path, prompts: list[str]) -> N
 
 def prompts_head(args: argparse.Namespace) -> LinearHead:
     """Zero-shot head: the difference of the police and other class vectors."""
-    police = _text_embeddings(args.text_model, args.tokenizer, list(POLICE_PROMPTS))
-    other = _text_embeddings(args.text_model, args.tokenizer, list(OTHER_PROMPTS))
+    police_prompts, other_prompts = SUBJECTS[args.subject]
+    police = _text_embeddings(args.text_model, args.tokenizer, list(police_prompts))
+    other = _text_embeddings(args.text_model, args.tokenizer, list(other_prompts))
     classes = np.stack([police.mean(axis=0), other.mean(axis=0)])
     classes /= np.linalg.norm(classes, axis=1, keepdims=True)
     weight = (classes[0] - classes[1]).astype(np.float32)
@@ -111,9 +173,10 @@ def prompts_head(args: argparse.Namespace) -> LinearHead:
         meta={
             "model": args.model,
             "kind": "zero-shot",
+            "subject": args.subject,
             "id": f"prompts-{datetime.now(tz=UTC):%Y%m%d}",
-            "police_prompts": list(POLICE_PROMPTS),
-            "other_prompts": list(OTHER_PROMPTS),
+            "police_prompts": list(police_prompts),
+            "other_prompts": list(other_prompts),
             "text_model_sha256": _sha256(args.text_model),
             "tokenizer_sha256": _sha256(args.tokenizer),
             "made": datetime.now(tz=UTC).isoformat(timespec="seconds"),
@@ -201,6 +264,12 @@ def main(argv: list[str] | None = None) -> int:
     prompts.add_argument("--model", choices=sorted(MODELS), required=True)
     prompts.add_argument("--text-model", type=Path, required=True, help="text tower ONNX file")
     prompts.add_argument("--tokenizer", type=Path, required=True, help="tokenizer.json")
+    prompts.add_argument(
+        "--subject",
+        choices=sorted(SUBJECTS),
+        default="vehicle",
+        help="what the head scores: a vehicle, or one look of a person",
+    )
     prompts.add_argument("--out", type=Path, required=True)
     train = sub.add_parser("train", help="logistic regression on labelled crops")
     train.add_argument("--model", choices=sorted(MODELS), required=True)
