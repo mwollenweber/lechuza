@@ -1,7 +1,8 @@
 """S3 access: presigned PUT for the edge, presigned GET for the browser, delete for retention.
 
 The API itself never proxies image bytes. Keys follow the design's layout
-under ``crops/``; one event has three objects (crop, frame, annotated).
+under ``crops/``; one event has three objects (crop, frame, annotated), and a
+police vehicle event up to three more pictures of the pass.
 """
 
 from __future__ import annotations
@@ -23,6 +24,8 @@ from botocore.exceptions import ClientError
 log = logging.getLogger(__name__)
 
 EVENT_FILES = ("plate.jpg", "frame.jpg", "annotated.jpg")
+MORE_PICTURES = ("vehicle-2.jpg", "vehicle-3.jpg", "vehicle-4.jpg")
+"""Further pictures a police vehicle event may carry, best first: other views of the pass."""
 REUSE_FRACTION = 0.5
 """Share of a presigned GET URL's lifetime during which ``image_url`` hands it out again."""
 CACHE_MARGIN_S = 60

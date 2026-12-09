@@ -32,6 +32,20 @@
     input.nextElementSibling.click();
   });
 
+  // Event page: a small picture marked data-shows="<id>" puts itself in the large
+  // one instead of opening. Without this script the link opens the picture.
+  document.addEventListener('click', (event) => {
+    const link = event.target.closest && event.target.closest('a[data-shows]');
+    if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.button) return;
+    const large = document.getElementById(link.dataset.shows);
+    if (!large) return;
+    event.preventDefault();
+    large.src = link.href;
+    for (const other of link.parentElement.querySelectorAll('a[data-shows]')) {
+      other.classList.toggle('on', other === link);
+    }
+  });
+
   // Camera forms: show only the chosen adapter's connection fields.
   const select = document.querySelector('[data-adapter-select]');
   if (select) {

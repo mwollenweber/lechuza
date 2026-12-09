@@ -204,6 +204,7 @@ def test_a_tracked_person_keeps_their_looks_and_where_they_were() -> None:
     assert track.hits == 4
     assert list(track.looks["uniform"]) == [0.9] * 4
     assert len(track.path) == 4
+    assert not track.alternates  # an officer event carries one picture, so one is kept
     track.forget_pixels()
     assert track.covers(1004.0, 0.16, 0.2) is not None  # the path outlives the pixels
     with pytest.raises(ValueError, match="no observations"):
