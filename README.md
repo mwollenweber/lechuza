@@ -162,13 +162,13 @@ Bourbon St and St Peter St:
     adapter: earthcam
     page: usa/louisiana/neworleans/bourbonstreet
     cam: catsmeowkaraoke          # indoors, the stage: no vehicles
-    analytics: {alpr: false, police: true, face: false}
+    analytics: {alpr: false, police: false, face: false}
   - id: nola-catsmeow-stage
     name: Cat's Meow stage cam (EarthCam)
     adapter: earthcam
     page: usa/louisiana/neworleans/bourbonstreet
     cam: catsmeow                 # indoors, the bar floor: no vehicles
-    analytics: {alpr: false, police: true, face: false}
+    analytics: {alpr: false, police: false, face: false}
 ```
 
 Things to know:
@@ -188,9 +188,13 @@ Things to know:
   camera. One plate was partly readable. Faces on `bourbonstreet` reached
   104 px for people walking close under it; faces on `catsmeow2` stayed
   under 23 px.
-- Indoors, police detection looks only for lettering on people
-  (`police.personnel`); there are no vehicles, and the stage decor gives
-  false plate and person detections, so `alpr` is off there.
+- The two indoor cameras run no plate, police or face analytics. There
+  are no vehicles, and the stage decor gives false plate and person
+  detections. Police detection indoors could look only for lettering on
+  people (`police.personnel`), and a bar patron in a POLICE or SECURITY
+  costume would be stored and sent as an officer, with a crop of their
+  body. No police were seen indoors in the test, so only object
+  detection and its thumbnails run.
 - The page metadata titles `catsmeow` "Las Vegas Karaoke Cam", while
   EarthCam's listing places it in New Orleans; check its view before
   relying on its location.

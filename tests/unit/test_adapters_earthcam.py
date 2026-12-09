@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -271,6 +272,18 @@ def test_a_timestamp_jump_does_not_hold_frames() -> None:
     assert clock.slept == [0.05, 0.05]
 
 
+def test_timestamps_that_restart_are_followed_again() -> None:
+    # The nominal rate (25 fps) differs from the real one (20 fps), so
+    # counting on from the old timestamps would pace at the wrong rate.
+    clock = _Clock()
+    paced = PacedCapture(
+        _FakeHls([60_000, 60_050, 0, 50, 100], fps=25.0), clock=clock, sleep=clock.sleep
+    )
+    for _ in range(5):
+        paced.read()
+    assert clock.slept == [0.05, 0.05, 0.05]
+
+
 def test_without_timestamps_frames_follow_the_frame_rate() -> None:
     clock = _Clock()
     paced = PacedCapture(_FakeHls([0, 0, 0], fps=25.0), clock=clock, sleep=clock.sleep)
@@ -304,6 +317,22 @@ def test_options_apply_to_one_open_only(monkeypatch: pytest.MonkeyPatch) -> None
     base = capture_module.FFMPEG_CAPTURE_OPTIONS
     assert seen == [f"{base}|referer;https://page/", base]
     assert os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] == base
+
+
+def test_a_plain_open_does_not_wait_for_an_open_with_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An open with options that hangs holds the lock; RTSP cameras must still open.
+    monkeypatch.setattr(capture_module.cv2, "VideoCapture", lambda url, *_: url)
+    opened: list[object] = []
+    with capture_module._options_lock:  # pylint: disable=protected-access
+        thread = threading.Thread(
+            target=lambda: opened.append(capture_module.open_ffmpeg_capture("rtsp://cam/main")),
+            daemon=True,
+        )
+        thread.start()
+        thread.join(timeout=5)
+    assert opened == ["rtsp://cam/main"]
 
 
 def test_options_with_separators_are_refused() -> None:

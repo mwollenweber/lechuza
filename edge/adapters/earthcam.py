@@ -125,8 +125,9 @@ class PacedCapture:
 
     The first frame anchors stream time to the clock; each later frame is
     held until its timestamp comes due. When the stream stalls (frames fall
-    more than ``max_drift_s`` behind) or its timestamps jump, the anchor
-    moves to the current frame rather than racing to catch up.
+    more than ``max_drift_s`` behind) or its timestamps jump forward or back
+    by more than that, the anchor moves to the current frame rather than
+    racing to catch up or counting on from stale timestamps.
 
     Args:
         capture: The underlying capture.
@@ -167,11 +168,18 @@ class PacedCapture:
         if not ok:
             return ok, image
         pts = self._get(cv2.CAP_PROP_POS_MSEC) / 1000.0
+        now = self._clock()
+        if pts < self._last_pts - self._max_drift:
+            # The timestamps restarted (an encoder restart or a discontinuity).
+            # Follow them again; counting from the old ones would pace at the
+            # nominal rate for the rest of the session, and drift if it is wrong.
+            self._last_pts = pts
+            self._anchor = (now, pts)
+            return ok, image
         if pts <= self._last_pts:
             # No usable timestamp: count frames at the nominal rate instead.
             pts = self._last_pts + self._frame_s
         self._last_pts = pts
-        now = self._clock()
         if self._anchor is None:
             self._anchor = (now, pts)
             return ok, image
