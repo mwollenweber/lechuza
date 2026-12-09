@@ -462,21 +462,29 @@ class AlprWorker(threading.Thread):
         not read at all, and the answer for a text is reused while that
         text stays in view: a yes at once, a no after
         :data:`SHORT_LEGEND_TRIES` frames. A fragment's text often changes
-        from frame to frame, so on top of that at most one short read, the
-        largest, is read every ``short_read_interval_s`` per camera.
+        from frame to frame, so on top of that at most one short read is read
+        every ``short_read_interval_s`` per camera. A text also in view on the
+        last frame goes first, then the largest: a State Police serial stays
+        the same from frame to frame, and a larger fragment whose text keeps
+        changing must not take every read.
         """
         height, width = captured.image.shape[:2]
-        now = captured.captured_at
+        now = captured.monotonic
         interval = self.config.government.short_read_interval_s
+        due = self._last_short_read is None or now - self._last_short_read >= interval
         kept: list[PlateRead] = []
         seen: dict[str, tuple[bool, int]] = {}
-        for read in sorted(recognizer.short, key=lambda r: r.box.area, reverse=True):
+        for read in sorted(
+            recognizer.short,
+            key=lambda r: (r.text in self._short_legends, r.box.area),
+            reverse=True,
+        ):
             if not self._zones.allows(read.box, width, height):
                 continue
             confirmed, tries = seen.get(read.text) or self._short_legends.get(read.text, (False, 0))
-            due = self._last_short_read is None or now - self._last_short_read >= interval
             if not confirmed and tries < SHORT_LEGEND_TRIES and due:
                 self._last_short_read = now
+                due = False
                 legend = self._read_legend(captured.image, read)
                 confirmed = legend is not None and legend.plate_class.kind == "state_police"
                 tries += 1

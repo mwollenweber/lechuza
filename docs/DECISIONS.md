@@ -1498,8 +1498,12 @@ What was built on it.
   box covers the printed legend; that was checked on drawn plates only.
   The answer per too-short text is reused only while that exact text stays
   in view, and a fragment's text changes from frame to frame, so at most
-  one too-short read per camera, the largest, is read every
-  `short_read_interval_s` (0.5 s).
+  one too-short read per camera is read every `short_read_interval_s`
+  (0.5 s). A text that was also in view on the last frame goes first, then
+  the largest. Ranking by size alone let a larger fragment, new text every
+  frame, take every read and starve a troop car's steady serial beside it.
+  The interval runs on the monotonic clock, so a wall-clock step back does
+  not stop the reads.
 - Not done: no police alert is sent for these sightings (hot lists still
   alert on the plate), and sightings stored before this change are not
   reclassified, since their legends were never read.

@@ -209,7 +209,9 @@ can read STATE POLICE beside an ordinary plate: that sighting is tagged
 `state police plate` but is police only when the serial is a letter and a
 car number. STATE POLICE counts only when it is read on the plate itself,
 not in the padding around it. Short reads are common, so the text reader
-looks at one at most every `short_read_interval_s` (0.5 s) per camera.
+looks at one at most every `short_read_interval_s` (0.5 s) per camera,
+taking a serial that stays the same from frame to frame before one that
+keeps changing.
 Of the text on the crop, the event keeps only the lines the kind rests on.
 
 A public plate is on every government vehicle, a water board truck or a

@@ -655,3 +655,64 @@ def test_state_police_legend_off_the_plate_names_nothing(tmp_path: Path) -> None
     # A fragment fits the State Police serial, so only the position check stops it.
     short = _legend_worker(tmp_path, "A12", LegendReader("STATE POLICE", off_plate=True))
     assert not _run(short)
+
+
+class FragmentBesideTroopCarBackend:
+    """A large fragment whose text changes every frame beside a smaller, steady ``A12``."""
+
+    def __init__(self, frames: int) -> None:
+        self.frames = frames
+        self.calls = 0
+
+    def predict(self, frame: NDArray[np.uint8]) -> list[RawPlate]:
+        self.calls += 1
+        if self.calls > self.frames:
+            return []
+        x = 100 + self.calls * 40
+        return [
+            RawPlate(x, 300, x + 300, 350, 0.9, f"B{self.calls}", (0.8, 0.8)),
+            RawPlate(x + 450, 400, x + 610, 440, 0.9, "A12", (0.9,) * 3),
+        ]
+
+
+class TallCropReader(LegendReader):
+    """Reads STATE POLICE only on the troop car's plate, the taller crop of the two."""
+
+    def read(self, image: NDArray[np.uint8]) -> list[TextRead]:
+        lines = super().read(image)
+        return lines if image.shape[0] > 100 else []
+
+
+def test_changing_fragment_does_not_take_every_short_read(tmp_path: Path) -> None:
+    reader = TallCropReader("STATE POLICE")
+    config = AlprConfig(max_missed_frames=2, min_hits=2, every_nth_frame=1)
+    worker = AlprWorker(
+        "front",
+        config,
+        lambda: None,
+        PlateEventStore(tmp_path / "alpr", "front"),
+        backend_factory=lambda _c: FragmentBesideTroopCarBackend(frames=8),
+        legend_factory=lambda _c: reader,
+    )
+    # The fragment is larger and new every frame; A12 is steady, so it is read second.
+    (record,) = _frames_at(worker, [1000.0 + i * 0.2 for i in range(8)])
+    assert record["plate"]["text"] == "A12"  # type: ignore[index]
+    assert record["plate_class"]["kind"] == "state_police"  # type: ignore[index]
+
+
+def test_short_read_interval_ignores_wall_clock_steps(tmp_path: Path) -> None:
+    reader = LegendReader("Louisiana")
+    config = AlprConfig(max_missed_frames=2, min_hits=2, every_nth_frame=1)
+    worker = AlprWorker(
+        "front",
+        config,
+        lambda: None,
+        PlateEventStore(tmp_path / "alpr", "front"),
+        backend_factory=lambda _c: FragmentBackend(frames=3),
+        legend_factory=lambda _c: reader,
+    )
+    assert worker._load()
+    # The wall clock steps back an hour after the first frame; the monotonic clock does not.
+    for seq, (wall, mono) in enumerate([(5000.0, 1.0), (1400.0, 1.6), (1400.6, 2.2)], start=1):
+        worker.process(CapturedFrame(_frame(seq), wall, mono, seq))
+    assert len(reader.widths) == 3
