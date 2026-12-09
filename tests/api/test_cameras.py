@@ -631,6 +631,61 @@ def test_unknown_face_grouping_toggle(client: httpx.Client, agent_headers: dict[
     assert client.post("/cameras/nope/cluster", data={"enabled": "1"}).status_code == 404
 
 
+def test_the_config_page_keeps_unknown_face_grouping_on_save(client: httpx.Client) -> None:
+    created = client.post(
+        "/cameras/new",
+        data={**FORM, "analytics_face": "1", "face_cluster_unknowns": "1"},
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+
+    def shown() -> dict[str, str]:
+        """The form as the page shows it; a browser sends the box only when it is ticked."""
+        page = client.get("/camera/side-alley/config").text
+        box = next(line for line in page.splitlines() if 'name="face_cluster_unknowns"' in line)
+        ticked = {"face_cluster_unknowns": "1"} if "checked" in box else {}
+        return {**FORM, "analytics_face": "1", **ticked}
+
+    assert "face_cluster_unknowns" in shown()
+    # Saving the form as shown keeps the camera grouping unknown faces.
+    saved = client.post("/camera/side-alley/config", data=shown(), follow_redirects=False)
+    assert saved.status_code == 303
+    assert "Stop grouping unknown faces" in client.get("/camera/side-alley/config").text
+    # Unticking the box and saving turns grouping off, and the page then shows it unticked.
+    unticked = {k: v for k, v in shown().items() if k != "face_cluster_unknowns"}
+    saved = client.post("/camera/side-alley/config", data=unticked, follow_redirects=False)
+    assert saved.status_code == 303
+    assert "Stop grouping unknown faces" not in client.get("/camera/side-alley/config").text
+    assert "face_cluster_unknowns" not in shown()
+
+
+def test_a_failed_save_shows_the_boxes_as_they_were_submitted(client: httpx.Client) -> None:
+    created = client.post(
+        "/cameras/new",
+        data={**FORM, "analytics_face": "1", "face_cluster_unknowns": "1"},
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+    # Grouping and plates unticked (a browser leaves those fields out), and a port
+    # that fails validation.
+    submitted = {k: v for k, v in FORM.items() if k != "analytics_alpr"}
+    bad = client.post(
+        "/camera/side-alley/config",
+        data={**submitted, "analytics_face": "1", "rtsp_port": "99999"},
+    )
+    assert bad.status_code == 200
+    assert "rtsp_port: Input should be less than or equal to 65535" in bad.text
+
+    def box(name: str) -> str:
+        return next(line for line in bad.text.splitlines() if f'name="{name}"' in line)
+
+    assert "checked" not in box("face_cluster_unknowns")
+    assert "checked" not in box("analytics_alpr")
+    assert "checked" in box("analytics_face")
+    # Nothing was saved: the camera still groups unknown faces.
+    assert "Stop grouping unknown faces" in client.get("/camera/side-alley/config").text
+
+
 def test_visitors_see_no_camera_location(
     client: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
 ) -> None:
