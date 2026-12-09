@@ -309,6 +309,9 @@ def test_onboard_earthcam_webcam_in_the_ui(
     assert "earthcam_link: required" in missing.text
     wrong = client.post("/cameras/new", data={**webcam, "earthcam_link": "https://example.com/x"})
     assert "paste the camera&#39;s link" in wrong.text
+    # The form comes back as it was sent: police, left unticked, is not ticked again.
+    assert 'name="analytics_police" value="1" checked' not in wrong.text
+    assert 'name="analytics_police" value="1" checked' in client.get("/cameras/new").text
 
     link = "https://www.earthcam.com/usa/louisiana/neworleans/bourbonstreet/?cam=bourbonstreet"
     created = client.post(
@@ -349,6 +352,17 @@ def test_onboard_earthcam_webcam_in_the_ui(
     config = next(c for c in registry if c["id"] == "nola-bourbon")["config"]
     assert config["analytics"] == {"alpr": True, "face": False, "police": False}
     assert camera_from_registry(config).analytics.police is False
+
+    # An edit that fails shows the form as it was sent, not as the row is stored.
+    client.post(
+        "/camera/nola-bourbon/config",
+        data={**webcam, "earthcam_link": link, "analytics_police": "1"},
+    )
+    failed = client.post(
+        "/camera/nola-bourbon/config", data={**webcam, "earthcam_link": "https://example.com/x"}
+    )
+    assert "paste the camera&#39;s link" in failed.text
+    assert 'name="analytics_police" value="1" checked' not in failed.text
 
 
 def _onboard_backyard(app: FastAPI, client: httpx.Client) -> FakeGoogle:

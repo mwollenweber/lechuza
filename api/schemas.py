@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -440,6 +440,30 @@ class CameraForm(BaseModel):
     face_cluster_unknowns: bool = False
     agent_id: str | None = None
 
+    FLAGS: ClassVar[tuple[str, ...]] = (
+        "analytics_alpr",
+        "analytics_face",
+        "analytics_police",
+        "face_cluster_unknowns",
+    )
+    """The form's checkboxes. A browser sends nothing for an unticked one."""
+
+    @classmethod
+    def flags(cls, raw: dict[str, str]) -> dict[str, str]:
+        """Every checkbox as a submitted form left it, for showing that form again.
+
+        A flag missing from ``raw`` is a box the operator unticked. Filled from
+        the defaults or the stored row instead, it would come back ticked on
+        the page that reports an error, and be saved so on the next submit.
+
+        Args:
+            raw: The submitted form fields.
+
+        Returns:
+            Each flag with what was submitted for it, or ``""`` if nothing was.
+        """
+        return {flag: raw.get(flag, "") for flag in cls.FLAGS}
+
     @classmethod
     def blank(cls, **raw: str) -> dict[str, str]:
         """Form values to render, with defaults for anything missing."""
@@ -508,12 +532,7 @@ class CameraForm(BaseModel):
                 )
                 raise ValueError(msg)
         cleaned: dict[str, object] = {k: v for k, v in raw.items() if v != ""}
-        for flag in (
-            "analytics_alpr",
-            "analytics_face",
-            "analytics_police",
-            "face_cluster_unknowns",
-        ):
+        for flag in cls.FLAGS:
             cleaned[flag] = raw.get(flag, "") in ("1", "on", "true")
         adapter = cleaned.get("adapter") or "dahua"
         if adapter == "dahua" and not cleaned.get("host"):

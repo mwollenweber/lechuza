@@ -569,7 +569,7 @@ async def camera_config_save(
             camera_obj=cam,
             section="config",
             agents=queries.agents(session),
-            form={**_form_values(cam), **raw},
+            form={**_form_values(cam), **raw, **CameraForm.flags(raw)},
             error=_explain(exc),
         )
     return RedirectResponse(f"/camera/{camera_id}/config", status_code=303)
@@ -809,7 +809,7 @@ async def camera_create(
             "camera_new.html",
             title="Onboard a camera",
             agents=queries.agents(session),
-            form=CameraForm.blank(**raw),
+            form=CameraForm.blank(**{**raw, **CameraForm.flags(raw)}),
             nest_devices=devices,
             nest_error=nest_error,
             error=_explain(exc),

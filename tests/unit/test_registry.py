@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import logging
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from edge.adapters.base import MissingCredentialsError
-from edge.agent import Agent, build_uplink
+from edge.agent import REGISTRY_FILE, Agent, CameraRunner, build_uplink
 from edge.api_client import EventSpool
 from edge.config import (
     AgentConfig,
@@ -16,6 +19,8 @@ from edge.config import (
     CameraConfig,
     DahuaCameraConfig,
     EdgeConfig,
+    LocationConfig,
+    WatchdogConfig,
     camera_from_registry,
 )
 from tests.unit.fakes import FakeAdapter, FakeCapture, FakeCaptureFactory
@@ -356,4 +361,209 @@ def test_an_edge_with_an_api_needs_no_cameras_in_its_file(
     finally:
         for capture in factory.captures:
             capture.release()
+        agent.stop()
+
+
+def test_a_rename_reaches_the_workers_that_send_alerts(tmp_path: Path) -> None:
+    # The plate, police and personnel workers hold their own copy of the name and
+    # location for alerts; a rename that set only the runner's left alerts on the old ones.
+    camera = camera_from_registry(
+        {
+            "id": "side",
+            "name": "Side",
+            "adapter": "dahua",
+            "host": "192.0.2.5",
+            "location": {"description": "yard"},
+            "analytics": {"alpr": True, "face": False},
+        }
+    )
+    runner = CameraRunner(
+        camera,
+        AgentConfig(data_dir=tmp_path),
+        FakeAdapter("side"),
+        capture_factory=FakeCaptureFactory([]),
+    )
+    workers = (runner.alpr, runner.police, runner.personnel)
+    assert all(w is not None and (w.camera_name, w.location) == ("Side", "yard") for w in workers)
+    runner.relabel(
+        camera.model_copy(
+            update={"name": "Side alley", "location": LocationConfig(description="alley")}
+        )
+    )
+    assert runner.config.name == "Side alley"
+    assert all(
+        w is not None and (w.camera_name, w.location) == ("Side alley", "alley") for w in workers
+    )
+
+
+def test_an_edited_camera_does_not_start_beside_a_runner_still_stopping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SIDE_USER", "u")
+    monkeypatch.setenv("SIDE_PASS", "p")
+    factory = FakeCaptureFactory([FakeCapture(1, hang_after=True) for _ in range(6)])
+    agent = _agent(tmp_path, factory)
+    agent.start()
+    release = threading.Event()
+    straggler = threading.Thread(target=release.wait, daemon=True)
+    straggler.start()
+    try:
+        agent.apply_registry([SIDE])
+        first = next(r for r in agent.runners if r.config.id == "side")
+        # One of its workers is still writing its last event when the wait runs out.
+        first.workers = lambda: [straggler]  # type: ignore[method-assign]
+        edited = _side_config(host="192.0.2.9")
+        agent.apply_registry([edited])
+        assert [r.config.id for r in agent.runners] == ["front"]
+        agent.apply_registry([edited])
+        assert [r.config.id for r in agent.runners] == ["front"]
+        release.set()
+        straggler.join(5)
+        # Once the old one has ended, the camera starts with the edited settings.
+        agent.apply_registry([edited])
+        second = next(r for r in agent.runners if r.config.id == "side")
+        assert second is not first
+        assert second.is_alive()
+        assert second.config.host == "192.0.2.9"  # type: ignore[union-attr]
+    finally:
+        release.set()
+        for capture in factory.captures:
+            capture.release()
+        agent.stop()
+
+
+def test_a_standing_refusal_is_an_error_once_and_a_warning_after(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The watchdog restarts the agent on a burst of errors, and the registry offers
+    # the same refused row again at every poll.
+    monkeypatch.setenv("SIDE_USER", "u")
+    monkeypatch.setenv("SIDE_PASS", "p")
+    factory = FakeCaptureFactory([FakeCapture(1, hang_after=True) for _ in range(4)])
+
+    def adapter(camera: CameraConfig) -> FakeAdapter:
+        if getattr(camera, "credentials_env", "") == "NOWHERE":
+            msg = "NOWHERE_USER is not set"
+            raise MissingCredentialsError(msg)
+        return FakeAdapter(camera.id)
+
+    cfg = _agent(tmp_path, factory).config
+    agent = Agent(cfg, adapter_factory=adapter, capture_factory=factory, senders=[])
+    agent.start()
+
+    def errors() -> int:
+        return sum(r.levelno >= logging.ERROR for r in caplog.records)
+
+    def warnings() -> int:
+        return sum(
+            r.levelno == logging.WARNING and "same settings" in r.getMessage()
+            for r in caplog.records
+        )
+
+    try:
+        agent.apply_registry([SIDE])
+        first = next(r for r in agent.runners if r.config.id == "side")
+        with caplog.at_level(logging.WARNING, logger="edge.agent"):
+            # An edit that fails validation.
+            for _ in range(4):
+                agent.apply_registry([_side_config(password="x")])
+            assert (errors(), warnings()) == (1, 3)
+            # A different bad edit is news; so is one that validates but cannot start.
+            agent.apply_registry([_side_config(password="y")])
+            assert errors() == 2
+            for _ in range(4):
+                agent.apply_registry([_side_config(credentials_env="NOWHERE")])
+            assert (errors(), warnings()) == (3, 6)
+            # A new camera that cannot start here is reported the same way.
+            nokey = {
+                "id": "nokey",
+                "enabled": True,
+                "source": "ui",
+                "config": {**SIDE["config"], "id": "nokey", "credentials_env": "NOWHERE"},  # type: ignore[dict-item]
+            }
+            for _ in range(4):
+                agent.apply_registry([SIDE, nokey])
+            assert (errors(), warnings()) == (4, 9)
+        assert next(r for r in agent.runners if r.config.id == "side") is first
+    finally:
+        for capture in factory.captures:
+            capture.release()
+        agent.stop()
+
+
+def _ui_only(tmp_path: Path, **agent_settings: object) -> EdgeConfig:
+    """An edge with an API it cannot reach and no cameras in its file."""
+    return EdgeConfig(
+        api=ApiConfig(url="http://127.0.0.1:9", heartbeat_s=3600),
+        agent=AgentConfig(data_dir=tmp_path, metrics_port=0, thumbnails="off", **agent_settings),  # type: ignore[arg-type]
+    )
+
+
+def test_an_edge_restarted_without_the_api_runs_the_cameras_it_last_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SIDE_USER", "u")
+    monkeypatch.setenv("SIDE_PASS", "p")
+    monkeypatch.setenv("LECHUZA_AGENT_KEY", "k")
+    factory = FakeCaptureFactory([FakeCapture(1, hang_after=True) for _ in range(6)])
+
+    def started() -> Agent:
+        agent = Agent(
+            _ui_only(tmp_path),
+            adapter_factory=lambda c: FakeAdapter(c.id),
+            capture_factory=factory,
+            senders=[],
+        )
+        agent.start()
+        return agent
+
+    agent = started()
+    try:
+        assert not agent.runners
+        agent.apply_registry([SIDE])
+        assert json.loads((tmp_path / REGISTRY_FILE).read_text()) == {"cameras": [SIDE]}
+        agent.stop()
+        # The API is still out of reach; the cameras come from the saved registry.
+        agent = started()
+        assert [r.config.id for r in agent.runners] == ["side"]
+        assert agent.runners[0].is_alive()
+        # A camera that was disabled stays off across the restart.
+        agent.apply_registry([{**SIDE, "enabled": False}])
+        agent.stop()
+        agent = started()
+        assert not agent.runners
+        # A file that cannot be read is passed over.
+        agent.stop()
+        (tmp_path / REGISTRY_FILE).write_text("{not json")
+        agent = started()
+        assert not agent.runners
+    finally:
+        for capture in factory.captures:
+            capture.release()
+        agent.stop()
+
+
+def test_an_edge_with_no_cameras_and_no_registry_is_not_healthy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A wrong agent key or an API out of reach left such an edge idle, with nothing
+    # for the watchdog to check and a health file that said all was well.
+    monkeypatch.setenv("LECHUZA_AGENT_KEY", "k")
+    watchdog = WatchdogConfig(interval_s=0.05, startup_grace_s=0)
+    agent = Agent(_ui_only(tmp_path, watchdog=watchdog), senders=[])
+    agent.start()
+    try:
+        agent.wait(5)
+        assert agent.failure is not None
+        assert "no camera registry has been read" in agent.failure
+    finally:
+        agent.stop()
+    # Once a registry has been read, an edge with nothing assigned to it is healthy.
+    (tmp_path / REGISTRY_FILE).write_text(json.dumps({"cameras": []}))
+    agent = Agent(_ui_only(tmp_path, watchdog=watchdog), senders=[])
+    agent.start()
+    try:
+        agent.wait(0.5)
+        assert agent.failure is None
+    finally:
         agent.stop()
