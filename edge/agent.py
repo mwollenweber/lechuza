@@ -1152,7 +1152,11 @@ class Agent:
     def _make_runner(self, camera: CameraConfig) -> CameraRunner:
         # Here rather than at start-up, so a camera from the registry is checked too.
         police = camera.police
-        wants_alerts = police.alert or (police.personnel.enabled and police.personnel.alert)
+        personnel = police.personnel
+        # Personnel alerts are on by default, so only an explicit setting means someone
+        # expects them; a default with no channels is not worth a warning on every start.
+        asked_for_personnel = personnel.alert and "alert" in personnel.model_fields_set
+        wants_alerts = police.alert or (personnel.enabled and asked_for_personnel)
         if camera.analytics.police and wants_alerts and not self.alerts.senders:
             log.warning(
                 "police alerts are on but no alert channels are configured; nothing will be sent",

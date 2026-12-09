@@ -1345,11 +1345,12 @@ shown wherever tags are, including to visitors.
 - Not verified on real footage: no camera footage of an officer was
   available. The unit and API tests drive the workers with scripted
   detections, text reads and look scores.
-- A wrong verdict reaches the admin's police view and, if alerts are on,
-  the alert channels. It no longer reaches visitors' pages or tags; see
-  below.
+- A wrong verdict reaches the admin's police view, the alert channels,
+  and visitors' pages as an officer event with the body crop and the
+  `police` tag, until an admin labels it Not police. Faces and identities
+  are no longer tagged on it without an admin; see below.
 - Personnel alerts were added the same day at the owner's request:
-  `police.personnel.alert`, off by default, with a cooldown of its own
+  `police.personnel.alert`, off by default at first, with a cooldown of its own
   per camera so vehicles and people do not hold each other's alerts
   back. The webhook event is `police.officer`. `police.alert` still means
   vehicles only, so turning on one does not turn on the other.
@@ -1363,13 +1364,15 @@ same in every frame, so the two-frame rule did not help. Labelling an
 officer event Not police also left the tags on the faces found on that
 person and on their identities.
 
-- Words split in two lists. `markings` (NOPD, SHERIFF, OPSO, FBI, ERO,
-  HSI, DEA, ATF, CBP, TROOPER) decide alone. `paired` (POLICE, ICE,
+- Words split in two lists. `markings` (NOPD, POLICE, SHERIFF, OPSO,
+  FBI, ERO, HSI, DEA, ATF, CBP, TROOPER) decide alone. `paired` (ICE,
   AGENT, SWAT, MARSHAL, FEDERAL, DEPUTY) count only when a second
   distinct marking is read on the person in the same frame: POLICE ICE
   and FEDERAL AGENT count, ICE OUT does not. MARSHAL is paired because it
-  matches MARSHALL as a prefix. A vest that reads POLICE and nothing else
-  is now missed; that is the price of not calling protesters agents.
+  matches MARSHALL as a prefix. POLICE was paired at first and was moved
+  back to decide alone at the owner's request, so a vest that reads only
+  POLICE counts. "SECURITY POLICE" and "NOT MY POLICE" count with it; the
+  owner accepted that.
 - NO, NOT and ANTI moved to `unless_before`: they cancel only the marking
   they stand right before in the same line.
 - Nothing about police is published on the edge's word alone for a face.
@@ -1386,3 +1389,7 @@ person and on their identities.
   wins. The earlier rule took the smallest box that held the face grown
   by a quarter on every side, which favoured the person further away
   and let a face on someone's body count as theirs.
+- Personnel alerts were turned on by default at the owner's request.
+  Nothing is sent while `alerts:` lists no channels. Once channels are
+  set, each officer event, with its body crop, goes out before an admin
+  can label it.

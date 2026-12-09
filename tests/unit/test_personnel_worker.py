@@ -184,6 +184,20 @@ def test_lettering_on_a_person_writes_one_officer_event(tmp_path: Path) -> None:
     assert worker.last_police_at is not None
 
 
+def test_a_vest_that_reads_only_police_is_an_officer_and_alerts_by_default(
+    tmp_path: Path,
+) -> None:
+    now = [100.0]
+    recorder = Recorder()
+    dispatcher = AlertDispatcher([recorder])
+    detector = _detector(PersonBackend(frames=4), lambda: now[0])
+    reader = ScriptedReader([["POLICE"], ["POLICE"], ["POLICE"], []])
+    worker, _ = _worker(tmp_path, reader, detector, lambda: now[0], alerts=dispatcher)
+    (event,) = _drive(worker, detector, now)
+    assert event.record["police"]["markings"] == ["POLICE"]  # type: ignore[index]
+    assert worker.stats().alerts == 1
+
+
 @pytest.mark.parametrize(
     "lines",
     [
@@ -191,7 +205,7 @@ def test_lettering_on_a_person_writes_one_officer_event(tmp_path: Path) -> None:
         [["ICE"], [], [], []],  # one frame is one misread, not a marking
         [["ABOLISH", "ICE"], ["ABOLISH ICE"], ["ABOLISH", "ICE"], []],  # a slogan
         [["ICE OUT"], ["ICE OUT"], ["ICE OUT"], []],  # a protest shirt, read in every frame
-        [["SECURITY POLICE"], ["SECURITY POLICE"], []],  # a private guard's jacket
+        [["REAL ESTATE AGENT"], ["REAL ESTATE AGENT"], []],  # a job title
         [["NICE"], ["OFFICE"], ["JUSTICE"], []],  # words that only contain a marking
     ],
 )
@@ -485,11 +499,12 @@ def test_personnel_settings_load_from_the_config_file(tmp_path: Path) -> None:
     personnel = camera.police.personnel
     assert personnel.enabled
     assert personnel.markings == list(DEFAULT_PERSON_MARKINGS)
-    assert {"NOPD", "FBI", "HSI", "SHERIFF"} <= set(personnel.markings)
+    assert {"NOPD", "POLICE", "FBI", "HSI", "SHERIFF"} <= set(personnel.markings)
     # Words common on shirts and civilian jackets count only beside another marking.
     assert personnel.paired == list(DEFAULT_PERSON_PAIRED)
-    assert {"POLICE", "ICE", "AGENT"} <= set(personnel.paired)
-    assert not {"POLICE", "ICE", "AGENT"} & set(personnel.markings)
+    assert {"ICE", "AGENT"} <= set(personnel.paired)
+    assert not {"ICE", "AGENT"} & set(personnel.markings)
+    assert personnel.alert  # officer alerts go to whatever channels alerts: lists
     assert personnel.unless == list(DEFAULT_NEGATIONS)
     assert "NO" not in personnel.unless
     assert personnel.unless_before == list(DEFAULT_NEGATIONS_BEFORE)
@@ -591,13 +606,18 @@ def test_an_officer_alert_is_sent_once_per_cooldown_and_what_it_held_follows(
     assert "1 more police officer event since the last alert" in second.details()
 
 
-def test_no_officer_alert_unless_asked_for(tmp_path: Path) -> None:
+def test_no_officer_alert_once_turned_off(tmp_path: Path) -> None:
     now = [100.0]
     recorder = Recorder()
     dispatcher = AlertDispatcher([recorder])
     detector = _detector(PersonBackend(frames=4), lambda: now[0])
     worker, _ = _worker(
-        tmp_path, ScriptedReader([["NOPD"]]), detector, lambda: now[0], alerts=dispatcher
+        tmp_path,
+        ScriptedReader([["NOPD"]]),
+        detector,
+        lambda: now[0],
+        alerts=dispatcher,
+        alert=False,
     )
     assert len(_drive(worker, detector, now)) == 1
     assert worker.stats().alerts == 0
