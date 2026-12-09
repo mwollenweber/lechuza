@@ -9,6 +9,12 @@ face, stays as a face and loses its police tags; and a person in the
 gallery carries the ``police`` tag while an admin-confirmed face sighting
 of theirs is kept.
 
+A fourth rests on the plate itself: the edge reads the legend printed on a
+plate, and a sighting of a State Police plate, or of a public plate, is a
+police vehicle sighting (:func:`mark_government_plate`). A public plate is
+on every government vehicle, so a plate an admin tagged ``not police``
+makes none.
+
 A face's verdict is about the clothes of the person it was found on, and
 lettering misfires on slogans and costumes, so it is never published on
 the edge's word alone. Until an admin labels the face, or the officer
@@ -28,6 +34,18 @@ from api.models import Event, FaceMatch, Label, PlateRead, PoliceMatch, Tag
 
 POLICE_TAG = "police"
 """On a plate, this tag makes every sighting of the plate a police vehicle sighting."""
+
+NOT_POLICE_TAG = "not police"
+"""On a plate, this tag keeps a government plate's legend from making its sightings police."""
+
+GOVERNMENT_PLATES: dict[str, tuple[str, str, str]] = {
+    "state_police": ("lsp_plate", "STATE POLICE", "state police plate"),
+    "public": ("public_plate", "PUBLIC", "public plate"),
+}
+"""Per kind of government plate (``vision.govplates``): the verdict's reason, the legend
+shown as its marking, and the tag every sighting of such a plate carries."""
+
+GOVERNMENT_REASONS = frozenset(reason for reason, _, _ in GOVERNMENT_PLATES.values())
 
 _PLATE_LOCKS = 0x504C4954
 """First key of the advisory locks taken per plate; see :func:`_lock_plate`."""
@@ -266,6 +284,71 @@ def mark_police_plate(event: Event) -> None:
     if all(tag.name != POLICE_TAG for tag in event.tags):
         event.tags.append(Tag(name=POLICE_TAG))
         event.police.tag_added = True
+
+
+def plate_is_not_police(session: Session, normalized: str) -> bool:
+    """True when an admin tagged this plate ``not police``; holds the plate's lock until commit."""
+    _lock_plate(session, normalized)
+    tagged = select(Tag.id).where(Tag.plate == normalized, Tag.name == NOT_POLICE_TAG).limit(1)
+    return session.scalar(tagged) is not None
+
+
+def mark_government_plate(
+    event: Event, kind: str, *, score: float, reads: list[dict[str, object]], police: bool
+) -> None:
+    """Tag a sighting of a government plate with its kind and, with ``police``, make it police.
+
+    The sighting always takes the kind's tag (``state police plate``,
+    ``public plate``). With ``police`` it becomes a police vehicle sighting
+    whose reason names the kind, whose marking is the legend and whose
+    score is the edge's confidence in the legend it read. A sighting that
+    already has a verdict keeps it.
+
+    Args:
+        event: The plate sighting being stored.
+        kind: A key of :data:`GOVERNMENT_PLATES`.
+        score: The edge's confidence in what it read on the plate.
+        reads: The text lines read on the plate crop, kept as evidence.
+        police: The edge counts this kind as police and the plate is not
+            tagged ``not police``.
+    """
+    reason, legend, kind_tag = GOVERNMENT_PLATES[kind]
+    names = {tag.name for tag in event.tags}
+    if kind_tag not in names:
+        event.tags.append(Tag(name=kind_tag, auto=True))
+    if not police or event.police is not None or event.plate is None:
+        return
+    event.police = PoliceMatch(
+        score=score,
+        reason=reason,
+        markings=[legend],
+        reads=reads,
+        lights={},
+        appearance=None,
+        vehicle={},
+        tag_added=POLICE_TAG not in names,
+    )
+    if event.police.tag_added:
+        event.tags.append(Tag(name=POLICE_TAG))
+
+
+def plate_not_police(session: Session, normalized: str) -> None:
+    """A plate was just tagged ``not police``: its legend no longer makes sightings police.
+
+    The verdicts :func:`mark_government_plate` put on the plate's stored
+    sightings come off, with the ``police`` tag each added. The kind's tag
+    stays: the plate is still a public plate. Taking ``not police`` off
+    again changes later sightings only.
+    """
+    _lock_plate(session, normalized)
+    for event in session.scalars(_sightings_of(normalized)).unique():
+        verdict = event.police
+        if verdict is None or verdict.reason not in GOVERNMENT_REASONS:
+            continue
+        event.police = None
+        if verdict.tag_added:
+            for tag in [t for t in event.tags if t.name == POLICE_TAG]:
+                event.tags.remove(tag)
 
 
 def _sightings_of(normalized: str) -> Select[Event]:

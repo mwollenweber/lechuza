@@ -561,3 +561,106 @@ def test_a_sighting_stored_while_its_plate_is_tagged_still_becomes_police(
     view = client.get("/timeline?kind=police").text
     assert f'id="{event_id}"' in view
     assert "plate tagged police" in view
+
+
+def _plate_class(kind: str, *, police: bool = True) -> dict[str, object]:
+    legend = "STATE POLICE" if kind == "state_police" else "PUBLIC"
+    return {
+        "kind": kind,
+        "legend": legend,
+        "evidence": "legend",
+        "confidence": 0.93,
+        "serial_fits": True,
+        "police": police,
+        "reads": [{"text": "Louisiana", "confidence": 0.99}, {"text": legend, "confidence": 0.93}],
+    }
+
+
+def _government(
+    client: httpx.Client,
+    headers: dict[str, str],
+    text: str,
+    kind: str,
+    *,
+    police: bool = True,
+) -> str:
+    """Post a plate sighting whose plate the edge read as a government plate; returns its id."""
+    event_id = str(uuid.uuid7())
+    body = {
+        **EVENT,
+        "event_id": event_id,
+        "hotlist_hits": [],
+        "plate": {**EVENT["plate"], "text": text, "normalized": text},  # type: ignore[dict-item]
+        "reads": [],
+        "plate_class": _plate_class(kind, police=police),
+    }
+    assert client.post("/v1/agent/events", json=body, headers=headers).status_code == 201
+    return event_id
+
+
+def test_a_state_police_plate_makes_a_police_vehicle_sighting(
+    client: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    trooper = _government(client, agent_headers, "A123", "state_police")
+    plain = _post(client, agent_headers, "995GXB", "995GX8")
+    view = client.get("/timeline?kind=police").text
+    assert f'id="{trooper}"' in view
+    assert f'id="{plain}"' not in view
+    assert "State Police plate" in view
+    assert f'id="{trooper}"' in anon.get("/timeline?kind=police").text
+    detail = client.get(f"/event/{trooper}").text
+    assert "the plate itself reads STATE POLICE" in detail
+    assert 'href="/tag/police"' in detail
+    assert "state police plate" in detail
+    assert f"/event/{trooper}" in client.get("/tag/police").text
+    assert f"/event/{trooper}" in client.get("/tag/state police plate").text
+    # It is a plate read, like a sighting of a plate tagged police.
+    assert "Not a plate" in detail
+
+
+def test_a_public_plate_is_police_unless_the_edge_or_an_admin_says_otherwise(
+    client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    cruiser = _government(client, agent_headers, "123456", "public")
+    truck = _government(client, agent_headers, "654321", "public")
+    # A camera with public taken out of alpr.government.police: named, tagged, not police.
+    named = _government(client, agent_headers, "222333", "public", police=False)
+    view = client.get("/timeline?kind=police").text
+    assert f'id="{cruiser}"' in view
+    assert f'id="{truck}"' in view
+    assert f'id="{named}"' not in view
+    assert "public plate" in view
+    tagged = client.get("/tag/public plate").text
+    assert all(f"/event/{e}" in tagged for e in (cruiser, truck, named))
+    assert 'href="/tag/police"' not in client.get(f"/event/{named}").text
+
+    # The truck is the water board's: tagged not police, its sightings stop being police,
+    # stored and later, and stay public plates.
+    _tag_plate(client, "654321", "not police")
+    view = client.get("/timeline?kind=police").text
+    assert f'id="{truck}"' not in view
+    assert f'id="{cruiser}"' in view
+    assert 'href="/tag/police"' not in client.get(f"/event/{truck}").text
+    later = _government(client, agent_headers, "654321", "public")
+    assert f'id="{later}"' not in client.get("/timeline?kind=police").text
+    assert f"/event/{later}" in client.get("/tag/public plate").text
+
+    # Tagging and untagging a government plate police leaves the legend's verdict alone.
+    _tag_plate(client, "123456", "police")
+    _untag_plate(client, "123456", "police")
+    assert f'id="{cruiser}"' in client.get("/timeline?kind=police").text
+
+
+def test_a_plate_class_of_an_unknown_kind_is_refused(
+    client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    body = {
+        **EVENT,
+        "event_id": str(uuid.uuid7()),
+        "hotlist_hits": [],
+        "plate_class": {**_plate_class("public"), "kind": "sheriff"},
+    }
+    assert client.post("/v1/agent/events", json=body, headers=agent_headers).status_code == 422
