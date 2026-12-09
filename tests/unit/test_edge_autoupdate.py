@@ -46,7 +46,8 @@ elif args[:1] == ["inspect"]:
         print(state["running_image"])
     else:
         health = state["health"]
-        print(health.pop(0) if health else "starting 0")
+        # The last answer repeats: a container stays in its final state.
+        print((health.pop(0) if len(health) > 1 else health[0]) if health else "starting 0")
         save()
 elif args[:2] == ["image", "inspect"]:
     print(state["pulled"])
@@ -105,6 +106,13 @@ class Site:
         """The EDGE_IMAGE each ``docker compose up`` ran with."""
         return [c["EDGE_IMAGE"] for c in self.calls() if c["args"][:2] == ["compose", "up"]]
 
+    def previous(self) -> str:
+        """The tag this site keeps its previous image under, as update.sh derives it."""
+        out = subprocess.run(
+            ["/usr/bin/cksum"], input=str(self.dir), capture_output=True, text=True, check=True
+        )
+        return f"lechuza-edge:previous-{out.stdout.split()[0]}"
+
     def log(self) -> str:
         """The automatic update's log."""
         path = self.dir / "autoupdate.log"
@@ -162,9 +170,37 @@ def test_a_new_image_that_comes_up_healthy_stays(site: Site) -> None:
     assert result.returncode == 0, site.log()
     assert site.ups() == [None]  # the image .env names
     tagged = [c["args"] for c in site.calls() if c["args"][:1] == ["tag"]]
-    assert tagged == [["tag", OLD, "lechuza-edge:previous"]]
-    assert f"updated: {NEW} is healthy" in site.log()
+    assert tagged == [["tag", OLD, site.previous()]]
+    assert f"updated: {NEW} stayed healthy" in site.log()
     assert not (site.dir / ".hold").exists()
+
+
+def test_a_new_image_is_watched_for_the_whole_wait(site: Site) -> None:
+    # Healthy at first, then restarted by its watchdog: cameras that send no
+    # frames are only given up on minutes after the first healthy report.
+    site.state(pulled=NEW, health=["healthy 0"] * 5 + ["starting 1"])
+    result = site.run("update.sh", "--auto")
+    assert result.returncode == 1, site.log()
+    assert site.ups() == [None, site.previous()]
+    assert (site.dir / ".hold").read_text().strip() == NEW
+
+
+def test_the_previous_image_is_kept_per_site(site: Site, tmp_path: Path) -> None:
+    assert site.previous().startswith("lechuza-edge:previous-")
+    other = Site(dir=tmp_path / "site2", root=site.root, env=site.env)
+    assert other.previous() != site.previous()
+
+
+def test_the_pull_key_is_not_on_a_command_line(site: Site) -> None:
+    # Arguments show in `ps` to every user of the box; the environment does not.
+    site.state(pulled=NEW, health=["healthy 0"])
+    assert site.run("update.sh", "--auto").returncode == 0
+    runs = [c["args"] for c in site.calls() if c["args"][:1] == ["run"]]
+    assert len(runs) == 1
+    assert not any("AKIDTEST" in arg or arg.endswith("=s") for arg in runs[0])
+    assert "-e" in runs[0]
+    assert "AWS_SECRET_ACCESS_KEY" in runs[0]
+    assert any("@sha256:" in arg for arg in runs[0])  # the CLI image, by digest
 
 
 @pytest.mark.parametrize(
@@ -179,7 +215,7 @@ def test_a_new_image_that_fails_is_rolled_back_and_held(site: Site, health: list
     site.state(pulled=NEW, health=health)
     result = site.run("update.sh", "--auto")
     assert result.returncode == 1
-    assert site.ups() == [None, "lechuza-edge:previous"]
+    assert site.ups() == [None, site.previous()]
     assert (site.dir / ".hold").read_text().strip() == NEW
     assert "rolling back" in site.log()
 
@@ -243,6 +279,36 @@ def test_autoupdate_on_and_off_edit_only_this_sites_cron_line(site: Site) -> Non
     assert site.run("edge.sh", "autoupdate", "off").returncode == 0
     assert (site.root / "crontab").read_text() == other
     assert "autoupdate: off" in site.run("edge.sh", "autoupdate", "status").stdout
+
+
+def test_a_site_whose_path_starts_like_anothers_keeps_its_cron_line(
+    site: Site, tmp_path: Path
+) -> None:
+    # /x/site must not match /x/site2's line.
+    longer = tmp_path / "site2"
+    shutil.copytree(site.dir, longer)
+    second = Site(dir=longer, root=site.root, env=site.env)
+    assert second.run("edge.sh", "autoupdate", "on").returncode == 0
+    assert site.run("edge.sh", "autoupdate", "on").returncode == 0
+    lines = (site.root / "crontab").read_text().splitlines()
+    assert len(lines) == 2
+    assert "autoupdate: on" in second.run("edge.sh", "autoupdate", "status").stdout
+
+    assert site.run("edge.sh", "autoupdate", "off").returncode == 0
+    lines = (site.root / "crontab").read_text().splitlines()
+    assert len(lines) == 1
+    assert lines[0].endswith(str(longer))
+    assert "autoupdate: on" in second.run("edge.sh", "autoupdate", "status").stdout
+    assert "autoupdate: off" in site.run("edge.sh", "autoupdate", "status").stdout
+
+
+def test_a_path_cron_cannot_quote_is_refused(site: Site, tmp_path: Path) -> None:
+    odd = tmp_path / "50%site"
+    shutil.copytree(site.dir, odd)
+    result = Site(dir=odd, root=site.root, env=site.env).run("edge.sh", "autoupdate", "on")
+    assert result.returncode != 0
+    assert "cron cannot run it" in result.stderr
+    assert not (site.root / "crontab").exists()
 
 
 def test_autoupdate_needs_an_ecr_image(site: Site) -> None:
