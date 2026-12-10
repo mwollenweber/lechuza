@@ -1,4 +1,4 @@
-"""Government plates: tell a State Police or a public plate from what is printed on it.
+"""Government and police plates: tell a plate's series from what is printed on it.
 
 Louisiana issues two plate series that only government vehicles carry
 (sources in ``docs/DECISIONS.md``, 2026-12-09):
@@ -20,6 +20,13 @@ letters look like.
 
 A public plate says the vehicle belongs to a government body, not that it is
 a police vehicle: city trucks, school buses and fire engines carry them too.
+
+It also issues prestige plates that only police officers, or people close to
+them, may buy for their own vehicles (``docs/DECISIONS.md``, 2026-12-10, from
+the Office of Motor Vehicles' special plates viewer). Each has a two-letter
+prefix stacked to the left of the number and a legend along the bottom;
+:data:`OFFICER_PLATES` lists them. These are private vehicles, not marked
+units: an officer's own car, or a supporter's.
 """
 
 from __future__ import annotations
@@ -32,13 +39,29 @@ from typing import Final, Literal
 import cv2
 
 from vision.image import Frame
-from vision.plates import tidy_plate
+from vision.plates import normalize_plate, tidy_plate
 from vision.police import fold
 from vision.text import TextRead
 
-PlateKind = Literal["state_police", "public"]
+PlateKind = Literal[
+    "state_police",
+    "public",
+    "fop",
+    "law_officer",
+    "retired_law_officer",
+    "fallen_officer",
+    "k9s4cops",
+]
 
-KINDS: Final[tuple[PlateKind, ...]] = ("state_police", "public")
+KINDS: Final[tuple[PlateKind, ...]] = (
+    "state_police",
+    "public",
+    "fop",
+    "law_officer",
+    "retired_law_officer",
+    "fallen_officer",
+    "k9s4cops",
+)
 
 STATE_POLICE_LEGEND: Final = "STATE POLICE"
 PUBLIC_LEGEND: Final = "PUBLIC"
@@ -53,6 +76,106 @@ MIN_STACKED_LETTERS: Final = 3
 
 The text reader finds lines, and a column of single letters is six lines of
 one character: it returns some of them and never the word."""
+
+
+@dataclass(frozen=True)
+class OfficerPlate:
+    """A prestige plate series for police officers or their supporters, told by its legend.
+
+    Args:
+        kind: The series' name here.
+        legend: The legend printed along the bottom, as printed.
+        words: Sets of words, any one of which read on the crop names the
+            series. Words are compared after :func:`vision.police.fold`.
+        prefixes: The two-letter prefix and how many digits follow it, per
+            plate size (a motorcycle plate has one digit fewer).
+    """
+
+    kind: PlateKind
+    legend: str
+    words: tuple[frozenset[str], ...]
+    prefixes: tuple[tuple[str, int], ...]
+
+    def serial_fits(self, text: str) -> bool:
+        """True when ``text`` is the series' number, with or without its stacked prefix.
+
+        The prefix is stacked letter over letter beside the number, and the
+        plate OCR may read it, drop it, or trade a letter for a look-alike
+        digit, so both sides are compared in their normalized form.
+        """
+        read = normalize_plate(text)
+        return any(
+            re.fullmatch(rf"(?:{normalize_plate(prefix)})?\d{{{digits}}}", read) is not None
+            for prefix, digits in self.prefixes
+        )
+
+
+OFFICER_PLATES: Final[tuple[OfficerPlate, ...]] = (
+    OfficerPlate(
+        "fop",
+        "FRATERNAL ORDER OF POLICE",
+        (
+            frozenset({"FRATERNAL", "POLICE"}),
+            frozenset({"FRATERNAL", "ORDER"}),
+            frozenset({"ORDER", "POLICE"}),
+        ),
+        (("FP", 4), ("FB", 3)),
+    ),
+    # Before the officer plates: its legend says LAW ENFORCEMENT too.
+    OfficerPlate(
+        "k9s4cops",
+        "SUPPORTING LAW ENFORCEMENT K9 UNITS",
+        (
+            frozenset({"K9", "UNITS"}),
+            frozenset({"K9", "COPS"}),
+            frozenset({"SUPPORTING", "UNITS"}),
+            frozenset({"SUPPORTING", "K9"}),
+        ),
+        (("CK", 4),),
+    ),
+    OfficerPlate(
+        "law_officer",
+        "LAW ENFORCEMENT OFFICER",
+        (frozenset({"ENFORCEMENT", "OFFICER"}),),
+        (("LO", 4),),
+    ),
+    # After law_officer, whose legend also holds LAW and OFFICER.
+    OfficerPlate(
+        "retired_law_officer",
+        "RETIRED LAW OFFICER",
+        (frozenset({"LAW", "OFFICER"}), frozenset({"RETIRED", "OFFICER"})),
+        (("RL", 4), ("RO", 3)),
+    ),
+    OfficerPlate(
+        "fallen_officer",
+        "GONE BUT NOT FORGOTTEN",
+        (frozenset({"GONE", "FORGOTTEN"}), frozenset({"NOT", "FORGOTTEN"})),
+        (("PD", 4),),
+    ),
+)
+"""Louisiana's prestige plates for police officers and their supporters, in the order tried.
+
+* ``fop``: Fraternal Order of Police, for members in good standing
+  (R.S. 47:463.81). ``FP`` and four digits; ``FB`` and three on a motorcycle.
+* ``law_officer``: Commissioned Police Officer, legend LAW ENFORCEMENT OFFICER.
+  ``LO`` and four digits.
+* ``retired_law_officer``: Retired Law Officer, RETIRED stacked down the left
+  edge and LAW OFFICER along the bottom. ``RL`` and four digits; ``RO`` and
+  three on a motorcycle.
+* ``fallen_officer``: Family of Officer Killed, legend GONE BUT NOT FORGOTTEN.
+  ``PD`` and four digits. A family member's car, not an officer's.
+* ``k9s4cops``: K9s4COPS, legend SUPPORTING LAW ENFORCEMENT K9 UNITS. ``CK``
+  and four digits. Anyone may buy it; the fee goes to the charity.
+"""
+
+SERIAL_CHECKED: Final[frozenset[PlateKind]] = frozenset(
+    {"state_police", *(plate.kind for plate in OFFICER_PLATES)}
+)
+"""Kinds that make a police sighting only when the serial fits too.
+
+The crop is padded, and a dealer's frame or a frame sold to members can
+carry the same words beside an ordinary plate. A public plate's stacked
+legend is not printed on frames, so its legend alone decides."""
 
 LEGEND_WIDTH: Final = 480
 """Plate crops narrower than this are enlarged before the legend is read."""
@@ -142,6 +265,38 @@ def _stacked_letters(reads: Sequence[TextRead]) -> list[TextRead]:
     return used
 
 
+def _worded_plate(serial: str, words: dict[str, TextRead]) -> PlateClass | None:
+    """A State Police or an officer's prestige plate, named by words of its legend.
+
+    Args:
+        serial: The plate as the plate OCR read it.
+        words: Each folded word read on the crop, with the best line it was read on.
+    """
+    if "STATE" in words and "POLICE" in words:
+        found = frozenset({"STATE", "POLICE"})
+        kind: PlateKind = "state_police"
+        legend = STATE_POLICE_LEGEND
+        fits = state_police_serial(serial)
+    else:
+        plate = next(
+            (p for p in OFFICER_PLATES if any(needed <= words.keys() for needed in p.words)),
+            None,
+        )
+        if plate is None:
+            return None
+        found = next(needed for needed in plate.words if needed <= words.keys())
+        kind, legend, fits = plate.kind, plate.legend, plate.serial_fits(serial)
+    lines = tuple(dict.fromkeys(words[word] for word in sorted(found)))
+    return PlateClass(
+        kind=kind,
+        legend=legend,
+        evidence="legend",
+        confidence=min(line.confidence for line in lines),
+        serial_fits=fits,
+        lines=lines,
+    )
+
+
 def classify_plate(
     serial: str,
     reads: Sequence[TextRead],
@@ -149,7 +304,7 @@ def classify_plate(
     serial_confidence: float = 0.0,
     public_serial_alone: bool = False,
 ) -> PlateClass | None:
-    """Say whether a plate is a State Police or a public plate.
+    """Say whether a plate is a State Police, a public or a police officer's prestige plate.
 
     Args:
         serial: The plate as the plate OCR read it, not normalized.
@@ -167,16 +322,9 @@ def classify_plate(
         for word in fold(read.text).split():
             if word not in words or read.confidence > words[word].confidence:
                 words[word] = read
-    if "STATE" in words and "POLICE" in words:
-        lines = tuple(dict.fromkeys((words["STATE"], words["POLICE"])))
-        return PlateClass(
-            kind="state_police",
-            legend=STATE_POLICE_LEGEND,
-            evidence="legend",
-            confidence=min(line.confidence for line in lines),
-            serial_fits=state_police_serial(serial),
-            lines=lines,
-        )
+    worded = _worded_plate(serial, words)
+    if worded is not None:
+        return worded
     six_digits = public_serial(serial)
     if PUBLIC_LEGEND in words:
         return PlateClass(
