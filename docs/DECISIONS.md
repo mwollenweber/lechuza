@@ -1711,6 +1711,51 @@ the timeline and then vanished once the worker measured it.
 - Face recognition still defaults to off on EarthCam cameras (see the
   EarthCam entry above); this limit only matters where it is turned on.
 
+## 2026-12-10 Every page opens on a license banner
+
+The license bars law enforcement and anyone working for it (sections 1.8 to
+1.11 and 3), but until now nothing on the site said so: a visitor could read
+every page without being told the terms. Every page now opens on a banner,
+and shows nothing else until the reader ticks two boxes and agrees: that
+they accept the Lechuza Community License, and that they are not NOPD, LSP,
+OPSO, ICE or any other law enforcement agency, nor using the site for one.
+
+- **The banner is in the page, not in front of it.** `base.html` carries
+  the banner on every page and its stylesheet hides the header and the
+  page's content until `<html>` has the class `agreed`, which
+  `api/static/consent.js` adds. The proxy drops visitors' cookies and
+  refuses every request of theirs that is not a GET (`infra/aws/host/Caddyfile`),
+  so the server cannot remember a visitor's answer without opening a
+  write route and a cookie to the public. The agreement is kept in the
+  browser's `localStorage` instead and nothing is sent.
+- **What this does not do.** It is a notice and a declaration, not an
+  access control. The page's content is still in the HTML a browser is
+  sent, so a script, or a reader who edits the page, gets it without
+  agreeing, and the pictures a hidden page names are still fetched. Under
+  section 2.4 using the output accepts the license either way; the banner
+  makes sure a person reading the site has seen the terms and said who
+  they are not. Search engines and link previews read the pages as before.
+- **Asked once per browser and per license version.** The stored value is
+  the license's version (`api.terms.VERSION`, held to the `LICENSE` file by
+  a test), so a new version asks again. A browser that blocks storage is
+  asked on every page. Without JavaScript the banner stays and says why.
+- **Accounts are asked too**, the owner's included, on the same terms.
+- **The text is at `/license`**, served as plain text from the `LICENSE`
+  file in the image, so it can be read before agreeing and a copy of the
+  site run by someone else shows the license it was distributed with.
+- **The banner's one-line summary names news reporting** beside
+  noncommercial use, since section 1.7 lets a news organization that is
+  run for profit report with it, and a summary that said only
+  "noncommercial" would read as barring one.
+- After **I agree** the script moves keyboard focus to the page's content,
+  since the button that had it is hidden.
+- The script is loaded in `<head>` without `defer`: a reader who has
+  agreed would otherwise see the banner flash before each page.
+
+Not done: recording agreements on the server (who agreed, when, from which
+address), and refusing to send a page until its reader has agreed. Both
+need the proxy to let a visitor's answer through.
+
 ## 2026-12-10 Faces that look like children's are kept out
 
 The owner does not want children's faces in identities or on the timeline.
