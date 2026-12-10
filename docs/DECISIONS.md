@@ -1710,3 +1710,32 @@ the timeline and then vanished once the worker measured it.
   limit by the worker's periodic rescreen; those that now pass are matched.
 - Face recognition still defaults to off on EarthCam cameras (see the
   EarthCam entry above); this limit only matters where it is turned on.
+
+## 2026-12-10 Faces that look like children's are kept out
+
+The owner does not want children's faces in identities or on the timeline.
+The worker now runs the age model in the InsightFace pack it already ships
+(`genderage.onnx`, previously never loaded) on every face it embeds, and
+the face filter excludes a face whose estimated age is under a limit.
+
+- `face_filter.min_age` (migration 0026, default 18) is edited at
+  `/faces/excluded` as "Youngest age"; 0 turns it off. Excluded faces carry
+  `quality_reason = 'child'`, so the existing exclusion keeps them off the
+  timelines and the identities page, and the worker neither matches,
+  groups nor keeps their embeddings. Enrollment photos that look like a
+  child's are refused.
+- Unlike the quality limits, this check holds with the quality filter
+  switched off, and it reaches faces already attached to an identity: such
+  a face is detached, the exemplars made from its crop are deleted, and an
+  unnamed auto identity left with no sightings is deleted with it.
+- Faces seen before this change are read again from their crops by the
+  worker's periodic pass (`FaceJobs.screen_ages`, 200 a pass, newest
+  first), including faces an admin attached by hand: that choice was not
+  made about age. A face an admin then puts back with "Show on timeline"
+  keeps its override.
+- The estimate is rough (several years either way, worse in poor light),
+  so a teenager may pass and a young adult may be caught. 18 errs on the
+  side of keeping children out; an admin can put a wrongly caught adult
+  back from the review page. The excluded crops stay in storage until
+  their camera's retention runs out, and are visible to admins only on
+  `/faces/excluded`.

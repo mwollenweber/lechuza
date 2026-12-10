@@ -3,8 +3,11 @@
 The edge uses only the detector (SCRFD from InsightFace's buffalo_l pack)
 to find faces inside person boxes and pick the best crop. The cloud worker
 uses the embedder (ArcFace w600k_r50) to turn a crop into a 512-float
-vector and compare it with the gallery. Gender, age and landmark models in
-the same pack are never loaded: the pipeline has no use for them.
+vector and compare it with the gallery, and estimates the age of the face
+with the pack's gender-age model (``genderage.onnx``), so that faces that
+look like children's can be kept out (``api.facefilter``). The age is an
+estimate, good to some years; the gender half of that model is never
+read. The landmark models in the pack are never loaded.
 """
 
 from __future__ import annotations
@@ -133,6 +136,25 @@ class EmbeddingBackend(Protocol):
         """
 
 
+class AgeEmbeddingBackend(EmbeddingBackend, Protocol):
+    """An embedding backend that also estimates the age of the face it embeds."""
+
+    def embed_with_age(self, crop: Frame) -> tuple[NDArray[np.float32], float | None] | None:
+        """Like ``embed``, with the estimated age in years of the same face, or ``None``."""
+
+
+@dataclass(frozen=True)
+class FaceReading:
+    """What the embedder made of one face crop."""
+
+    vector: NDArray[np.float32]
+    """Unit-length embedding."""
+    length: float
+    """Length of the embedding before normalising; see ``FaceEmbedder.embed_scored``."""
+    age: float | None
+    """Estimated age in years, or ``None`` when the backend does not estimate it."""
+
+
 PAD_RETRIES: Final = (1.0, 0.5)
 """Borders, as a share of the crop's longer side, tried when no face is found.
 
@@ -165,10 +187,41 @@ class FaceEmbedder:
         self._pad_retries = pad_retries
         self.model_version = f"{MODEL_PACK}/{EMBEDDER_MODEL}"
 
+    @property
+    def estimates_age(self) -> bool:
+        """Whether the backend estimates ages, so ``read`` can say whose face is a child's."""
+        return hasattr(self._backend, "embed_with_age")
+
     def embed(self, crop: Frame) -> NDArray[np.float32] | None:
         """Unit-length embedding of the face in ``crop``, or ``None`` if none is found."""
         scored = self.embed_scored(crop)
         return None if scored is None else scored[0]
+
+    def _raw(self, crop: Frame) -> tuple[NDArray[np.float32] | None, float | None]:
+        """The backend's vector and age for ``crop``, either ``None`` when it finds no face."""
+        with_age = getattr(self._backend, "embed_with_age", None)
+        if with_age is None:
+            return self._backend.embed(crop), None
+        found = with_age(crop)
+        return (None, None) if found is None else found
+
+    def read(self, crop: Frame) -> FaceReading | None:
+        """Unit-length embedding, its quality and the face's age, or ``None`` if no face is found.
+
+        See ``embed_scored`` for the quality. The age comes from the same
+        face as the embedding, including when a padded retry found it.
+        """
+        vector, age = self._raw(crop)
+        for share in self._pad_retries:
+            if vector is not None:
+                break
+            vector, age = self._raw(pad_crop(crop, share))
+        if vector is None:
+            return None
+        norm = float(np.linalg.norm(vector))
+        if norm == 0.0 or vector.shape != (EMBEDDING_SIZE,):
+            return None
+        return FaceReading((vector / norm).astype(np.float32), norm, age)
 
     def embed_scored(self, crop: Frame) -> tuple[NDArray[np.float32], float] | None:
         """Unit-length embedding and its quality, or ``None`` if no face is found.
@@ -178,17 +231,8 @@ class FaceEmbedder:
         the back of a head), and those match strangers as readily as the
         same person, so callers can refuse them.
         """
-        vector = self._backend.embed(crop)
-        for share in self._pad_retries:
-            if vector is not None:
-                break
-            vector = self._backend.embed(pad_crop(crop, share))
-        if vector is None:
-            return None
-        norm = float(np.linalg.norm(vector))
-        if norm == 0.0 or vector.shape != (EMBEDDING_SIZE,):
-            return None
-        return (vector / norm).astype(np.float32), norm
+        reading = self.read(crop)
+        return None if reading is None else (reading.vector, reading.length)
 
 
 def cosine_similarity(a: NDArray[np.float32], b: NDArray[np.float32]) -> float:
@@ -201,14 +245,14 @@ class InsightFaceBackend:
     """InsightFace buffalo_l as detector and embedder, CPU only.
 
     The library fetches the model pack once from its own GitHub release into
-    ``~/.insightface``; the file hashes are in ``docs/MODELS.md``. Only the
-    detection and recognition models are loaded.
+    ``~/.insightface``; the file hashes are in ``docs/MODELS.md``. The edge
+    loads the detector only; the worker adds recognition and the age model.
 
     Args:
         det_size: Detector input size; faces are found inside person crops,
             so 640 is enough.
-        with_embedding: Load the recognition model too (the worker) or only
-            the detector (the edge).
+        with_embedding: Load the recognition and age models too (the
+            worker) or only the detector (the edge).
         threads: ONNX Runtime threads per session; 0 keeps its default
             (see ``vision.onnx``).
     """
@@ -219,7 +263,7 @@ class InsightFaceBackend:
         # Imported here so vision/ loads without the 300 MB model pack present.
         from insightface.app import FaceAnalysis  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
 
-        modules = ["detection", "recognition"] if with_embedding else ["detection"]
+        modules = ["detection", "recognition", "genderage"] if with_embedding else ["detection"]
         log.info("loading face models", extra={"pack": MODEL_PACK, "modules": modules})
         # INSIGHTFACE_HOME points the cache at a persistent volume in containers.
         root = os.environ.get("INSIGHTFACE_HOME") or os.path.expanduser("~/.insightface")
@@ -242,6 +286,11 @@ class InsightFaceBackend:
 
     def embed(self, crop: Frame) -> NDArray[np.float32] | None:
         """Embed the largest face in ``crop``; the vector is not normalised."""
+        found = self.embed_with_age(crop)
+        return None if found is None else found[0]
+
+    def embed_with_age(self, crop: Frame) -> tuple[NDArray[np.float32], float | None] | None:
+        """Embed the largest face in ``crop`` and estimate its age in years."""
         faces = self._app.get(crop)
         if not faces:
             return None
@@ -250,4 +299,5 @@ class InsightFaceBackend:
         vector = getattr(best, "embedding", None)
         if vector is None:
             return None
-        return np.asarray(vector, dtype=np.float32)
+        age = getattr(best, "age", None)
+        return np.asarray(vector, dtype=np.float32), None if age is None else float(age)

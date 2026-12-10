@@ -286,8 +286,11 @@ are not kept unless a camera's configuration page has "group unknown
 faces" on; see docs/DESIGN.md for what that means.
 
 Face pictures too small, too blurred or too obstructed to identify are
-kept off the timeline and are never matched. An admin sees what was
-excluded, with the measurements, and sets the limits at `/faces/excluded`.
+kept off the timeline and are never matched. Faces that look like a
+child's (estimated under 18 by default) are kept out too: off the
+timeline, out of every identity, and never matched or enrolled. An admin
+sees what was excluded, with the measurements, and sets the limits at
+`/faces/excluded`.
 
 ## Police vehicles
 
