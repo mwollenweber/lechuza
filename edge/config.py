@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator,
 
 from vision.appearance import DEFAULT_MODEL as DEFAULT_APPEARANCE_MODEL
 from vision.appearance import MODELS as APPEARANCE_MODELS
-from vision.govplates import LEGEND_WIDTH
+from vision.govplates import LEGEND_WIDTH, PlateKind
 from vision.plates import PlateRules
 from vision.zones import Zone
 
@@ -146,7 +146,7 @@ class ParkingConfig(BaseModel):
 
 
 class GovernmentPlatesConfig(BaseModel):
-    """Government plates: State Police and public plates, told by their legend.
+    """Government and police plates: State Police, public and officers' prestige plates.
 
     The edge reads what is printed on the plate crop of each finished plate
     track with the scene text reader and names the plate's kind
@@ -158,10 +158,19 @@ class GovernmentPlatesConfig(BaseModel):
 
     enabled: bool = True
     """False loads no text reader in the plate worker and names no plate."""
-    police: list[Literal["state_police", "public"]] = ["state_police", "public"]
+    police: list[PlateKind] = [
+        "state_police",
+        "public",
+        "fop",
+        "law_officer",
+        "retired_law_officer",
+    ]
     """The kinds that make a police vehicle sighting. A public plate is on every
     government vehicle, a city truck or a school bus as well as a patrol car: take
-    ``public`` out to have those plates named and tagged but not called police."""
+    ``public`` out to have those plates named and tagged but not called police.
+    ``fop``, ``law_officer`` and ``retired_law_officer`` are on officers' own
+    vehicles. ``fallen_officer`` (an officer's family) and ``k9s4cops`` (anyone
+    who gives to the charity) are named and tagged but left out by default."""
     public_serial_alone: bool = False
     """True names a six-digit read a public plate with none of ``PUBLIC`` read beside
     it. Other states' plates, and a read that lost its letters, are six digits too."""
