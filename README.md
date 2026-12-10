@@ -348,6 +348,26 @@ beside six digits count. `public_serial_alone: true` lets six digits
 decide with nothing read; other states' plates are six digits too. This
 was tested on drawn plates, not yet on camera footage.
 
+The same reading names Louisiana's prestige plates for police officers and
+their supporters. Each has a two-letter prefix stacked beside the number
+and a legend along the bottom:
+
+| Plate | Prefix | Legend | Tag | Police by default |
+| --- | --- | --- | --- | --- |
+| Fraternal Order of Police | `FP` (`FB` motorcycle) | FRATERNAL ORDER OF POLICE | `fop plate` | yes |
+| Commissioned Police Officer | `LO` | LAW ENFORCEMENT OFFICER | `law officer plate` | yes |
+| Retired Law Officer | `RL` (`RO` motorcycle) | RETIRED / LAW OFFICER | `retired officer plate` | yes |
+| Family of Officer Killed | `PD` | GONE BUT NOT FORGOTTEN | `fallen officer plate` | no |
+| K9s4COPS | `CK` | SUPPORTING LAW ENFORCEMENT K9 UNITS | `k9s4cops plate` | no |
+
+These are on officers' own vehicles, not marked units. The family and K9
+plates are not an officer's, so they are tagged but not police unless the
+camera lists `fallen_officer` or `k9s4cops` under `alpr.government.police`.
+Members' plate frames carry the same words, so like STATE POLICE a legend
+makes a police sighting only when the serial is the prefix and the series'
+four digits, three on a motorcycle. When the plate reader drops the stacked
+prefix, the digits count only if the prefix was read on the plate crop.
+
 Nothing is sent about a police vehicle unless the camera has
 `police: {alert: true}`. Then each police vehicle event goes to the
 channels under `alerts:`, the ones hot list hits use, with the camera, the

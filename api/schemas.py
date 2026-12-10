@@ -163,7 +163,7 @@ class LetteringIn(BaseModel):
 
 
 class PlateClassIn(BaseModel):
-    """The edge's reading of the plate's legend: a State Police or a public plate.
+    """The edge's reading of the plate's legend: a State Police, a public or an officer's plate.
 
     ``police`` is the edge's setting for the kind (``alpr.government.police``):
     whether a plate of this kind makes a police vehicle sighting.
@@ -171,7 +171,15 @@ class PlateClassIn(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    kind: Literal["state_police", "public"]
+    kind: Literal[
+        "state_police",
+        "public",
+        "fop",
+        "law_officer",
+        "retired_law_officer",
+        "fallen_officer",
+        "k9s4cops",
+    ]
     evidence: Literal["legend", "letters", "serial"] = "legend"
     confidence: float = Field(default=0.0, ge=0, le=1)
     police: bool = False
