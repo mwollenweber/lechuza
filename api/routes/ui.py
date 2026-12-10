@@ -1174,6 +1174,7 @@ def faces_excluded_limits(
     earthcam_min_sharpness: str | None = Form(default=None),
     min_embedding: str = Form(default="0"),
     exclude_no_face: bool = Form(default=False),
+    min_age: str | None = Form(default=None),
     session: Session = Depends(get_session),  # noqa: B008
     jobs: JobQueue | NullQueue = Depends(get_jobs),  # noqa: B008
 ) -> Response:
@@ -1195,6 +1196,7 @@ def faces_excluded_limits(
             ),
             min_embedding=float(min_embedding or 0),
             exclude_no_face=exclude_no_face,
+            min_age=None if min_age is None else int(min_age or 0),
         )
     except ValueError as exc:
         session.rollback()

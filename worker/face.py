@@ -14,11 +14,14 @@ one in which no face is found, or whose embedding is too short to trust,
 is not matched. Such a face is excluded: kept off the timelines and out of
 the gallery, and listed with its measurements at ``/faces/excluded``, where
 an admin sets the limits (the ``face_filter`` row, read for every job).
+A face whose estimated age is under the youngest age allowed is excluded
+the same way, as a child's, and is never matched, grouped or enrolled.
 
 Between jobs, every ``FACE_MERGE_INTERVAL_S``, the worker goes back over
 what it left apart (``FaceJobs.consolidate``): sightings in which it found
 no face are tried again, unattached faces from before the filter are
-measured, and unnamed auto identities that have come to look like another
+measured, faces seen before the age check get an age (and a child's is
+taken out of its identity), and unnamed auto identities that have come to look like another
 identity are folded into it.
 """
 
@@ -75,6 +78,8 @@ class ConsolidateResult:
     """Identities folded into another."""
     excluded: int = 0
     """Older unattached faces the quality filter measured and excluded."""
+    children: int = 0
+    """Older faces whose estimated age showed them to be children's, now excluded."""
 
 
 class RetryLater(Exception):  # noqa: N818 - a signal, not an error condition
@@ -136,10 +141,6 @@ class FaceJobs:
             log.exception("could not read face crop", extra={"key": key})
             return None
 
-    def _embed_key(self, key: str) -> tuple[NDArray[np.float32], float] | None:
-        image = self._crop(key)
-        return None if image is None else self._embedder.embed_scored(image)
-
     @staticmethod
     def _exclude(
         session: Session, match: FaceMatch, status: str, reason: str | None
@@ -177,19 +178,23 @@ class FaceJobs:
             if reason is not None:
                 # Too small or too blurred to be worth a model's time.
                 return self._exclude(session, match, "low_quality", reason)
-        scored = None if image is None else self._embedder.embed_scored(image)
-        if scored is None:
+        reading = None if image is None else self._embedder.read(image)
+        if reading is None:
             reason = facefilter.quality_verdict(limits, "no_face", match.quality, adapter=adapter)
             return self._exclude(session, match, "no_face", reason)
-        vector, length = scored
-        match.quality = {**match.quality, "embedding": round(length, 1)}
+        match.quality = {
+            **match.quality,
+            "embedding": round(reading.length, 1),
+            "age": _rounded(reading.age),
+        }
         reason = facefilter.quality_verdict(limits, "pending", match.quality, adapter=adapter)
         if reason is not None:
-            # Such a vector matches strangers as readily as the same person,
-            # so it is neither compared with the gallery nor kept.
+            # A short vector matches strangers as readily as the same person,
+            # and a child's face is not to be kept at all: either way it is
+            # neither compared with the gallery nor kept.
             return self._exclude(session, match, "low_quality", reason)
         match.quality_reason = None
-        return vector
+        return reading.vector
 
     def match(self, event_id: uuid.UUID, key: str) -> MatchResult:
         """Embed a sighting's crop and match it; idempotent on the event."""
@@ -274,17 +279,24 @@ class FaceJobs:
                 return False
             if any(e.source_key == key for e in identity.embeddings):
                 return True
-            scored = self._embed_key(key)
-            if scored is None:
+            image = self._crop(key)
+            reading = None if image is None else self._embedder.read(image)
+            if reading is None:
                 log.warning(
                     "no face in enrollment photo",
+                    extra={"identity_id": str(identity_id), "key": key},
+                )
+                return False
+            if facefilter.is_child(facefilter.face_filter(session), {"age": reading.age}):
+                log.warning(
+                    "enrollment photo looks like a child's, not enrolled",
                     extra={"identity_id": str(identity_id), "key": key},
                 )
                 return False
             session.add(
                 Embedding(
                     identity_id=identity.id,
-                    vector=scored[0].tolist(),
+                    vector=reading.vector.tolist(),
                     source="event" if source == "event" else "enroll",
                     source_key=key,
                     model_version=self._embedder.model_version,
@@ -299,8 +311,9 @@ class FaceJobs:
         """Go back over unmatched faces and near-duplicate identities; safe to repeat."""
         retried, recovered = self.retry_unmatched(now)
         excluded = self.screen_unmeasured()
+        children = self.screen_ages()
         merged = self.merge_similar()
-        if retried or merged or excluded:
+        if retried or merged or excluded or children:
             log.info(
                 "faces consolidated",
                 extra={
@@ -308,9 +321,58 @@ class FaceJobs:
                     "recovered": recovered,
                     "merged": merged,
                     "excluded": excluded,
+                    "children": children,
                 },
             )
-        return ConsolidateResult(retried, recovered, merged, excluded)
+        return ConsolidateResult(retried, recovered, merged, excluded, children)
+
+    def screen_ages(self, limit: int = 200) -> int:
+        """Estimate the age of faces seen before the age check, and exclude children's.
+
+        Every shown face without an estimate, attached to an identity or not,
+        is read again from its crop. One that looks younger than the youngest
+        age allowed is excluded and, if attached, taken out of its identity
+        with the exemplars made from it (``facefilter.exclude_child``). A face
+        in which no face is found now keeps an age of ``None`` and is not
+        read again. At most ``limit`` crops are read per pass, newest first.
+
+        Returns:
+            How many faces were excluded as children's.
+        """
+        if not self._embedder.estimates_age:
+            return 0
+        with self._sessions() as session:
+            if not facefilter.face_filter(session).min_age:
+                return 0
+            todo = [
+                (event_id, key)
+                for event_id, key in facefilter.unaged_faces(session, limit=limit)
+                if event_id not in self._unreadable
+            ]
+        children = 0
+        for event_id, key in todo:
+            image = self._crop(key)
+            if image is None:
+                self._unreadable.add(event_id)
+                continue
+            reading = self._embedder.read(image)
+            with self._sessions() as session:
+                match = session.get(FaceMatch, event_id)
+                if match is None or match.quality_reason is not None:
+                    continue
+                match.quality = {
+                    **(match.quality or {}),
+                    "age": None if reading is None else _rounded(reading.age),
+                }
+                if facefilter.is_child(facefilter.face_filter(session), match.quality):
+                    facefilter.exclude_child(session, match, key)
+                    children += 1
+                    log.info(
+                        "face looks like a child's, excluded",
+                        extra={"event_id": str(event_id), "age": match.quality["age"]},
+                    )
+                session.commit()
+        return children
 
     def screen_unmeasured(self, limit: int = 200) -> int:
         """Bring faces from before the quality filter, or a change of its limits, under it.
@@ -525,6 +587,11 @@ class FaceJobs:
                     expires_at=identity.expires_at,
                 )
             )
+
+
+def _rounded(age: float | None) -> float | None:
+    """An estimated age as stored, to a tenth of a year."""
+    return None if age is None else round(age, 1)
 
 
 def purge_expired_identities(sessions: sessionmaker[Session], now: datetime | None = None) -> int:

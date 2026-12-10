@@ -423,12 +423,14 @@ class FaceMatch(Base):
     hidden: Mapped[bool] = mapped_column(Boolean, default=False)
     """This one sighting is kept off the timelines (the person may still be shown)."""
     quality_reason: Mapped[str | None] = mapped_column(String(16))
-    """Why the picture is excluded for quality (``small``, ``blurry``, ``unclear`` or
-    ``no_face``); ``None`` when it is not. An excluded face is kept off the timelines
+    """Why the picture is excluded (``small``, ``blurry``, ``unclear``, ``no_face``, or
+    ``child`` when the face looks younger than ``FaceFilter.min_age``); ``None`` when
+    it is not. An excluded face is kept off the timelines
     and the identities page, and is listed for review at ``/faces/excluded``."""
-    quality: Mapped[dict[str, float]] = mapped_column(JSON, default=dict)
+    quality: Mapped[dict[str, float | None]] = mapped_column(JSON, default=dict)
     """What the quality filter measured: ``side``, ``sharpness`` and, once embedded,
-    ``embedding``. Empty for faces handled before the filter existed."""
+    ``embedding`` and ``age`` (estimated years; ``None`` if no face was found to
+    estimate it from). Empty for faces handled before the filter existed."""
     quality_override: Mapped[bool] = mapped_column(Boolean, default=False)
     """An admin put this face back on the timeline; the filter leaves it alone."""
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -469,6 +471,13 @@ class FaceFilter(Base):
     unclear, usually turned away or covered, to match or group."""
     exclude_no_face: Mapped[bool] = mapped_column(Boolean, default=True)
     """Also exclude crops in which the worker finds no face at all."""
+    min_age: Mapped[int] = mapped_column(Integer, default=18)
+    """Youngest estimated age a face may have; a younger one is taken to be a child's.
+
+    Applies even with the quality filter off, and to faces attached to an
+    identity: a child's face is detached and its exemplar dropped. 0 turns
+    it off. The estimate (``vision.faces``) is good to some years.
+    """
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
