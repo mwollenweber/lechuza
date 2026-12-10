@@ -1147,6 +1147,7 @@ def _excluded_page(
         counts=facefilter.excluded_counts(session),
         reasons=facefilter.QUALITY_REASONS,
         reason=reason,
+        sharpness_limit=facefilter.sharpness_limit,
         error=error,
     )
 
@@ -1170,6 +1171,7 @@ def faces_excluded_limits(
     min_side: str = Form(default="0"),
     min_sharpness: str = Form(default="0"),
     nest_min_sharpness: str | None = Form(default=None),
+    earthcam_min_sharpness: str | None = Form(default=None),
     min_embedding: str = Form(default="0"),
     exclude_no_face: bool = Form(default=False),
     session: Session = Depends(get_session),  # noqa: B008
@@ -1187,6 +1189,9 @@ def faces_excluded_limits(
             min_sharpness=float(min_sharpness or 0),
             nest_min_sharpness=(
                 None if nest_min_sharpness is None else float(nest_min_sharpness or 0)
+            ),
+            earthcam_min_sharpness=(
+                None if earthcam_min_sharpness is None else float(earthcam_min_sharpness or 0)
             ),
             min_embedding=float(min_embedding or 0),
             exclude_no_face=exclude_no_face,

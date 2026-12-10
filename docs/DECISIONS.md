@@ -1687,3 +1687,26 @@ over a UI camera of the same id on that edge. Not done: moving an existing
 config-file camera into the UI (its full settings are not in the
 heartbeat), and editing zones and per-camera thresholds in the form (the
 `settings` column carries them, but the form has no fields for them yet).
+
+## 2026-12-09 EarthCam faces get a sharpness limit of their own
+
+EarthCam faces were judged against the general sharpness limit, set for a
+local camera whose clear faces score over 200. EarthCam's compressed public
+streams are much softer: the faces kept from one EarthCam view measured a
+median of about 26, and nine in ten scored under 65. Under the general limit
+nearly every EarthCam face sighting was excluded as blurred, so it showed on
+the timeline and then vanished once the worker measured it.
+
+- `face_filter.earthcam_min_sharpness` (migration 0025, default 40) replaces
+  `min_sharpness` for faces from cameras whose adapter is `earthcam`, as
+  `nest_min_sharpness` does for Nest. The other limits are shared. It is
+  edited at `/faces/excluded`, where each row shows the limit that applied
+  to it (`facefilter.sharpness_limit`, now used by the page too).
+- 40 is the owner's choice, below the Nest limit of 60. Nine in ten of the
+  EarthCam faces kept so far scored under 65 and the median was about 26,
+  so 60 would still have hidden most of them; 40 lets the clearer ones
+  through and keeps the smears out. The owner can tune it on the page.
+- EarthCam faces already excluded as blurred are judged again under the new
+  limit by the worker's periodic rescreen; those that now pass are matched.
+- Face recognition still defaults to off on EarthCam cameras (see the
+  EarthCam entry above); this limit only matters where it is turned on.

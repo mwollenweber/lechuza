@@ -458,6 +458,12 @@ class FaceFilter(Base):
     Daylight faces from the Backyard Nest measured 34 to 65 where the Dahua's
     clear faces score over 200, so the general limit hid every Nest sighting.
     """
+    earthcam_min_sharpness: Mapped[float] = mapped_column(Float, default=40.0)
+    """``min_sharpness`` for EarthCam cameras, whose compressed public streams are softer.
+
+    Faces kept from an EarthCam camera measured a median of about 26, and nine
+    in ten scored under 65, so the general limit hid nearly every one.
+    """
     min_embedding: Mapped[float] = mapped_column(Float, default=16.0)
     """Embedding length (see ``FaceEmbedder.embed_scored``) below which a face is too
     unclear, usually turned away or covered, to match or group."""
