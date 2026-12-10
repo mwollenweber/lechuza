@@ -3,7 +3,8 @@
 Two signals make a vehicle a police vehicle, and nothing else does.
 Lettering: the scene text reader (``vision.text``) reads what is painted on
 a vehicle crop and the words are compared with a configured list
-(``edge.config.DEFAULT_MARKINGS``: NOPD, POLICE, SHERIFF, OPSO) after
+(``edge.config.DEFAULT_MARKINGS``: NOPD, POLICE, SHERIFF, OPSO, and LSP,
+STATE POLICE and STATE TROOPER for Louisiana State Police units) after
 folding the digits OCR confuses with letters. Lights: the top band of the
 crop is searched for a solid patch of bright blue in the colour of a lamp
 (deep and saturated, :data:`LAMP_BLUE_HUE`; the paler blue of sky mirrored
@@ -103,21 +104,35 @@ class Marking:
         return {"marking": self.marking, "text": self.text, "confidence": round(self.confidence, 4)}
 
 
+def _word_matches(word: str, key: str) -> bool:
+    return word == key or (len(key) >= PREFIX_MATCH_FROM and word.startswith(key))
+
+
+def _has_phrase(words: Sequence[str], keys: Sequence[str]) -> bool:
+    """True when ``keys`` match consecutive words of ``words``, each as one-word markings do."""
+    span = len(keys)
+    return any(
+        all(_word_matches(w, k) for w, k in zip(words[i : i + span], keys, strict=True))
+        for i in range(len(words) - span + 1)
+    )
+
+
 def find_markings(reads: Sequence[TextRead], markings: Sequence[str]) -> list[Marking]:
     """The configured markings present in ``reads``, one entry per read and marking.
 
     A marking matches a whole word of the folded read, or the start of a
     longer word when the marking has at least :data:`PREFIX_MATCH_FROM`
     characters. No edit distance: ``POLICY`` must not read as ``POLICE``.
+    A marking of several words (``STATE POLICE``) matches when its words
+    are read in order, next to each other, on one line; each word matches
+    as a one-word marking would.
     """
-    wanted = [(fold(m), m) for m in markings if fold(m)]
+    wanted = [(fold(m).split(), m) for m in markings if fold(m)]
     found: list[Marking] = []
     for read in reads:
         words = fold(read.text).split()
-        for key, marking in wanted:
-            if any(
-                w == key or (len(key) >= PREFIX_MATCH_FROM and w.startswith(key)) for w in words
-            ):
+        for keys, marking in wanted:
+            if _has_phrase(words, keys):
                 found.append(Marking(marking=marking, text=read.text, confidence=read.confidence))
     return found
 
