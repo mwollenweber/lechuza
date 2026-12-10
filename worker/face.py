@@ -117,6 +117,8 @@ class FaceJobs:
         self.merge_threshold = merge_threshold
         self._retried: set[uuid.UUID] = set()
         self._unreadable: set[uuid.UUID] = set()
+        self._ageless: set[uuid.UUID] = set()
+        self._unreadable_photos: set[int] = set()
 
     def handle(self, job: dict[str, Any]) -> MatchResult | None:
         """Dispatch one job by its ``type``."""
@@ -182,11 +184,9 @@ class FaceJobs:
         if reading is None:
             reason = facefilter.quality_verdict(limits, "no_face", match.quality, adapter=adapter)
             return self._exclude(session, match, "no_face", reason)
-        match.quality = {
-            **match.quality,
-            "embedding": round(reading.length, 1),
-            "age": _rounded(reading.age),
-        }
+        match.quality = {**match.quality, "embedding": round(reading.length, 1)}
+        if reading.age is not None:
+            match.quality["age"] = _rounded(reading.age)
         reason = facefilter.quality_verdict(limits, "pending", match.quality, adapter=adapter)
         if reason is not None:
             # A short vector matches strangers as readily as the same person,
@@ -286,17 +286,16 @@ class FaceJobs:
                     "no face in enrollment photo",
                     extra={"identity_id": str(identity_id), "key": key},
                 )
+                identity.enroll_note = "A photo was not used: no face was found in it."
+                session.commit()
                 return False
-            if facefilter.is_child(facefilter.face_filter(session), {"age": reading.age}):
-                log.warning(
-                    "enrollment photo looks like a child's, not enrolled",
-                    extra={"identity_id": str(identity_id), "key": key},
-                )
+            if self._refuse_child(session, identity, key, source, reading.age):
                 return False
             session.add(
                 Embedding(
                     identity_id=identity.id,
                     vector=reading.vector.tolist(),
+                    age_checked=True,
                     source="event" if source == "event" else "enroll",
                     source_key=key,
                     model_version=self._embedder.model_version,
@@ -307,11 +306,42 @@ class FaceJobs:
             log.info("exemplar embedded", extra={"identity_id": str(identity_id), "source": source})
             return True
 
+    @staticmethod
+    def _refuse_child(
+        session: Session, identity: Identity, key: str, source: str, age: float | None
+    ) -> bool:
+        """Refuse an exemplar whose face looks like a child's, and say so on the identity.
+
+        A sighting an admin put back after the age check caught it
+        (``FaceMatch.age_override``) is enrolled whatever its age.
+        """
+        if source == "event":
+            overridden = session.scalar(
+                select(FaceMatch.age_override)
+                .join(Event, Event.id == FaceMatch.event_id)
+                .where(Event.crop_s3_key == key)
+            )
+            if overridden:
+                return False
+        limits = facefilter.face_filter(session)
+        if not facefilter.is_child(limits, {"age": age}):
+            return False
+        log.warning(
+            "enrollment photo looks like a child's, not enrolled",
+            extra={"identity_id": str(identity.id), "key": key, "age": age},
+        )
+        identity.enroll_note = (
+            f"A photo was not used: the face in it looks like a child's (age about "
+            f"{age:.0f}, youngest allowed {limits.min_age})."
+        )
+        session.commit()
+        return True
+
     def consolidate(self, now: datetime | None = None) -> ConsolidateResult:
         """Go back over unmatched faces and near-duplicate identities; safe to repeat."""
         retried, recovered = self.retry_unmatched(now)
         excluded = self.screen_unmeasured()
-        children = self.screen_ages()
+        children = self.screen_ages() + self.screen_enrollments()
         merged = self.merge_similar()
         if retried or merged or excluded or children:
             log.info(
@@ -334,7 +364,9 @@ class FaceJobs:
         age allowed is excluded and, if attached, taken out of its identity
         with the exemplars made from it (``facefilter.exclude_child``). A face
         in which no face is found now keeps an age of ``None`` and is not
-        read again. At most ``limit`` crops are read per pass, newest first.
+        read again; one in which a face is found but no age comes back is
+        left unstamped, to be read by a later worker. At most ``limit`` crops
+        are read per pass, newest first.
 
         Returns:
             How many faces were excluded as children's.
@@ -347,7 +379,7 @@ class FaceJobs:
             todo = [
                 (event_id, key)
                 for event_id, key in facefilter.unaged_faces(session, limit=limit)
-                if event_id not in self._unreadable
+                if event_id not in self._unreadable and event_id not in self._ageless
             ]
         children = 0
         for event_id, key in todo:
@@ -356,6 +388,9 @@ class FaceJobs:
                 self._unreadable.add(event_id)
                 continue
             reading = self._embedder.read(image)
+            if reading is not None and reading.age is None:
+                self._ageless.add(event_id)  # a face, but no age: not marked as done
+                continue
             with self._sessions() as session:
                 match = session.get(FaceMatch, event_id)
                 if match is None or match.quality_reason is not None:
@@ -381,16 +416,17 @@ class FaceJobs:
         crops (size and sharpness only; their embeddings were discarded) and
         excluded if they fail. Faces a change of limits let back in
         (``facefilter.rescreen_faces``) are matched, in case the job the API
-        queued for them was lost. Faces attached to an identity are never
-        revisited. At most ``limit`` crops are read per pass, newest first.
+        queued for them was lost; that, and the age limit, apply with the
+        quality filter off too. Faces attached to an identity are never
+        measured. At most ``limit`` crops are read per pass, newest first.
 
         Returns:
             How many faces were excluded.
         """
         excluded = 0
         with self._sessions() as session:
-            if not facefilter.face_filter(session).enabled:
-                return 0
+            # The age limit and a lost re-match apply with the quality filter off too.
+            enabled = facefilter.face_filter(session).enabled
             requeued = facefilter.rescreen_faces(session)
             requeued += [
                 (event_id, str(key))
@@ -407,7 +443,9 @@ class FaceJobs:
             session.commit()
             todo = [
                 (event_id, key)
-                for event_id, key in facefilter.unmeasured_faces(session, limit=limit)
+                for event_id, key in (
+                    facefilter.unmeasured_faces(session, limit=limit) if enabled else []
+                )
                 if event_id not in self._unreadable
             ]
         for event_id, key in dict.fromkeys(requeued):
@@ -432,6 +470,47 @@ class FaceJobs:
                 excluded += match.quality_reason is not None
                 session.commit()
         return excluded
+
+    def screen_enrollments(self, limit: int = 50) -> int:
+        """Check uploaded exemplar photos from before the age check, and drop children's.
+
+        Each photo is read from storage; an exemplar whose face looks like a
+        child's is deleted and the identity's page says why. A photo that
+        cannot be read, or gives no age, is tried again by a later worker.
+
+        Returns:
+            How many exemplars were deleted.
+        """
+        if not self._embedder.estimates_age:
+            return 0
+        with self._sessions() as session:
+            if not facefilter.face_filter(session).min_age:
+                return 0
+            todo = [
+                (embedding_id, key)
+                for embedding_id, key in facefilter.unchecked_enrollments(session, limit=limit)
+                if embedding_id not in self._unreadable_photos
+            ]
+        dropped = 0
+        for embedding_id, key in todo:
+            image = self._crop(key)
+            reading = None if image is None else self._embedder.read(image)
+            if image is None or (reading is not None and reading.age is None):
+                self._unreadable_photos.add(embedding_id)
+                continue
+            with self._sessions() as session:
+                embedding = session.get(Embedding, embedding_id)
+                if embedding is None:
+                    continue
+                identity = embedding.identity
+                age = None if reading is None else reading.age
+                if self._refuse_child(session, identity, key, "enroll", age):
+                    session.delete(embedding)
+                    dropped += 1
+                else:
+                    embedding.age_checked = True
+                session.commit()
+        return dropped
 
     def retry_unmatched(self, now: datetime | None = None) -> tuple[int, int]:
         """Match again the recent sightings in which no face was found.

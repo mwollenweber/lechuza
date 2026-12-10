@@ -361,6 +361,9 @@ class Identity(Base):
     """Every sighting of this person, now and later, is kept off the timelines."""
     notes: Mapped[str] = mapped_column(Text, default="")
     consent_note: Mapped[str] = mapped_column(String(256), default="")
+    enroll_note: Mapped[str] = mapped_column(String(256), default="")
+    """Why the worker last refused a photo for this identity (a child's face, or none
+    found); shown on its page, cleared when more photos are sent."""
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     """Auto identities expire with their embeddings; enrolled ones have no expiry."""
@@ -398,6 +401,9 @@ class Embedding(Base):
     model_version: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    age_checked: Mapped[bool] = mapped_column(Boolean, default=False)
+    """The face it was made from was checked for a child's (``api.facefilter``). Uploaded
+    photos from before that check are read again by the worker."""
 
     identity: Mapped[Identity] = relationship(back_populates="embeddings")
 
@@ -432,7 +438,10 @@ class FaceMatch(Base):
     ``embedding`` and ``age`` (estimated years; ``None`` if no face was found to
     estimate it from). Empty for faces handled before the filter existed."""
     quality_override: Mapped[bool] = mapped_column(Boolean, default=False)
-    """An admin put this face back on the timeline; the filter leaves it alone."""
+    """An admin put this face back on the timeline; the quality limits leave it alone."""
+    age_override: Mapped[bool] = mapped_column(Boolean, default=False)
+    """An admin put back a face excluded as a child's: the age check leaves it alone.
+    Kept apart from ``quality_override``, which attaching by hand also sets."""
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     event: Mapped[Event] = relationship(back_populates="face")

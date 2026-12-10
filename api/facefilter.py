@@ -18,7 +18,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping
 
-from sqlalchemy import ColumnElement, String, cast, delete, exists, func, not_, select
+from sqlalchemy import ColumnElement, delete, exists, func, not_, select
 from sqlalchemy.orm import Session
 
 from api import police
@@ -186,6 +186,9 @@ def exclude_child(session: Session, match: FaceMatch, key: str = "") -> None:
     match.similarity = None
     match.status = "low_quality"
     match.quality_reason = "child"
+    # Whatever an admin decided about the picture's quality was not about age, and
+    # a lower age limit must be able to bring the face back (``rescreen_faces``).
+    match.quality_override = False
     if key:
         session.execute(delete(Embedding).where(Embedding.source_key == key))
     if previous is None:
@@ -204,18 +207,35 @@ def exclude_child(session: Session, match: FaceMatch, key: str = "") -> None:
 def rescreen_faces(session: Session) -> list[tuple[uuid.UUID, str]]:
     """Apply the current limits to faces already seen, from their stored measurements.
 
-    Only faces attached to nobody are touched, and never one an admin put
-    back by hand. A face that now fails is excluded; one that no longer
-    fails comes back as it was. A face the worker refused before matching
-    it (``low_quality``) cannot simply come back: it is set to ``pending``
-    and returned, as ``(event id, crop key)``, for the caller to queue for
-    matching. Faces attached to an identity are left alone, except one whose
-    stored age is under the youngest age allowed, which is taken out of it
-    (``exclude_child``). Faces never measured are left too (the worker
+    First, every face whose stored age is under the youngest age allowed,
+    attached or not, and whatever an admin did with it by hand, is excluded
+    with ``exclude_child`` (taken out of its identity, its exemplars
+    dropped), unless an admin put it back after the age check caught it
+    (``FaceMatch.age_override``).
+
+    Then the other limits: only faces attached to nobody are touched, and
+    never one an admin put back by hand. A face that now fails is excluded;
+    one that no longer fails comes back as it was. A face the worker refused
+    before matching it (``low_quality``) cannot simply come back: it is set
+    to ``pending`` and returned, as ``(event id, crop key)``, for the caller
+    to queue for matching. Faces never measured are left alone (the worker
     measures those; see ``FaceJobs.screen_unmeasured`` and ``screen_ages``).
     """
     limits = face_filter(session)
     rematch: list[tuple[uuid.UUID, str]] = []
+    if limits.min_age:
+        children = session.execute(
+            select(FaceMatch, Event.crop_s3_key)
+            .join(Event, Event.id == FaceMatch.event_id)
+            .where(
+                not_(FaceMatch.age_override),
+                FaceMatch.quality_reason.is_distinct_from("child"),
+                FaceMatch.quality["age"].as_float() < limits.min_age,
+            )
+        ).all()
+        for match, key in children:
+            exclude_child(session, match, str(key or ""))
+        session.flush()
     rows = session.execute(
         select(FaceMatch, Event.crop_s3_key, Camera.adapter)
         .join(Event, Event.id == FaceMatch.event_id)
@@ -226,21 +246,11 @@ def rescreen_faces(session: Session) -> list[tuple[uuid.UUID, str]]:
             FaceMatch.status.in_(_RESCREENED),
         )
     ).all()
-    if limits.min_age:
-        attached = session.execute(
-            select(FaceMatch, Event.crop_s3_key)
-            .join(Event, Event.id == FaceMatch.event_id)
-            .where(
-                FaceMatch.identity_id.is_not(None),
-                not_(FaceMatch.quality_override),
-                FaceMatch.quality["age"].is_not(None),
-            )
-        ).all()
-        for match, key in attached:
-            if is_child(limits, match.quality or {}):
-                exclude_child(session, match, str(key or ""))
     for match, key, adapter in rows:
-        reason = quality_verdict(limits, match.status, match.quality or {}, adapter=adapter or "")
+        quality = dict(match.quality or {})
+        if match.age_override:
+            quality.pop("age", None)
+        reason = quality_verdict(limits, match.status, quality, adapter=adapter or "")
         if reason is None and match.status == "low_quality" and key:
             match.status = "pending"
             rematch.append((match.event_id, str(key)))
@@ -274,7 +284,11 @@ def excluded_counts(session: Session) -> dict[str, int]:
 
 
 def unmeasured_faces(session: Session, limit: int = 200) -> list[tuple[uuid.UUID, str]]:
-    """Faces attached to nobody that the quality filter has never measured, newest first."""
+    """Faces attached to nobody that the quality filter has never measured, newest first.
+
+    A face may already carry an age (``screen_ages`` runs with the quality
+    filter off too), so the test is for a missing ``side``.
+    """
     rows = session.execute(
         select(FaceMatch.event_id, Event.crop_s3_key)
         .join(Event, Event.id == FaceMatch.event_id)
@@ -283,7 +297,7 @@ def unmeasured_faces(session: Session, limit: int = 200) -> list[tuple[uuid.UUID
             not_(FaceMatch.quality_override),
             FaceMatch.quality_reason.is_(None),
             FaceMatch.status.in_(("unknown", "expired", "unlinked")),
-            cast(FaceMatch.quality, String) == "{}",
+            FaceMatch.quality["side"].is_(None),
             Event.crop_s3_key.is_not(None),
         )
         .order_by(Event.started_at.desc())
@@ -318,6 +332,23 @@ def unaged_faces(session: Session, limit: int = 200) -> list[tuple[uuid.UUID, st
     return [(event_id, str(key)) for event_id, key in rows]
 
 
+def unchecked_enrollments(session: Session, limit: int = 50) -> list[tuple[int, str]]:
+    """Uploaded exemplar photos never checked for a child's face, as ``(embedding id, key)``."""
+    rows = session.execute(
+        select(Embedding.id, Embedding.source_key)
+        .where(Embedding.source == "enroll", not_(Embedding.age_checked))
+        .order_by(Embedding.id)
+        .limit(limit)
+    ).all()
+    return [(int(embedding_id), str(key)) for embedding_id, key in rows]
+
+
+def is_child_event(session: Session, event_id: uuid.UUID) -> bool:
+    """True when the event's face was excluded as a child's; only admins may open it."""
+    reason = session.scalar(select(FaceMatch.quality_reason).where(FaceMatch.event_id == event_id))
+    return reason == "child"
+
+
 def include_face(session: Session, event_id: uuid.UUID) -> FaceMatch:
     """Put an excluded face back on the timeline as an unknown face, for good.
 
@@ -331,6 +362,8 @@ def include_face(session: Session, event_id: uuid.UUID) -> FaceMatch:
     if match is None:
         msg = "no face on this event"
         raise ValueError(msg)
+    if match.quality_reason == "child":
+        match.age_override = True  # an admin judged it not a child's: the age check stops
     match.quality_reason = None
     match.quality_override = True
     if match.status in ("low_quality", "no_face", "pending"):

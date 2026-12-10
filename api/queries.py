@@ -250,8 +250,15 @@ def timeline(  # pylint: disable=too-many-arguments
 
 
 def event_hidden(session: Session, event_id: uuid.UUID) -> bool:
-    """True when an event is kept off the timelines: a hidden plate or a hidden face."""
-    stmt = select(Event.id).outerjoin(PlateRead).where(Event.id == event_id, _hidden())
+    """True when an event is kept off the timelines: a hidden plate or face, or an excluded face.
+
+    Signed-out visitors get a 404 for such an event and its pictures, even by direct link.
+    """
+    stmt = (
+        select(Event.id)
+        .outerjoin(PlateRead)
+        .where(Event.id == event_id, _hidden() | face_excluded())
+    )
     return session.execute(stmt).first() is not None
 
 
