@@ -1785,7 +1785,13 @@ the face filter excludes a face whose estimated age is under a limit.
   an exemplar. Excluding a child's face clears `quality_override`, so a
   lower limit can bring it back.
 - A refused enrollment (a child's face, or none found) is explained on the
-  identity's page (`identity.enroll_note`) until more photos are sent.
+  identity's page (`identity.enroll_note`) until more photos are sent. An
+  uploaded photo refused or dropped as a child's is deleted from storage
+  too: no exemplar points at it, so nothing else would ever remove it.
+- A face excluded as a child's cannot be attached to an identity by hand
+  (a 400 that says so). Attaching says who it is, not that the age check
+  was wrong, and the next rescreen would detach it again without a word;
+  "Show on timeline" comes first.
 - The worker refuses to start if `genderage.onnx` did not load: insightface
   skips a missing model file silently, which would turn this check off.
 - The estimate is rough (several years either way, worse in poor light),

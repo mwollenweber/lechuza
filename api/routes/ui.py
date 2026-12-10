@@ -1216,8 +1216,12 @@ def faces_excluded_limits(
         )
     except ValueError as exc:
         session.rollback()
-        error = str(exc) if "must be between" in str(exc) else "limits must be numbers"
-        return _excluded_page(request, session, "", error=error)
+        return _excluded_page(
+            request,
+            session,
+            "",
+            error=str(exc) if "must be between" in str(exc) else "limits must be numbers",
+        )
     rematch = facefilter.rescreen_faces(session)
     session.commit()
     for event_id, key in rematch:
