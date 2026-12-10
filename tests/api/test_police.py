@@ -662,8 +662,16 @@ def test_an_extra_picture_must_be_under_the_events_own_key(
     assert client.post("/v1/agent/events", json=body, headers=agent_headers).status_code == 422
 
 
+LEGENDS = {
+    "state_police": "STATE POLICE",
+    "public": "PUBLIC",
+    "fop": "FRATERNAL ORDER OF POLICE",
+    "fallen_officer": "GONE BUT NOT FORGOTTEN",
+}
+
+
 def _plate_class(kind: str, *, police: bool = True) -> dict[str, object]:
-    legend = "STATE POLICE" if kind == "state_police" else "PUBLIC"
+    legend = LEGENDS[kind]
     return {
         "kind": kind,
         "legend": legend,
@@ -716,6 +724,24 @@ def test_a_state_police_plate_makes_a_police_vehicle_sighting(
     assert f"/event/{trooper}" in client.get("/tag/state police plate").text
     # It is a plate read, like a sighting of a plate tagged police.
     assert "Not a plate" in detail
+
+
+def test_an_officer_prestige_plate_makes_a_police_vehicle_sighting(
+    client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    member = _government(client, agent_headers, "FP1234", "fop")
+    # A fallen officer's family: the edge names it but does not call it police.
+    family = _government(client, agent_headers, "PD1234", "fallen_officer", police=False)
+    view = client.get("/timeline?kind=police").text
+    assert f'id="{member}"' in view
+    assert f'id="{family}"' not in view
+    assert "FOP plate" in view
+    detail = client.get(f"/event/{member}").text
+    assert "Fraternal Order of Police plate" in detail
+    assert f"/event/{member}" in client.get("/tag/fop plate").text
+    assert f"/event/{family}" in client.get("/tag/fallen officer plate").text
+    assert 'href="/tag/police"' not in client.get(f"/event/{family}").text
 
 
 def test_a_public_plate_is_police_unless_the_edge_or_an_admin_says_otherwise(

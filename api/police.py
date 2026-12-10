@@ -10,8 +10,10 @@ gallery carries the ``police`` tag while an admin-confirmed face sighting
 of theirs is kept.
 
 A fourth rests on the plate itself: the edge reads the legend printed on a
-plate, and a sighting of a State Police plate, or of a public plate, is a
-police vehicle sighting (:func:`mark_government_plate`). A public plate is
+plate, and a sighting of a State Police plate, a public plate, or a prestige
+plate sold only to police officers (Fraternal Order of Police, Commissioned
+Police Officer, Retired Law Officer) is a police vehicle sighting
+(:func:`mark_government_plate`). A public plate is
 on every government vehicle, so a plate an admin tagged ``not police``
 makes none.
 
@@ -41,6 +43,11 @@ NOT_POLICE_TAG = "not police"
 GOVERNMENT_PLATES: dict[str, tuple[str, str, str]] = {
     "state_police": ("lsp_plate", "STATE POLICE", "state police plate"),
     "public": ("public_plate", "PUBLIC", "public plate"),
+    "fop": ("fop_plate", "FRATERNAL ORDER OF POLICE", "fop plate"),
+    "law_officer": ("officer_plate", "LAW ENFORCEMENT OFFICER", "law officer plate"),
+    "retired_law_officer": ("retired_plate", "RETIRED LAW OFFICER", "retired officer plate"),
+    "fallen_officer": ("fallen_plate", "GONE BUT NOT FORGOTTEN", "fallen officer plate"),
+    "k9s4cops": ("k9_plate", "SUPPORTING LAW ENFORCEMENT K9 UNITS", "k9s4cops plate"),
 }
 """Per kind of government plate (``vision.govplates``): the verdict's reason, the legend
 shown as its marking, and the tag every sighting of such a plate carries."""

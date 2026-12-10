@@ -267,7 +267,10 @@ class PoliceMatch(Base):
     lights, and ``plate`` when neither was seen but the sighting's plate is
     one an admin tagged ``police`` (set here, not by the edge; see
     ``api.police``). ``lsp_plate`` and ``public_plate`` are a plate the edge
-    read as a State Police or a public plate, with the legend as the
+    read as a State Police or a public plate, and ``fop_plate``,
+    ``officer_plate``, ``retired_plate``, ``fallen_plate`` and ``k9_plate``
+    one of the prestige plates for police officers and their supporters
+    (``vision.govplates.OFFICER_PLATES``), with the legend as the
     marking and the lines read on the plate in ``reads``. Nothing else
     makes one. ``appearance`` is on sightings
     from edges older than 2026-12-07, which let the appearance encoder's
