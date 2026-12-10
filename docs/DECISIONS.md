@@ -1863,3 +1863,24 @@ the face filter excludes a face whose estimated age is under a limit.
   their camera's retention runs out. A child's sighting and its pictures
   open for admins only (`/faces/excluded`, `/event/<id>`); any excluded
   face is a 404 for signed-out visitors, as a hidden one is.
+
+## 2026-12-10 Louisiana State Police markings on vehicles; markings may be phrases
+
+The owner asked for the vehicle lettering check to look for LSP, State
+trooper and State police. The default `police.markings` now adds `LSP`,
+`STATE POLICE` and `STATE TROOPER` to NOPD, POLICE, SHERIFF and OPSO.
+
+- A marking used to be one word, so `STATE POLICE` could never match.
+  `find_markings` now takes a marking of several words to mean those words
+  read in order, next to each other, on one text line; each word matches as
+  a one-word marking does (whole word, or the start of a longer word from
+  five letters, so STATE TROOPERS matches). A phrase split across two lines
+  of the reader's output does not match: lines are what the reader returns,
+  and joining them would let STATE on one sign and POLICE on another make a
+  phrase.
+- POLICE alone already caught a car lettered STATE POLICE. The phrase
+  names it more precisely, and STATE TROOPER and LSP catch units and
+  vehicles that do not say POLICE.
+- LSP is three letters and matches only as a whole word.
+- The personnel check uses the same matcher, so its markings may be phrases
+  too; its defaults are unchanged (TROOPER is already one).

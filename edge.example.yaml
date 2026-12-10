@@ -147,7 +147,9 @@ cameras:
       stream: main             # vehicles are cut from this stream; door lettering needs the resolution
       every_nth_frame: 5
       onnx_threads: 2
-      markings: [NOPD, POLICE, SHERIFF, OPSO]   # a read matches a whole word, case and 0/O folded; at most 16
+      markings: [NOPD, POLICE, SHERIFF, OPSO, LSP, STATE POLICE, STATE TROOPER]
+                               # a read matches a whole word, case and 0/O folded; a phrase matches its words
+                               # read together on one line; at most 16
       min_text_confidence: 0.5
       min_marking_frames: 2    # a marking must be read in this many frames of the pass to decide
       vehicle_padding: 0.1     # context around the vehicle box; only lines centred on the vehicle count

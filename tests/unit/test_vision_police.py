@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
+from edge.config import DEFAULT_MARKINGS
 from vision.alpr import Box
 from vision.objects import ObjectDetection
 from vision.police import (
@@ -48,6 +49,37 @@ def test_fold_turns_look_alike_digits_into_letters_and_punctuation_into_spaces()
     assert fold("SHERIFF'S OFFICE") == "SHERIFF S OFFICE"
     assert fold("P0L1CE-2") == "POLICE Z"
     assert fold("  ") == ""
+
+
+def test_state_police_markings_match_as_phrases() -> None:
+    markings = ("LSP", "STATE POLICE", "STATE TROOPER")
+    found = find_markings(
+        [
+            _read("LOUISIANA STATE P0LICE", 0.8),
+            _read("State Troopers"),  # the last word may run on, as a one-word marking may
+            _read("LSP 1234"),
+            _read("STATE FARM POLICE"),  # not next to each other
+            _read("POLICE STATE"),  # not in order
+            _read("STATE"),
+            _read("LSPX"),  # LSP is short: a whole word only
+        ],
+        markings,
+    )
+    assert [(m.marking, m.text) for m in found] == [
+        ("STATE POLICE", "LOUISIANA STATE P0LICE"),
+        ("STATE TROOPER", "State Troopers"),
+        ("LSP", "LSP 1234"),
+    ]
+    # The words must be on one line: a phrase split over two reads is not read as one.
+    assert not find_markings([_read("STATE"), _read("POLICE")], ["STATE POLICE"])
+
+
+def test_default_markings_name_the_louisiana_state_police() -> None:
+    found = find_markings([_read("LOUISIANA STATE POLICE"), _read("LSP")], DEFAULT_MARKINGS)
+    assert {m.marking for m in found} == {"POLICE", "STATE POLICE", "LSP"}
+    assert {m.marking for m in find_markings([_read("STATE TROOPER")], DEFAULT_MARKINGS)} == {
+        "STATE TROOPER"
+    }
 
 
 def test_markings_match_whole_words_and_long_prefixes_only() -> None:

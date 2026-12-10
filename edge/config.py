@@ -30,8 +30,18 @@ YOUTUBE_CONNECT_AFTER_S: Final = 90.0
 first frame. Opening asks YouTube for the stream (several requests, 10 s
 timeout each), then loads a playlist and a first segment of about 5 s."""
 
-DEFAULT_MARKINGS: Final = ("NOPD", "POLICE", "SHERIFF", "OPSO")
-"""Words on a marked unit in New Orleans: the city police and the Orleans sheriff."""
+DEFAULT_MARKINGS: Final = (
+    "NOPD",
+    "POLICE",
+    "SHERIFF",
+    "OPSO",
+    "LSP",
+    "STATE POLICE",
+    "STATE TROOPER",
+)
+"""Words on a marked unit in New Orleans: the city police, the Orleans sheriff, and the
+Louisiana State Police (LSP), whose units read STATE POLICE and whose officers are
+state troopers. A marking of several words matches only when they are read together."""
 MAX_MARKINGS: Final = 16
 """Most marking words a camera may list; the API keeps no more per event."""
 DEFAULT_PERSON_MARKINGS: Final = (
