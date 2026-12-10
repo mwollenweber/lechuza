@@ -32,7 +32,7 @@ units: an officer's own car, or a supporter's.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
@@ -89,25 +89,61 @@ class OfficerPlate:
             series. Words are compared after :func:`vision.police.fold`.
         prefixes: The two-letter prefix and how many digits follow it, per
             plate size (a motorcycle plate has one digit fewer).
+        with_serial: Sets of words that another series' legend holds too.
+            They name this series only when the serial fits it.
     """
 
     kind: PlateKind
     legend: str
     words: tuple[frozenset[str], ...]
     prefixes: tuple[tuple[str, int], ...]
+    with_serial: tuple[frozenset[str], ...] = ()
 
-    def serial_fits(self, text: str) -> bool:
-        """True when ``text`` is the series' number, with or without its stacked prefix.
+    def named_by(self, words: Collection[str], *, fits: bool) -> frozenset[str] | None:
+        """The set of legend words in ``words`` that names this series, if one does."""
+        sets = (*self.words, *self.with_serial) if fits else self.words
+        return next((needed for needed in sets if needed <= set(words)), None)
 
-        The prefix is stacked letter over letter beside the number, and the
-        plate OCR may read it, drop it, or trade a letter for a look-alike
-        digit, so both sides are compared in their normalized form.
+    def serial_fits(self, text: str, reads: Sequence[TextRead] = ()) -> bool:
+        """True when ``text`` is the series' number and its prefix was read too.
+
+        The prefix is stacked letter over letter beside the number. The
+        plate OCR may read it, trading a letter for a look-alike digit
+        (``L0`` for ``LO``), so the two prefix characters are compared in
+        their normalized form. It may also drop it: then the text reader
+        must have found the prefix on the crop (``reads``), because four
+        digits alone are every series' number and many other plates'.
+
+        The digits are compared as read. Normalizing them would make a
+        vanity plate such as ``BOB1`` four digits.
         """
-        read = normalize_plate(text)
-        return any(
-            re.fullmatch(rf"(?:{normalize_plate(prefix)})?\d{{{digits}}}", read) is not None
-            for prefix, digits in self.prefixes
-        )
+        read = tidy_plate(text)
+        for prefix, digits in self.prefixes:
+            number = re.compile(rf"\d{{{digits}}}")
+            if number.fullmatch(read[2:]) and normalize_plate(read[:2]) == normalize_plate(prefix):
+                return True
+            if number.fullmatch(read) and _prefix_read(prefix, reads):
+                return True
+        return False
+
+
+def _prefix_read(prefix: str, reads: Sequence[TextRead]) -> bool:
+    """True when the text reader found a series' stacked prefix on the plate crop.
+
+    It comes as one line of two characters, where a look-alike digit counts
+    (``L0``), or as two lines of one letter, the first above the second. As
+    in :func:`_stacked_letters`, a lone digit is not folded onto a letter.
+    """
+    singles: list[tuple[float, str]] = []
+    for read in reads:
+        text = read.text.strip().upper()
+        if len(text) == 2 and fold(text) == prefix:
+            return True
+        if len(text) == 1 and text.isalpha():
+            singles.append((read.box.y1, text))
+    letters = "".join(letter for _, letter in sorted(singles))
+    first = letters.find(prefix[0])
+    return first >= 0 and prefix[1] in letters[first + 1 :]
 
 
 OFFICER_PLATES: Final[tuple[OfficerPlate, ...]] = (
@@ -138,6 +174,9 @@ OFFICER_PLATES: Final[tuple[OfficerPlate, ...]] = (
         "LAW ENFORCEMENT OFFICER",
         (frozenset({"ENFORCEMENT", "OFFICER"}),),
         (("LO", 4),),
+        # ENFORCEMENT is the word a reader most often gets wrong, and what is
+        # left is the retired plate's legend: the LO prefix tells them apart.
+        with_serial=(frozenset({"LAW", "OFFICER"}),),
     ),
     # After law_officer, whose legend also holds LAW and OFFICER.
     OfficerPlate(
@@ -265,12 +304,32 @@ def _stacked_letters(reads: Sequence[TextRead]) -> list[TextRead]:
     return used
 
 
-def _worded_plate(serial: str, words: dict[str, TextRead]) -> PlateClass | None:
+def _officer_plate(
+    serial: str, words: Collection[str], reads: Sequence[TextRead]
+) -> tuple[OfficerPlate, frozenset[str], bool] | None:
+    """The prestige series the words name, the words naming it, and whether the serial fits.
+
+    Two series can share words (LAW and OFFICER are on the commissioned and
+    the retired plate), so a series whose serial fits is taken first. With
+    no serial to decide, the first series named by words of its own is taken.
+    """
+    for fits in (True, False):
+        for plate in OFFICER_PLATES:
+            found = plate.named_by(words, fits=fits)
+            if found is not None and (not fits or plate.serial_fits(serial, reads)):
+                return plate, found, fits
+    return None
+
+
+def _worded_plate(
+    serial: str, words: dict[str, TextRead], reads: Sequence[TextRead]
+) -> PlateClass | None:
     """A State Police or an officer's prestige plate, named by words of its legend.
 
     Args:
         serial: The plate as the plate OCR read it.
         words: Each folded word read on the crop, with the best line it was read on.
+        reads: Every text line read on the crop, for a series' stacked prefix.
     """
     if "STATE" in words and "POLICE" in words:
         found = frozenset({"STATE", "POLICE"})
@@ -278,14 +337,11 @@ def _worded_plate(serial: str, words: dict[str, TextRead]) -> PlateClass | None:
         legend = STATE_POLICE_LEGEND
         fits = state_police_serial(serial)
     else:
-        plate = next(
-            (p for p in OFFICER_PLATES if any(needed <= words.keys() for needed in p.words)),
-            None,
-        )
-        if plate is None:
+        officer = _officer_plate(serial, words.keys(), reads)
+        if officer is None:
             return None
-        found = next(needed for needed in plate.words if needed <= words.keys())
-        kind, legend, fits = plate.kind, plate.legend, plate.serial_fits(serial)
+        plate, found, fits = officer
+        kind, legend = plate.kind, plate.legend
     lines = tuple(dict.fromkeys(words[word] for word in sorted(found)))
     return PlateClass(
         kind=kind,
@@ -322,7 +378,7 @@ def classify_plate(
         for word in fold(read.text).split():
             if word not in words or read.confidence > words[word].confidence:
                 words[word] = read
-    worded = _worded_plate(serial, words)
+    worded = _worded_plate(serial, words, reads)
     if worded is not None:
         return worded
     six_digits = public_serial(serial)

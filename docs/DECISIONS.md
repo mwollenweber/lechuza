@@ -1791,9 +1791,18 @@ What was built on it.
   alone are on too many stickers. K9s4COPS is tried before the officer
   plates because its legend says LAW ENFORCEMENT, and the commissioned
   plate before the retired one because both say LAW and OFFICER.
-- The serial fits when it is the series' digits with or without the
-  prefix, compared in normalized form, because the plate OCR may drop the
-  stacked letters or read O as 0. Like a State Police plate, these make a
+- The serial fits when it is the prefix and the series' digits. The two
+  prefix characters are compared in normalized form, because the plate OCR
+  may read O as 0; the digits are compared as read, since normalizing them
+  makes a vanity plate such as `BOB1` four digits. When the plate OCR drops
+  the stacked letters, the digits fit only if the text reader found the
+  prefix on the crop, as one line or as two letters one above the other:
+  four digits alone are every series' number. A read without its prefix is
+  still stored as the digits, so `FP1234` and `LO1234` read that way are
+  one plate to tags and search. LAW with OFFICER is on the commissioned
+  and the retired plate, so those words name the commissioned plate when
+  the serial is `LO` and the retired plate otherwise (review of PR 20).
+  Like a State Police plate, these make a
   police sighting only when the serial fits: FOP and police plate frames
   are common on ordinary plates. Such a plate is still named and tagged.
 - `alpr.government.police` now lists `fop`, `law_officer` and
