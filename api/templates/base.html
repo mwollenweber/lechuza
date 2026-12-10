@@ -110,6 +110,7 @@
   /* The license banner: all a page shows until its reader agrees (static/consent.js). */
   html:not(.agreed) body > header, html:not(.agreed) body > main { display:none; }
   html.agreed #license-gate { display:none; }
+  main:focus { outline:none; }
   #license-gate { max-width:720px; margin:40px auto; padding:0 20px; }
   #license-gate .card { display:grid; gap:14px; padding:22px; }
   #license-gate h2 { font-size:22px; line-height:1.25; }
@@ -126,7 +127,7 @@
     <p>
       lechuza, and everything it shows, is offered under the
       <a href="/license">Lechuza Community License {{ license_version }}</a>.
-      It is free for noncommercial use. No law enforcement agency may use it, and nor may anyone working for one.
+      It is free for noncommercial use and for news reporting. No law enforcement agency may use it, and nor may anyone working for one.
     </p>
     <label>
       <input type="checkbox" required>

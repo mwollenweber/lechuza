@@ -36,5 +36,12 @@
       // Not kept: the reader agrees again on the next page.
     }
     root.classList.add('agreed');
+    // The button that had focus is now hidden; put focus on the page's
+    // content, so a keyboard or screen reader carries on from there.
+    const main = document.querySelector('main');
+    if (main) {
+      main.setAttribute('tabindex', '-1');
+      main.focus();
+    }
   });
 })();

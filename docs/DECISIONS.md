@@ -1743,6 +1743,12 @@ OPSO, ICE or any other law enforcement agency, nor using the site for one.
 - **The text is at `/license`**, served as plain text from the `LICENSE`
   file in the image, so it can be read before agreeing and a copy of the
   site run by someone else shows the license it was distributed with.
+- **The banner's one-line summary names news reporting** beside
+  noncommercial use, since section 1.7 lets a news organization that is
+  run for profit report with it, and a summary that said only
+  "noncommercial" would read as barring one.
+- After **I agree** the script moves keyboard focus to the page's content,
+  since the button that had it is hidden.
 - The script is loaded in `<head>` without `defer`: a reader who has
   agreed would otherwise see the banner flash before each page.
 

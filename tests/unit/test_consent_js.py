@@ -29,6 +29,9 @@ const classes = new Set();
 const store = new Map(Object.entries(options.stored || {}));
 const listeners = {};
 const blocked = () => { throw new Error('storage is blocked'); };
+const main = { attributes: {}, focused: false };
+main.setAttribute = (name, value) => { main.attributes[name] = value; };
+main.focus = () => { main.focused = true; };
 const context = {
   Array,
   localStorage: options.blocked
@@ -41,6 +44,7 @@ const context = {
     documentElement: { classList: { add: (c) => classes.add(c) } },
     currentScript: { dataset: options.dataset },
     addEventListener: (type, fn) => { listeners[type] = fn; },
+    querySelector: (selector) => (selector === 'main' && !options.noMain ? main : null),
   },
 };
 vm.createContext(context);
@@ -58,6 +62,8 @@ if (options.submit && listeners.submit) {
 }
 out.after = classes.has('agreed');
 out.stored = Object.fromEntries(store);
+out.focused = main.focused;
+out.tabindex = main.attributes.tabindex ?? null;
 process.stdout.write(JSON.stringify(out));
 """
 
@@ -96,6 +102,17 @@ def test_agreeing_with_both_boxes_ticked_shows_the_page_and_is_kept() -> None:
     assert result["prevented"] is True
     assert result["after"] is True
     assert result["stored"] == {KEY: terms.VERSION}
+
+
+def test_agreeing_moves_focus_from_the_hidden_button_to_the_page() -> None:
+    result = _run(submit="gate", ticked=[True, True])
+    assert result["focused"] is True
+    assert result["tabindex"] == "-1"  # main takes focus from the script, not from Tab
+    # A returning reader's focus is left where the browser put it.
+    assert _run(stored={KEY: terms.VERSION})["focused"] is False
+    assert _run(submit="gate", ticked=[True, False])["focused"] is False
+    # A page with no main still shows.
+    assert _run(submit="gate", ticked=[True, True], noMain=True)["after"] is True
 
 
 @pytest.mark.parametrize("ticked", [[True, False], [False, True], [False, False], []])
