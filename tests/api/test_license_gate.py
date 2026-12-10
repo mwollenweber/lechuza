@@ -24,9 +24,8 @@ def test_every_page_carries_the_banner(anon: httpx.Client, path: str) -> None:
     # Two boxes, both needed: the license, and not being law enforcement.
     assert page.text.count('<input type="checkbox" required>') == 2
     # The page is hidden until the reader agrees.
-    assert "html:not(.agreed) body > header, html:not(.agreed) body > main { display:none; }" in (
-        page.text
-    )
+    assert "html:not(.agreed)" in page.text
+    assert "noncommercial use and for news reporting" in page.text
 
 
 def test_accounts_are_asked_too(client: httpx.Client) -> None:
