@@ -300,7 +300,9 @@ a camera without them leaves it off unless the config asks for it, which
 is then refused. For every vehicle the detector finds, the
 edge cuts the vehicle out of the main stream, reads the lettering on it
 with RapidOCR's PP-OCRv6 models and compares the words with
-`police.markings` (NOPD, POLICE, SHERIFF and OPSO by default), and
+`police.markings` (NOPD, POLICE, SHERIFF, OPSO, LSP, STATE POLICE and
+STATE TROOPER by default; a phrase matches its words read together on one
+line), and
 measures the largest solid patch of bright blue in a lamp's colour along
 the roof of the crop: deep, saturated blue, not the paler blue of the sky
 mirrored in a windscreen or in silver paint. (Blue of any shade is measured

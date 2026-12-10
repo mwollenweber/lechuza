@@ -714,7 +714,15 @@ def test_police_config_defaults_and_validation(tmp_path: Path) -> None:
     )
     config = load_config(path).cameras[0]
     assert config.analytics.police
-    assert config.police.markings == ["NOPD", "POLICE", "SHERIFF", "OPSO"]
+    assert config.police.markings == [
+        "NOPD",
+        "POLICE",
+        "SHERIFF",
+        "OPSO",
+        "LSP",
+        "STATE POLICE",
+        "STATE TROOPER",
+    ]
     assert config.police.stream == "main"
     assert config.police.lights.min_samples == 4
     assert config.police.lights.min_swings == 3
