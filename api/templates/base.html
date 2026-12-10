@@ -12,6 +12,8 @@
 <meta property="og:title" content="{{ title }} · lechuza">
 <meta property="og:description" content="{{ site_description }}">
 <meta name="twitter:card" content="summary">
+{# Not deferred: it shows the page to a reader who has already agreed before anything is drawn. #}
+<script src="/static/consent.js" data-license-version="{{ license_version }}"></script>
 <script src="/static/lechuza.js" defer></script>
 {% if ga_id %}
 <script async src="https://www.googletagmanager.com/gtag/js?id={{ ga_id }}"></script>
@@ -105,10 +107,48 @@
   ol.steps { margin:6px 0; padding-left:20px; display:grid; gap:6px; font-size:14px; }
   form.onboard .row { display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap:10px; align-items:end; }
   .who { display:flex; gap:10px; align-items:center; font-size:14px; } .who a { color:var(--accent); text-decoration:none; } .who form { display:inline; }
+  /* The license banner: all a page shows until its reader agrees (static/consent.js). */
+  html:not(.agreed) body > header, html:not(.agreed) body > main { display:none; }
+  html.agreed #license-gate { display:none; }
+  #license-gate { max-width:720px; margin:40px auto; padding:0 20px; }
+  #license-gate .card { display:grid; gap:14px; padding:22px; }
+  #license-gate h2 { font-size:22px; line-height:1.25; }
+  #license-gate p { margin:0; } #license-gate a { text-decoration:underline; }
+  #license-gate label { display:grid; grid-template-columns:auto 1fr; gap:10px; align-items:start; }
+  #license-gate input[type=checkbox] { margin-top:4px; }
   @media (max-width: 900px) { .event { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
+<section id="license-gate" aria-labelledby="license-gate-title">
+  <form class="card" data-license-gate>
+    <h2 id="license-gate-title">Agree to the license before you use this site</h2>
+    <p>
+      lechuza, and everything it shows, is offered under the
+      <a href="/license">Lechuza Community License {{ license_version }}</a>.
+      It is free for noncommercial use. No law enforcement agency may use it, and nor may anyone working for one.
+    </p>
+    <label>
+      <input type="checkbox" required>
+      <span>I have read the <a href="/license">Lechuza Community License</a> and I accept it.</span>
+    </label>
+    <label>
+      <input type="checkbox" required>
+      <span>
+        I am not an officer, employee, contractor or agent of the New Orleans Police Department (NOPD),
+        the Louisiana State Police (LSP), the Orleans Parish Sheriff's Office (OPSO),
+        U.S. Immigration and Customs Enforcement (ICE) or any other law enforcement agency.
+        I am not using this site for one, at its request, or to pass it anything shown here.
+      </span>
+    </label>
+    <div><button class="ok" type="submit">I agree</button></div>
+    <p class="stat">
+      If you cannot confirm both, you may not use this site; please leave.
+      Bodies that oversee police, public defenders and journalists are not law enforcement under the license (section 3.4).
+    </p>
+    <noscript><p class="stat">Your agreement is kept by a script in your browser, so this site needs JavaScript switched on.</p></noscript>
+  </form>
+</section>
 <header>
   <h1><a href="/">lechuza</a></h1>
   <nav>
