@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from jinja2 import pass_context
 from jinja2.runtime import Context
@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 from starlette.datastructures import UploadFile
 
 from api import about as about_facts
-from api import analytics, facefilter, images, queries, tags, users
+from api import analytics, facefilter, images, queries, tags, terms, users
 from api import search as finder
 from api.auth import get_session
 from api.jobs import JobQueue, NullQueue
@@ -86,6 +86,8 @@ def _place(context: Context, cam: Camera) -> str:
 
 
 templates.env.globals["place"] = _place
+# Every page opens on the license banner, which names the version agreed to (api.terms).
+templates.env.globals["license_version"] = terms.VERSION
 # Every time a page shows is in the display timezone: {{ event.started_at | local }}.
 templates.env.filters["local"] = show_local
 # A plate was folded onto look-alike characters when normalized != text | tidy;
@@ -311,6 +313,15 @@ def _timeline(  # pylint: disable=too-many-arguments
         not_police=user is not None and user.role == "admin",
     )
     return show, kind, rows, start
+
+
+@router.get("/license", response_class=PlainTextResponse)
+def license_text() -> PlainTextResponse:
+    """The license the banner asks every reader to accept, as distributed with the software."""
+    text = terms.text()
+    if text is None:
+        raise HTTPException(404, "the license file is not installed with this copy")
+    return PlainTextResponse(text)
 
 
 @router.get("/timeline", response_class=HTMLResponse)
