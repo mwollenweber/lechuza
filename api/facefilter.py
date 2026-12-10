@@ -50,8 +50,16 @@ def face_filter(session: Session) -> FaceFilter:
 
 
 def sharpness_limit(limits: FaceFilter, adapter: str) -> float:
-    """The least sharpness for a face from a camera with this adapter."""
-    return limits.nest_min_sharpness if adapter == "nest" else limits.min_sharpness
+    """The least sharpness for a face from a camera with this adapter.
+
+    Nest and EarthCam pictures are softer than a local camera's, so each has a
+    limit of its own; every other adapter takes the general one.
+    """
+    if adapter == "nest":
+        return limits.nest_min_sharpness
+    if adapter == "earthcam":
+        return limits.earthcam_min_sharpness
+    return limits.min_sharpness
 
 
 def event_adapter(session: Session, event_id: uuid.UUID) -> str:
@@ -95,8 +103,9 @@ def update_face_filter(
     min_embedding: float,
     exclude_no_face: bool,
     nest_min_sharpness: float | None = None,
+    earthcam_min_sharpness: float | None = None,
 ) -> FaceFilter:
-    """Change the quality limits; ``nest_min_sharpness`` of ``None`` keeps the Nest limit.
+    """Change the quality limits; a camera-type limit of ``None`` keeps its value.
 
     Raises:
         ValueError: On a limit outside its range.
@@ -108,6 +117,8 @@ def update_face_filter(
     ]
     if nest_min_sharpness is not None:
         checks.append(("Nest sharpness", nest_min_sharpness, 100_000))
+    if earthcam_min_sharpness is not None:
+        checks.append(("EarthCam sharpness", earthcam_min_sharpness, 100_000))
     for name, value, top in checks:
         if not 0 <= value <= top:
             msg = f"{name} must be between 0 and {top}"
@@ -118,6 +129,8 @@ def update_face_filter(
     limits.min_sharpness = min_sharpness
     if nest_min_sharpness is not None:
         limits.nest_min_sharpness = nest_min_sharpness
+    if earthcam_min_sharpness is not None:
+        limits.earthcam_min_sharpness = earthcam_min_sharpness
     limits.min_embedding = min_embedding
     limits.exclude_no_face = exclude_no_face
     return limits

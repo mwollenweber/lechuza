@@ -298,6 +298,9 @@ go-ahead.
   (`nest_min_sharpness`, 60) since 2026-11-16; the general one (140)
   excluded every backyard2 person sighting as blurred, so each one left the
   timeline seconds after it appeared. See `docs/DECISIONS.md`.
+- EarthCam faces likewise have their own limit (`earthcam_min_sharpness`,
+  40) since 2026-12-09; under the general one nearly every EarthCam face
+  was excluded as blurred. See `docs/DECISIONS.md`.
 - Merging an enrolled identity into an expiring auto one now clears the
   expiry (fixed in `15b117e`); before, the expiry purge would have deleted
   the enrolled exemplars.
