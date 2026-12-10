@@ -362,8 +362,9 @@ These are on officers' own vehicles, not marked units. The family and K9
 plates are not an officer's, so they are tagged but not police unless the
 camera lists `fallen_officer` or `k9s4cops` under `alpr.government.police`.
 Members' plate frames carry the same words, so like STATE POLICE a legend
-makes a police sighting only when the serial is the prefix (read or not)
-and the series' four digits, three on a motorcycle.
+makes a police sighting only when the serial is the prefix and the series'
+four digits, three on a motorcycle. When the plate reader drops the stacked
+prefix, the digits count only if the prefix was read on the plate crop.
 
 Nothing is sent about a police vehicle unless the camera has
 `police: {alert: true}`. Then each police vehicle event goes to the
