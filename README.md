@@ -488,5 +488,10 @@ to one. Running it as a site open to the general public is allowed, and
 so is news reporting by any news organization. For commercial use, ask
 the author.
 
+The site asks for the same: every page opens on a banner, and shows
+nothing else until its reader accepts the license and confirms they are
+not law enforcement, nor working for it (`docs/DECISIONS.md`, 2026-12-10).
+The full text is served at `/license`.
+
 The models it downloads at run time keep their own licenses, listed in
 `docs/MODELS.md`; some are for non-commercial use only.
