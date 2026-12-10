@@ -2,7 +2,7 @@
 {% from "_camera.html" import seen_by %}
 {% block main %}
 <h2>Excluded faces <span class="stat">· {{ counts.values() | sum }}</span></h2>
-<p class="stat">Face pictures that are too small, too blurred or too obstructed to identify are kept off the timeline and the identities page, and are never matched to anyone. They are listed here so the limits can be checked against what they catch. A picture stays until its camera's retention runs out.</p>
+<p class="stat">Face pictures that are too small, too blurred or too obstructed to identify, and faces that look like children's, are kept off the timeline and the identities page, and are never matched to anyone. They are listed here so the limits can be checked against what they catch. A picture stays until its camera's retention runs out.</p>
 {% if error %}<div class="card" style="border-color:var(--bad)">{{ error }}</div>{% endif %}
 <form class="card onboard" method="post" action="/faces/excluded/limits" style="max-width:none">
   <h3 style="margin:0">Limits</h3>
@@ -15,8 +15,11 @@
     <label>Least embedding length <input type="text" name="min_embedding" value="{{ '%g' | format(limits.min_embedding) }}" inputmode="decimal"><small>how much the model makes of the face; covered or turned-away faces score under about 16, typical ones 21</small></label>
     <button class="ok" type="submit">Save</button>
   </div>
+  <div class="row">
+    <label>Youngest age <input type="text" name="min_age" value="{{ limits.min_age }}" inputmode="numeric"><small>a face estimated younger than this is taken for a child's: it is kept off the timeline, taken out of any identity and never matched, even with the quality filter off. The estimate is good to some years, so a teenager may pass and a young adult may be caught</small></label>
+  </div>
   <label style="display:flex; gap:8px; align-items:center"><input type="checkbox" name="exclude_no_face" value="true" {{ 'checked' if limits.exclude_no_face else '' }}> Also exclude pictures in which no face can be found</label>
-  <small>0 turns a limit off. Saving applies the limits at once to faces not attached to anyone: those that now fail leave the timeline, and those that now pass go back to be matched. Faces already attached to an identity are left as they are. Faces seen before the filter existed are measured by the worker over its next passes.</small>
+  <small>0 turns a limit off. Saving applies the limits at once to faces not attached to anyone: those that now fail leave the timeline, and those that now pass go back to be matched. Faces already attached to an identity are left as they are, except children's, which are taken out of it. Faces seen before the filter existed are measured by the worker over its next passes.</small>
 </form>
 <div class="subnav">
   <a href="/faces/excluded" class="{{ 'on' if not reason else '' }}">all · {{ counts.values() | sum }}</a>
@@ -35,7 +38,8 @@
     <td class="stat">
       {% if 'side' in q %}<span {% if why == 'small' %}style="color:var(--bad)"{% endif %}>picture <b>{{ q.side | int }}</b> px (limit {{ limits.min_side }})</span><br>{% endif %}
       {% if 'sharpness' in q %}<span {% if why == 'blurry' %}style="color:var(--bad)"{% endif %}>sharpness <b>{{ '%.0f' | format(q.sharpness) }}</b> (limit {{ '%g' | format(sharpness_limit(limits, ev.camera.adapter if ev.camera else '')) }})</span><br>{% endif %}
-      {% if 'embedding' in q %}<span {% if why == 'unclear' %}style="color:var(--bad)"{% endif %}>embedding <b>{{ '%.1f' | format(q.embedding) }}</b> (limit {{ '%g' | format(limits.min_embedding) }})</span>{% endif %}
+      {% if 'embedding' in q %}<span {% if why == 'unclear' %}style="color:var(--bad)"{% endif %}>embedding <b>{{ '%.1f' | format(q.embedding) }}</b> (limit {{ '%g' | format(limits.min_embedding) }})</span><br>{% endif %}
+      {% if q.get('age') is not none %}<span {% if why == 'child' %}style="color:var(--bad)"{% endif %}>age about <b>{{ '%.0f' | format(q.age) }}</b> (youngest {{ limits.min_age }})</span>{% endif %}
       {% if not q %}not measured (from before the filter){% endif %}
     </td>
     <td>

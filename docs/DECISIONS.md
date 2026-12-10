@@ -1817,3 +1817,49 @@ What was built on it.
   camera footage or real plates. A motorcycle plate read without its
   prefix is three digits, which `plate_rules` drops as too short before
   the legend is read; only State Police serials get that second look.
+
+## 2026-12-10 Faces that look like children's are kept out
+
+The owner does not want children's faces in identities or on the timeline.
+The worker now runs the age model in the InsightFace pack it already ships
+(`genderage.onnx`, previously never loaded) on every face it embeds, and
+the face filter excludes a face whose estimated age is under a limit.
+
+- `face_filter.min_age` (migration 0026, default 18) is edited at
+  `/faces/excluded` as "Youngest age"; 0 turns it off. Excluded faces carry
+  `quality_reason = 'child'`, so the existing exclusion keeps them off the
+  timelines and the identities page, and the worker neither matches,
+  groups nor keeps their embeddings. Enrollment photos that look like a
+  child's are refused.
+- Unlike the quality limits, this check holds with the quality filter
+  switched off, and it reaches faces already attached to an identity: such
+  a face is detached, the exemplars made from its crop are deleted, and an
+  unnamed auto identity left with no sightings is deleted with it.
+- Faces seen before this change are read again from their crops by the
+  worker's periodic pass (`FaceJobs.screen_ages`, 200 a pass, newest
+  first), and uploaded enrollment photos likewise
+  (`FaceJobs.screen_enrollments`, `embedding.age_checked`), so no child's
+  exemplar stays behind. A face found without an age is not marked done.
+- The age check ignores `quality_override`, which attaching by hand also
+  sets: that choice was not made about age. It has its own override,
+  `face_match.age_override`, set when an admin puts back a face the age
+  check caught ("Show on timeline"); such a face stays, and can be used as
+  an exemplar. Excluding a child's face clears `quality_override`, so a
+  lower limit can bring it back.
+- A refused enrollment (a child's face, or none found) is explained on the
+  identity's page (`identity.enroll_note`) until more photos are sent. An
+  uploaded photo refused or dropped as a child's is deleted from storage
+  too: no exemplar points at it, so nothing else would ever remove it.
+- A face excluded as a child's cannot be attached to an identity by hand
+  (a 400 that says so). Attaching says who it is, not that the age check
+  was wrong, and the next rescreen would detach it again without a word;
+  "Show on timeline" comes first.
+- The worker refuses to start if `genderage.onnx` did not load: insightface
+  skips a missing model file silently, which would turn this check off.
+- The estimate is rough (several years either way, worse in poor light),
+  so a teenager may pass and a young adult may be caught. 18 errs on the
+  side of keeping children out; an admin can put a wrongly caught adult
+  back from the review page. The excluded crops stay in storage until
+  their camera's retention runs out. A child's sighting and its pictures
+  open for admins only (`/faces/excluded`, `/event/<id>`); any excluded
+  face is a 404 for signed-out visitors, as a hidden one is.

@@ -33,7 +33,7 @@ from api.auth import get_session
 from api.jobs import JobQueue, NullQueue
 from api.kept import NotCountedError
 from api.localtime import show as show_local
-from api.models import Camera, Event, Identity
+from api.models import Camera, Event, Identity, User
 from api.nest import NestAccount, NestNotReadyError, NestStore, NestStoreError
 from api.routes.agent import get_jobs, get_nest, get_storage
 from api.schemas import CameraDetailsForm, CameraForm
@@ -1042,6 +1042,11 @@ async def identity_update(
     except ValueError as exc:
         raise HTTPException(404, str(exc)) from exc
     photos = [p for p in form.getlist("photos") if isinstance(p, UploadFile)]
+    if photos:
+        identity = session.get(Identity, identity_id)
+        if identity is not None:
+            identity.enroll_note = ""  # these photos' verdict replaces the last
+            session.commit()
     await _upload_enrollment_photos(identity_id, photos, storage, jobs)
     return RedirectResponse(f"/identity/{identity_id}", status_code=303)
 
@@ -1185,6 +1190,7 @@ def faces_excluded_limits(
     earthcam_min_sharpness: str | None = Form(default=None),
     min_embedding: str = Form(default="0"),
     exclude_no_face: bool = Form(default=False),
+    min_age: str | None = Form(default=None),
     session: Session = Depends(get_session),  # noqa: B008
     jobs: JobQueue | NullQueue = Depends(get_jobs),  # noqa: B008
 ) -> Response:
@@ -1206,11 +1212,16 @@ def faces_excluded_limits(
             ),
             min_embedding=float(min_embedding or 0),
             exclude_no_face=exclude_no_face,
+            min_age=None if min_age is None else int(min_age or 0),
         )
     except ValueError as exc:
         session.rollback()
-        error = str(exc) if "must be between" in str(exc) else "limits must be numbers"
-        return _excluded_page(request, session, "", error=error)
+        return _excluded_page(
+            request,
+            session,
+            "",
+            error=str(exc) if "must be between" in str(exc) else "limits must be numbers",
+        )
     rematch = facefilter.rescreen_faces(session)
     session.commit()
     for event_id, key in rematch:
@@ -1246,6 +1257,11 @@ def identity_hidden(
     return RedirectResponse(f"/identity/{identity_id}", status_code=303)
 
 
+def _admin(user: User | None) -> bool:
+    """True for a signed-in admin."""
+    return user is not None and user.role == "admin"
+
+
 def _evidence(session: Session, event: Event, *, signed_in: bool) -> Event | None:
     """The officer sighting behind a face's police verdict, if it is stored and may be shown."""
     police = event.police
@@ -1276,9 +1292,12 @@ def event_page(
 ) -> HTMLResponse:
     """One sighting in full, with every management action for it."""
     event = session.get(Event, event_id)
-    signed_in = users.current_user(request) is not None
+    user = users.current_user(request)
+    signed_in = user is not None
     if event is None or (not signed_in and queries.event_hidden(session, event_id)):
         raise HTTPException(404)
+    if not _admin(user) and facefilter.is_child_event(session, event_id):
+        raise HTTPException(404)  # a child's face: admins only, to review the age check
     identities = [i.identity for i in queries.identities(session)] if event.kind == "person" else []
     rules = queries.rules_for(session, event.plate.normalized) if event.plate and signed_in else []
     return _page(
@@ -1306,6 +1325,9 @@ def event_exemplar(
         raise HTTPException(400, "attach the face to an identity first")
     if not event.crop_s3_key:
         raise HTTPException(400, "no crop stored for this sighting")
+    if event.face.identity is not None:
+        event.face.identity.enroll_note = ""  # this attempt's verdict replaces the last
+        session.commit()  # before the job, so the worker's verdict is not overwritten
     jobs.send(
         {
             "type": "face.enroll",
@@ -1399,6 +1421,8 @@ def image(
     user = users.current_user(request)
     signed_in = user is not None
     if not signed_in and queries.event_hidden(session, event_id):
+        raise HTTPException(404)
+    if not _admin(user) and facefilter.is_child_event(session, event_id):
         raise HTTPException(404)
     # One of the further pictures of a police vehicle's pass is found by its name.
     key = getattr(event, column) if column else (event.more_s3_keys or {}).get(name)
