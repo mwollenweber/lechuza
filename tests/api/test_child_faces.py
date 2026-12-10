@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import uuid
 
+import boto3
 import httpx
 import numpy as np
 import pytest
@@ -90,6 +91,12 @@ def _set_min_age(sessions: sessionmaker[Session], age: int) -> None:
     with sessions() as session:
         facefilter.face_filter(session).min_age = age
         session.commit()
+
+
+def _stored(settings: Settings) -> set[str]:
+    """Every key in the bucket."""
+    listing = boto3.client("s3").list_objects_v2(Bucket=settings.s3_bucket)
+    return {o["Key"] for o in listing.get("Contents", [])}
 
 
 def _save(client: httpx.Client, min_age: str) -> httpx.Response:
@@ -247,6 +254,8 @@ def test_a_childs_photo_is_not_enrolled(
     assert jobs.enroll(identity_id, f"enroll/{identity_id}/adult.jpg")
     with sessions() as session:
         assert session.query(Embedding).count() == 1
+    # The refused photo is not kept: nothing points at it, so nothing else would delete it.
+    assert _stored(settings) == {f"enroll/{identity_id}/adult.jpg"}
 
 
 def test_is_child_needs_an_estimate_and_a_limit() -> None:
@@ -347,6 +356,40 @@ def test_a_face_put_back_after_the_age_check_stays_and_can_be_enrolled(
 
 
 @pytest.mark.usefixtures("cameras")
+def test_a_face_excluded_as_a_childs_is_not_attached_until_it_is_put_back(
+    client: httpx.Client,
+    agent_headers: dict[str, str],
+    sessions: sessionmaker[Session],
+    jobs: FaceJobs,
+) -> None:
+    child = _seen(client, agent_headers, jobs, CHILD)
+    other = _seen(client, agent_headers, jobs, ADULT)
+    # Attached as it is, the next rescreen would take it out again without a word.
+    refused = client.post(f"/face/{child}/assign", data={"new_name": "Sam Small"})
+    assert refused.status_code == 400
+    assert "Show on timeline" in refused.text
+    merged = client.post(f"/face/{child}/assign", data={"identity_id": f"face:{other}"})
+    assert merged.status_code == 400
+    match = _face(sessions, child)
+    assert (match.identity_id, match.quality_reason, match.age_override) == (None, "child", False)
+    with sessions() as session:
+        assert session.query(Identity).filter(Identity.first_name == "Sam").count() == 0
+
+    # Put back by an admin who judges it an adult's, it attaches and stays attached.
+    client.post(f"/face/{child}/include", data={"back": "/faces/excluded"})
+    assert (
+        client.post(
+            f"/face/{child}/assign", data={"new_name": "Sam Small"}, follow_redirects=False
+        ).status_code
+        == 303
+    )
+    jobs.consolidate()
+    match = _face(sessions, child)
+    assert match.identity_id is not None
+    assert (match.quality_reason, match.age_override) == (None, True)
+
+
+@pytest.mark.usefixtures("cameras")
 def test_a_refused_photo_is_explained_on_the_identity_page(
     client: httpx.Client, settings: Settings, sessions: sessionmaker[Session], jobs: FaceJobs
 ) -> None:
@@ -397,6 +440,7 @@ def test_enrollment_photos_from_before_the_check_are_screened(
     with sessions() as session:
         left = session.execute(select(Embedding.source_key, Embedding.age_checked)).all()
         assert left == [(f"enroll/{identity_id}/adult.jpg", True)]
+    assert _stored(settings) == {f"enroll/{identity_id}/adult.jpg"}  # the child's photo went too
     assert "looks like a child" in client.get(f"/identity/{identity_id}").text
     assert jobs.consolidate().children == 0
 

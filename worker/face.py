@@ -290,6 +290,8 @@ class FaceJobs:
                 session.commit()
                 return False
             if self._refuse_child(session, identity, key, source, reading.age):
+                if source != "event":
+                    self._discard_photo(key)
                 return False
             session.add(
                 Embedding(
@@ -336,6 +338,19 @@ class FaceJobs:
         )
         session.commit()
         return True
+
+    def _discard_photo(self, key: str) -> None:
+        """Delete an uploaded photo refused as a child's: it is not to be kept.
+
+        Nothing in the database points at it once its exemplar is refused or
+        dropped, so nothing else would ever delete it. A sighting's crop is
+        not passed here; it goes with its event's retention.
+        """
+        try:
+            self._storage.delete([key])
+        except Exception:  # pylint: disable=broad-exception-caught
+            # The exemplar is already out of the gallery; a pass must not fail on this.
+            log.exception("could not delete a refused enrollment photo", extra={"key": key})
 
     def consolidate(self, now: datetime | None = None) -> ConsolidateResult:
         """Go back over unmatched faces and near-duplicate identities; safe to repeat."""
@@ -475,7 +490,7 @@ class FaceJobs:
         """Check uploaded exemplar photos from before the age check, and drop children's.
 
         Each photo is read from storage; an exemplar whose face looks like a
-        child's is deleted and the identity's page says why. A photo that
+        child's is deleted, with its photo, and the identity's page says why. A photo that
         cannot be read, or gives no age, is tried again by a later worker.
 
         Returns:
@@ -504,12 +519,15 @@ class FaceJobs:
                     continue
                 identity = embedding.identity
                 age = None if reading is None else reading.age
-                if self._refuse_child(session, identity, key, "enroll", age):
+                refused = self._refuse_child(session, identity, key, "enroll", age)
+                if refused:
                     session.delete(embedding)
                     dropped += 1
                 else:
                     embedding.age_checked = True
                 session.commit()
+            if refused:
+                self._discard_photo(key)
         return dropped
 
     def retry_unmatched(self, now: datetime | None = None) -> tuple[int, int]:
