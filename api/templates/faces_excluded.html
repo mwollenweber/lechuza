@@ -11,6 +11,7 @@
     <label>Smallest picture (px) <input type="text" name="min_side" value="{{ limits.min_side }}" inputmode="numeric"><small>shorter side of the face picture; the face is about 0.6 of it</small></label>
     <label>Least sharpness <input type="text" name="min_sharpness" value="{{ '%g' | format(limits.min_sharpness) }}" inputmode="decimal"><small>higher is stricter; smeared faces score under about 125, clear ones over 200</small></label>
     <label>Least sharpness, Nest <input type="text" name="nest_min_sharpness" value="{{ '%g' | format(limits.nest_min_sharpness) }}" inputmode="decimal"><small>for Nest cameras, whose pictures are softer: a fairly clear daylight face scores about 65, softer ones about 35, night smears under 15</small></label>
+    <label>Least sharpness, EarthCam <input type="text" name="earthcam_min_sharpness" value="{{ '%g' | format(limits.earthcam_min_sharpness) }}" inputmode="decimal"><small>for EarthCam cameras, whose compressed public streams are softer still: most usable faces score 15 to 65</small></label>
     <label>Least embedding length <input type="text" name="min_embedding" value="{{ '%g' | format(limits.min_embedding) }}" inputmode="decimal"><small>how much the model makes of the face; covered or turned-away faces score under about 16, typical ones 21</small></label>
     <button class="ok" type="submit">Save</button>
   </div>
@@ -33,7 +34,7 @@
     <td><span class="badge wrong">{{ reasons.get(why, why) }}</span>{% if ev.face.status == 'pending' %} <span class="stat">being checked again</span>{% endif %}</td>
     <td class="stat">
       {% if 'side' in q %}<span {% if why == 'small' %}style="color:var(--bad)"{% endif %}>picture <b>{{ q.side | int }}</b> px (limit {{ limits.min_side }})</span><br>{% endif %}
-      {% if 'sharpness' in q %}<span {% if why == 'blurry' %}style="color:var(--bad)"{% endif %}>sharpness <b>{{ '%.0f' | format(q.sharpness) }}</b> (limit {{ '%g' | format(limits.nest_min_sharpness if ev.camera and ev.camera.adapter == 'nest' else limits.min_sharpness) }})</span><br>{% endif %}
+      {% if 'sharpness' in q %}<span {% if why == 'blurry' %}style="color:var(--bad)"{% endif %}>sharpness <b>{{ '%.0f' | format(q.sharpness) }}</b> (limit {{ '%g' | format(sharpness_limit(limits, ev.camera.adapter if ev.camera else '')) }})</span><br>{% endif %}
       {% if 'embedding' in q %}<span {% if why == 'unclear' %}style="color:var(--bad)"{% endif %}>embedding <b>{{ '%.1f' | format(q.embedding) }}</b> (limit {{ '%g' | format(limits.min_embedding) }})</span>{% endif %}
       {% if not q %}not measured (from before the filter){% endif %}
     </td>
