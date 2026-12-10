@@ -1755,3 +1755,65 @@ OPSO, ICE or any other law enforcement agency, nor using the site for one.
 Not done: recording agreements on the server (who agreed, when, from which
 address), and refusing to send a page until its reader has agreed. Both
 need the proxy to let a visitor's answer through.
+
+## 2026-12-10 Police officers' prestige plates: FOP, commissioned, retired, fallen and K9
+
+The owner asked for the Louisiana Fraternal Order of Police plate to be
+researched and added to police detection, then for every other
+police-related plate as well.
+
+What the research found. The Office of Motor Vehicles'
+[special plates viewer](https://expresslane.dps.louisiana.gov/SpecialPlatesPublic/SpecialPlatesViewer.aspx)
+shows a sample of each plate and, in its list, the plate's two-letter
+prefix. It was read in a browser on 2026-12-10; its footer says 2011, so
+designs since then may differ. Five plates are about police:
+
+- Fraternal Order of Police (`FP`, four digits; motorcycle `FB`, three).
+  The FOP star at left, the prefix stacked F over P, FRATERNAL ORDER OF
+  POLICE along the bottom. R.S. 47:463.81 makes it available to members
+  who show a certificate of good standing, on passenger cars, pickups,
+  vans, recreational vehicles and motorcycles; $25 every two years goes to
+  the Louisiana FOP Foundation.
+- Commissioned Police Officer (`LO`): the Louisiana outline with a star,
+  LAW ENFORCEMENT OFFICER on a dark band.
+- Retired Law Officer (`RL`; motorcycle `RO`, three digits): RETIRED
+  stacked down the left edge, LAW OFFICER along the bottom, badges at right.
+- Family of Officer Killed (`PD`): GONE BUT NOT FORGOTTEN.
+- K9s4COPS (`CK`): SUPPORTING LAW ENFORCEMENT K9 UNITS. Open to anyone who
+  pays the fee.
+
+What was built on it.
+
+- `vision.govplates.OFFICER_PLATES` lists them; pairs of legend words name
+  a series (FRATERNAL with ORDER or POLICE, ENFORCEMENT with OFFICER, LAW
+  or RETIRED with OFFICER, GONE or NOT with FORGOTTEN, K9, UNITS or
+  SUPPORTING in pairs). One word never decides: POLICE, OFFICER or LAW
+  alone are on too many stickers. K9s4COPS is tried before the officer
+  plates because its legend says LAW ENFORCEMENT, and the commissioned
+  plate before the retired one because both say LAW and OFFICER.
+- The serial fits when it is the prefix and the series' digits. The two
+  prefix characters are compared in normalized form, because the plate OCR
+  may read O as 0; the digits are compared as read, since normalizing them
+  makes a vanity plate such as `BOB1` four digits. When the plate OCR drops
+  the stacked letters, the digits fit only if the text reader found the
+  prefix on the crop, as one line or as two letters one above the other:
+  four digits alone are every series' number. A read without its prefix is
+  still stored as the digits, so `FP1234` and `LO1234` read that way are
+  one plate to tags and search. LAW with OFFICER is on the commissioned
+  and the retired plate, so those words name the commissioned plate when
+  the serial is `LO` and the retired plate otherwise (review of PR 20).
+  Like a State Police plate, these make a
+  police sighting only when the serial fits: FOP and police plate frames
+  are common on ordinary plates. Such a plate is still named and tagged.
+- `alpr.government.police` now lists `fop`, `law_officer` and
+  `retired_law_officer` by default: an officer's own car, active or
+  retired. `fallen_officer` and `k9s4cops` are named and tagged only, since
+  the driver is a family member or a donor; a camera can add them. Reasons
+  are `fop_plate`, `officer_plate`, `retired_plate`, `fallen_plate` and
+  `k9_plate`; `not police` on a plate works as for public plates.
+- An edge with this change sends kinds an older API rejects, so the API
+  goes first.
+- Not done: tested on the viewer's sample images' legends as text, not on
+  camera footage or real plates. A motorcycle plate read without its
+  prefix is three digits, which `plate_rules` drops as too short before
+  the legend is read; only State Police serials get that second look.

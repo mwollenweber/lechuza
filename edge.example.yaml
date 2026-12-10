@@ -124,10 +124,12 @@ cameras:
         max_chars: 8
         require_digit: true    # set false if you expect all-letter vanity plates
         require_letter: false
-      government:              # State Police and public plates, told by the legend printed on the plate
+      government:              # State Police, public and officers' prestige plates, told by the legend on the plate
         enabled: true          # false loads no text reader in the plate worker
-        police: [state_police, public]   # kinds that make a police vehicle sighting; a public plate is on
-                               # every government vehicle, so drop `public` to tag those without calling them police
+        police: [state_police, public, fop, law_officer, retired_law_officer]
+                               # kinds that make a police vehicle sighting; a public plate is on every government
+                               # vehicle, so drop `public` to tag those without calling them police. Also named:
+                               # fallen_officer (an officer's family) and k9s4cops (a donor); add them to count them
         public_serial_alone: false   # true: six digits are a public plate with none of PUBLIC read beside them
         min_text_confidence: 0.5
         crop_width: 480        # narrower plate crops are enlarged before the legend is read
