@@ -275,6 +275,11 @@ class InsightFaceBackend:
             sess_options=session_options(threads),
         )
         self._app.prepare(ctx_id=-1, det_size=(det_size, det_size))
+        if with_embedding and "genderage" not in self._app.models:
+            # insightface skips a model file that is missing; without this one every
+            # age is unknown and children's faces would be matched like anyone's.
+            msg = f"the age model (genderage.onnx) is missing from the {MODEL_PACK} pack"
+            raise RuntimeError(msg)
 
     def detect(self, image: Frame) -> list[RawFace]:
         """Run SCRFD on ``image``."""
