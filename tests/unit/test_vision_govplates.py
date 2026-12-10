@@ -108,3 +108,60 @@ def test_legend_image_enlarges_small_crops_only() -> None:
     large = np.zeros((300, 600, 3), dtype=np.uint8)
     assert legend_image(large, 480) is large
     assert legend_image(np.zeros((0, 0, 3), dtype=np.uint8)).size == 0
+
+
+@pytest.mark.parametrize(
+    ("serial", "lines", "kind", "legend"),
+    [
+        ("FP1234", ["FRATERNAL ORDER OF POLICE"], "fop", "FRATERNAL ORDER OF POLICE"),
+        ("1234", ["FRATERNAL ORDER", "OF P0LICE"], "fop", "FRATERNAL ORDER OF POLICE"),
+        ("FB123", ["Louisiana", "FRATERNAL ORDER OF POLICE"], "fop", "FRATERNAL ORDER OF POLICE"),
+        ("LO1234", ["Law Enforcement Officer"], "law_officer", "LAW ENFORCEMENT OFFICER"),
+        ("L01234", ["LAW ENFORCEMENT", "OFFICER"], "law_officer", "LAW ENFORCEMENT OFFICER"),
+        ("RL1234", ["RETIRED", "LAW OFFICER"], "retired_law_officer", "RETIRED LAW OFFICER"),
+        ("R0123", ["LAW OFFICER"], "retired_law_officer", "RETIRED LAW OFFICER"),
+        ("PD1234", ["Gone But Not Forgotten"], "fallen_officer", "GONE BUT NOT FORGOTTEN"),
+        (
+            "CK1234",
+            ["K9's 4 COPS", "SUPPORTING LAW ENFORCEMENT K9 UNITS"],
+            "k9s4cops",
+            "SUPPORTING LAW ENFORCEMENT K9 UNITS",
+        ),
+    ],
+)
+def test_officer_plates_are_named_by_their_legend(
+    serial: str, lines: list[str], kind: str, legend: str
+) -> None:
+    found = classify_plate(serial, [_line(text) for text in lines])
+    assert found is not None
+    assert (found.kind, found.legend, found.evidence, found.serial_fits) == (
+        kind,
+        legend,
+        "legend",
+        True,
+    )
+    assert found.to_dict()["kind"] == kind
+
+
+def test_officer_plate_legend_beside_another_serial_does_not_fit() -> None:
+    # A Fraternal Order of Police frame round an ordinary plate.
+    framed = classify_plate("123ABC", [_line("FRATERNAL ORDER OF POLICE")])
+    assert framed is not None
+    assert (framed.kind, framed.serial_fits) == ("fop", False)
+    # Another series' prefix is not this one's.
+    wrong = classify_plate("CK1234", [_line("FRATERNAL ORDER OF POLICE")])
+    assert wrong is not None
+    assert wrong.serial_fits is False
+
+
+def test_one_word_of_an_officer_legend_is_not_enough() -> None:
+    for text in ("POLICE", "OFFICER", "LAW", "FORGOTTEN", "K9", "ORDER"):
+        assert classify_plate("FP1234", [_line(text)]) is None
+
+
+def test_officer_plate_confidence_is_its_weakest_word() -> None:
+    reads = [_line("FRATERNAL", 0.6), _line("ORDER OF POLICE", 0.9)]
+    found = classify_plate("FP1234", reads)
+    assert found is not None
+    assert found.confidence == 0.6
+    assert {line.text for line in found.lines} == {"FRATERNAL", "ORDER OF POLICE"}
