@@ -1,0 +1,439 @@
+"""What the admin health page reports: how the API, its database and the edge are doing.
+
+Three kinds of numbers, none of them about any one sighting:
+
+- Requests: how long the API took to answer, kept in memory for the last
+  few thousand requests (``RequestLog``). A request is filed under the
+  route that served it (``/plate/{raw}``), never its URL, so the log holds
+  no plate, name or search. The time includes any wait for a slot
+  (``api.admission``), since that is what the reader waited.
+- The process and its lanes: uptime, memory, threads, the connection
+  pool, and how full each lane is right now.
+- The database and the edge: sizes, how fresh each agent's and camera's
+  heartbeat is, how long sightings take to arrive, and the work waiting
+  for the face worker and the retention job.
+
+The request log lives in the API process, like the lanes' counts: the host
+runs one API process, and a restart starts the log again.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import platform
+import resource
+import sys
+import threading
+import time
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from sqlalchemy import func, select, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import QueuePool
+
+from api.models import Agent, Camera, Event, FaceMatch
+
+KEPT_REQUESTS = 5000
+"""Requests the log remembers; older ones fall off the end."""
+
+WINDOW_S = 300.0
+"""Seconds of requests the page's rates and timings cover."""
+
+SLOWEST_ROUTES = 12
+"""Routes listed, slowest first."""
+
+STALE_S = 300.0
+"""Seconds without a heartbeat before an agent or a running camera is shown as late.
+
+An edge sends one every minute (``edge.config``), so this is five missed.
+"""
+
+LARGEST_TABLES = 12
+
+NO_ROUTE = "(no route)"
+"""Filed under this: a request refused before it reached a route, or a path no route serves."""
+
+
+@dataclass(frozen=True)
+class Timings:
+    """How a set of requests went: how many, how fast, and how many failed."""
+
+    count: int = 0
+    per_minute: float = 0.0
+    median_ms: float = 0.0
+    p95_ms: float = 0.0
+    p99_ms: float = 0.0
+    slowest_ms: float = 0.0
+    errors: int = 0
+    """Answered 5xx, other than the 503 of a full lane."""
+    refused: int = 0
+    """Answered 429 (over a rate) or 503 (a full lane, or counts not ready)."""
+
+
+@dataclass(frozen=True)
+class RouteTimings:
+    """One route's requests within the window."""
+
+    route: str
+    count: int
+    median_ms: float
+    p95_ms: float
+    slowest_ms: float
+    errors: int
+
+
+def _percentile(ordered: list[float], share: float) -> float:
+    """The value ``share`` of the way up an ascending list (nearest rank); 0 for an empty one."""
+    if not ordered:
+        return 0.0
+    return ordered[min(len(ordered) - 1, max(0, math.ceil(share * len(ordered)) - 1))]
+
+
+def _is_error(status: int) -> bool:
+    return status >= 500 and status != 503
+
+
+def _is_refused(status: int) -> bool:
+    return status in {429, 503}
+
+
+class RequestLog:
+    """The last ``kept`` requests: when each ended, its route, its status and how long it took.
+
+    Written from the event loop and read from a worker thread, so both
+    take the lock. Memory is bounded by ``kept``.
+
+    Args:
+        kept: Requests remembered.
+        clock: Seconds that only go forward, for tests.
+    """
+
+    def __init__(
+        self, *, kept: int = KEPT_REQUESTS, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        self._clock = clock
+        self._served: deque[tuple[float, str, int, float]] = deque(maxlen=kept)
+        self._lock = threading.Lock()
+        self.total = 0
+        """Requests since the process started."""
+        self.errors = 0
+        self.refused = 0
+
+    def record(self, route: str | None, status: int, seconds: float) -> None:
+        """File one answered request under its route."""
+        with self._lock:
+            self._served.append((self._clock(), route or NO_ROUTE, status, seconds))
+            self.total += 1
+            self.errors += _is_error(status)
+            self.refused += _is_refused(status)
+
+    def _within(self, window_s: float) -> list[tuple[float, str, int, float]]:
+        oldest = self._clock() - window_s
+        with self._lock:
+            return [served for served in self._served if served[0] >= oldest]
+
+    def timings(self, window_s: float = WINDOW_S) -> Timings:
+        """How the requests of the last ``window_s`` seconds went."""
+        served = self._within(window_s)
+        took = sorted(seconds * 1000 for _, _, _, seconds in served)
+        return Timings(
+            count=len(served),
+            per_minute=len(served) * 60 / window_s,
+            median_ms=_percentile(took, 0.5),
+            p95_ms=_percentile(took, 0.95),
+            p99_ms=_percentile(took, 0.99),
+            slowest_ms=took[-1] if took else 0.0,
+            errors=sum(_is_error(status) for _, _, status, _ in served),
+            refused=sum(_is_refused(status) for _, _, status, _ in served),
+        )
+
+    def routes(self, window_s: float = WINDOW_S, top: int = SLOWEST_ROUTES) -> list[RouteTimings]:
+        """The routes of the last ``window_s`` seconds, the slowest (by 95th percentile) first."""
+        by_route: dict[str, list[tuple[int, float]]] = {}
+        for _, route, status, seconds in self._within(window_s):
+            by_route.setdefault(route, []).append((status, seconds * 1000))
+        rows = []
+        for route, served in by_route.items():
+            took = sorted(ms for _, ms in served)
+            rows.append(
+                RouteTimings(
+                    route=route,
+                    count=len(served),
+                    median_ms=_percentile(took, 0.5),
+                    p95_ms=_percentile(took, 0.95),
+                    slowest_ms=took[-1],
+                    errors=sum(_is_error(status) for status, _ in served),
+                )
+            )
+        rows.sort(key=lambda r: (-r.p95_ms, r.route))
+        return rows[:top]
+
+
+@dataclass(frozen=True)
+class Process:
+    """The API process and the host it runs on."""
+
+    started_at: datetime
+    uptime_s: float
+    python: str
+    threads: int
+    memory_mb: float | None
+    """Memory in use now; ``None`` where the host does not say (not Linux)."""
+    peak_memory_mb: float
+    cpus: int
+    load: tuple[float, float, float] | None
+    """Load averages over 1, 5 and 15 minutes; ``None`` where the host has none."""
+
+
+def _memory_mb() -> float | None:
+    """Resident memory from ``/proc``, which only Linux has."""
+    try:
+        pages = int(Path("/proc/self/statm").read_text(encoding="ascii").split()[1])
+    except OSError, ValueError, IndexError:
+        return None
+    return pages * os.sysconf("SC_PAGE_SIZE") / 2**20
+
+
+def process(started_at: datetime) -> Process:
+    """The process's uptime, memory and threads, and the host's load.
+
+    Args:
+        started_at: When the application was built.
+    """
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    # Kilobytes on Linux, bytes on macOS.
+    peak_mb = peak / 2**20 if sys.platform == "darwin" else peak / 2**10
+    try:
+        load: tuple[float, float, float] | None = os.getloadavg()
+    except OSError:
+        load = None
+    return Process(
+        started_at=started_at,
+        uptime_s=(datetime.now(tz=UTC) - started_at).total_seconds(),
+        python=platform.python_version(),
+        threads=threading.active_count(),
+        memory_mb=_memory_mb(),
+        peak_memory_mb=peak_mb,
+        cpus=os.cpu_count() or 1,
+        load=load,
+    )
+
+
+@dataclass(frozen=True)
+class Pool:
+    """The API's database connections: how many are out, of how many it may open."""
+
+    in_use: int
+    idle: int
+    limit: int
+
+
+def pool(engine: Engine) -> Pool | None:
+    """The engine's connection pool, or ``None`` for a pool that keeps no counts."""
+    queue = engine.pool
+    if not isinstance(queue, QueuePool):
+        return None
+    # The pool's own limit: its size plus the overflow it may open (private, but
+    # the only place the limit is; -1 means no limit).
+    overflow = int(getattr(queue, "_max_overflow", 0))
+    return Pool(
+        in_use=queue.checkedout(),
+        idle=queue.checkedin(),
+        limit=queue.size() + max(overflow, 0),
+    )
+
+
+@dataclass(frozen=True)
+class Table:
+    """One table's size on disk, indexes included, and about how many rows it holds."""
+
+    name: str
+    rows: int
+    """Postgres's own estimate, kept current by autovacuum; not an exact count."""
+    megabytes: float
+
+
+@dataclass(frozen=True)
+class Database:
+    """Postgres as the API sees it."""
+
+    ping_ms: float
+    """Round trip of a query that reads nothing."""
+    version: str
+    migration: str
+    megabytes: float
+    connections: int
+    """Every connection to this database: the API's, the worker's and any other."""
+    tables: list[Table]
+
+
+def database(session: Session) -> Database:
+    """Sizes and a round-trip time, read with the request's session."""
+    began = time.monotonic()
+    session.execute(text("SELECT 1"))
+    ping_ms = (time.monotonic() - began) * 1000
+    version, megabytes, connections = session.execute(
+        text(
+            "SELECT current_setting('server_version'),"
+            " pg_database_size(current_database()) / 1048576.0,"
+            " (SELECT count(*) FROM pg_stat_activity WHERE datname = current_database())"
+        )
+    ).one()
+    migration = session.scalar(text("SELECT version_num FROM alembic_version LIMIT 1"))
+    tables = session.execute(
+        text(
+            "SELECT relname, n_live_tup, pg_total_relation_size(relid) / 1048576.0"
+            " FROM pg_stat_user_tables"
+            " ORDER BY pg_total_relation_size(relid) DESC, relname LIMIT :top"
+        ),
+        {"top": LARGEST_TABLES},
+    )
+    return Database(
+        ping_ms=ping_ms,
+        version=str(version),
+        migration=str(migration or ""),
+        megabytes=float(megabytes),
+        connections=int(connections),
+        tables=[Table(str(name), int(rows), float(size)) for name, rows, size in tables],
+    )
+
+
+@dataclass(frozen=True)
+class AgentHealth:
+    """One edge agent and how long ago it last reported."""
+
+    agent_id: str
+    name: str
+    version: str
+    last_seen_at: datetime | None
+    late: bool
+
+
+@dataclass(frozen=True)
+class CameraHealth:
+    """One camera: its heartbeat, its newest sighting, and its last day's work."""
+
+    camera_id: str
+    name: str
+    enabled: bool
+    last_seen_at: datetime | None
+    late: bool
+    """Enabled, and no heartbeat for ``STALE_S`` seconds or ever."""
+    last_sighting_at: datetime | None
+    sightings_24h: int
+
+
+@dataclass(frozen=True)
+class Ingest:
+    """Sightings arriving from the edge, and the work they leave waiting."""
+
+    last_hour: int
+    last_day: int
+    median_delay_s: float | None
+    """Seconds from the end of a sighting to its being stored, over the last day's;
+    ``None`` with none stored. A backfill stores old sightings and raises it."""
+    p95_delay_s: float | None
+    faces_pending: int
+    """Faces the worker has not looked at yet."""
+    oldest_pending_at: datetime | None
+    overdue: int
+    """Sightings past their expiry that the retention job has not deleted yet."""
+    agents: list[AgentHealth]
+    cameras: list[CameraHealth]
+
+
+def _late(last_seen_at: datetime | None, now: datetime) -> bool:
+    return last_seen_at is None or (now - last_seen_at).total_seconds() > STALE_S
+
+
+def ingest(session: Session, *, now: datetime | None = None) -> Ingest:
+    """What arrived in the last hour and day, per camera, and what is still waiting.
+
+    Every count is of sightings by the time they were seen, which is what
+    the indexes are on; none scans the whole table.
+
+    Args:
+        session: The request's database session.
+        now: The moment to count back from, for tests.
+    """
+    now = now or datetime.now(tz=UTC)
+    day_ago = now - timedelta(days=1)
+    delay = func.extract("epoch", Event.created_at - Event.ended_at)
+    last_hour, last_day, median, p95 = session.execute(
+        select(
+            func.count().filter(Event.started_at >= now - timedelta(hours=1)),
+            func.count(),
+            func.percentile_cont(0.5).within_group(delay),
+            func.percentile_cont(0.95).within_group(delay),
+        ).where(Event.started_at >= day_ago)
+    ).one()
+    pending, oldest = session.execute(
+        select(func.count(), func.min(FaceMatch.created_at)).where(FaceMatch.status == "pending")
+    ).one()
+    overdue = session.scalar(select(func.count()).where(Event.expires_at < now))
+    newest = (
+        select(func.max(Event.started_at))
+        .where(Event.camera_id == Camera.id)
+        .correlate(Camera)
+        .scalar_subquery()
+    )
+    in_day = (
+        select(func.count())
+        .where(Event.camera_id == Camera.id, Event.started_at >= day_ago)
+        .correlate(Camera)
+        .scalar_subquery()
+    )
+    cameras = session.execute(
+        select(Camera.id, Camera.name, Camera.enabled, Camera.last_seen_at, newest, in_day)
+        .where(Camera.deleted_at.is_(None))
+        .order_by(Camera.id)
+    )
+    agents = session.execute(
+        select(Agent.id, Agent.name, Agent.version, Agent.last_seen_at).order_by(Agent.id)
+    )
+    return Ingest(
+        last_hour=int(last_hour),
+        last_day=int(last_day),
+        median_delay_s=float(median) if median is not None else None,
+        p95_delay_s=float(p95) if p95 is not None else None,
+        faces_pending=int(pending),
+        oldest_pending_at=oldest,
+        overdue=int(overdue or 0),
+        agents=[
+            AgentHealth(str(i), str(name), str(version), seen, _late(seen, now))
+            for i, name, version, seen in agents
+        ],
+        cameras=[
+            CameraHealth(
+                camera_id=str(i),
+                name=str(name) or str(i),
+                enabled=bool(enabled),
+                last_seen_at=seen,
+                late=bool(enabled) and _late(seen, now),
+                last_sighting_at=last,
+                sightings_24h=int(count or 0),
+            )
+            for i, name, enabled, seen, last, count in cameras
+        ],
+    )
+
+
+def duration(seconds: float) -> str:
+    """A length of time in its two largest units: ``3d 4h``, ``2h 5m``, ``41s``."""
+    whole = max(0, int(seconds))
+    days, rest = divmod(whole, 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes, secs = divmod(rest, 60)
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m {secs}s"
+    return f"{secs}s"

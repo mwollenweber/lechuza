@@ -47,6 +47,7 @@ import math
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
@@ -121,13 +122,33 @@ class BusyError(Exception):
     """The lane is full and so is its queue."""
 
 
+@dataclass(frozen=True)
+class LaneLoad:
+    """A lane at one moment, for the admin health page (``api.health``)."""
+
+    slots: int
+    busy: int
+    """Requests holding a slot."""
+    waiting: int
+    max_waiting: int
+    refused: int
+    """Requests turned away since the process started: the queue was full or the wait ran out."""
+
+
 class Lane:
     """A fixed number of slots with a bounded queue behind them."""
 
     def __init__(self, slots: int, max_waiting: int) -> None:
         self._slots = asyncio.Semaphore(slots)
+        self._size = slots
         self._max_waiting = max_waiting
         self._waiting = 0
+        self._busy = 0
+        self._refused = 0
+
+    def load(self) -> LaneLoad:
+        """How full the lane is now, and how many requests it has refused since the start."""
+        return LaneLoad(self._size, self._busy, self._waiting, self._max_waiting, self._refused)
 
     @asynccontextmanager
     async def admit(self, max_wait_s: float | None = None) -> AsyncIterator[None]:
@@ -140,17 +161,21 @@ class Lane:
             BusyError: Every slot is taken and the queue is full, or the wait ran out.
         """
         if self._slots.locked() and self._waiting >= self._max_waiting:
+            self._refused += 1
             raise BusyError
         self._waiting += 1
         try:
             await asyncio.wait_for(self._slots.acquire(), max_wait_s)
         except TimeoutError:
+            self._refused += 1
             raise BusyError from None
         finally:
             self._waiting -= 1
+        self._busy += 1
         try:
             yield
         finally:
+            self._busy -= 1
             self._slots.release()
 
 
@@ -236,6 +261,15 @@ class Gate:
         self.frame_rate = RateLimiter(FRAME_BURST, FRAME_PER_SECOND)
         self.frames_everyone = RateLimiter(FRAMES_EVERYONE_BURST, FRAMES_EVERYONE_PER_SECOND)
         self.agent_denied = RateLimiter(AGENT_DENIED_BURST, AGENT_DENIED_PER_SECOND)
+
+    def loads(self) -> dict[str, LaneLoad]:
+        """Each lane's load now, by what it carries."""
+        return {
+            "edge agents": self.agent_lane.load(),
+            "pages": self.ui_lane.load(),
+            "visitors' images": self.image_lane.load(),
+            "accounts' thumbnails": self.account_image_lane.load(),
+        }
 
     def _path_rates(self, path: str, address: str) -> list[tuple[RateLimiter, str]]:
         """The tighter buckets a page request also spends from, with their keys."""
