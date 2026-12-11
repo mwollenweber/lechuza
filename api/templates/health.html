@@ -116,15 +116,76 @@
   <h2>Edge agents</h2>
   {% if not ingest.agents %}<div class="empty">No agents yet.</div>{% else %}
   <div class="scroll"><table>
-    <tr><th>agent</th><th>version</th><th>last heartbeat</th></tr>
+    <tr><th>agent</th><th>version</th><th>last heartbeat</th><th>self-check</th></tr>
     {% for a in ingest.agents %}
-    <tr><td>{{ a.name or a.agent_id }}</td><td class="mono">{{ a.version or '–' }}</td><td class="{{ 'bad' if a.late else '' }}">{{ when(a.last_seen_at) }}{% if a.late %} · late{% endif %}</td></tr>
+    {% set r = a.report %}
+    <tr><td>{% if r %}<a href="#agent-{{ a.agent_id }}">{{ a.name or a.agent_id }}</a>{% else %}{{ a.name or a.agent_id }}{% endif %}</td><td class="mono">{{ a.version or '–' }}</td><td class="{{ 'bad' if a.late else '' }}">{{ when(a.last_seen_at) }}{% if a.late %} · late{% endif %}</td>
+      <td class="{{ 'bad' if r and r.status == 'failing' else '' }}">{% if not r %}<span class="stat">not reported</span>{% else %}{{ r.status }}{% if a.report_late %} <span class="stat">(stale)</span>{% endif %}{% endif %}</td></tr>
     {% endfor %}
   </table></div>
   {% endif %}
-  <p class="note">An edge sends a heartbeat every minute; one is late after {{ stale_min }} minutes without. A disabled camera is not expected to report.</p>
+  <p class="note">An edge sends a heartbeat every minute; one is late after {{ stale_min }} minutes without. A disabled camera is not expected to report. The self-check is the edge watchdog's last verdict, from the health report its heartbeat carries; an edge older than that report sends none.</p>
 </section>
 </div>
+
+{% for a in ingest.agents if a.report %}
+{% set r = a.report %}{% set h = r.host %}
+<section class="card" id="agent-{{ a.agent_id }}">
+  <h2>Edge {{ a.name or a.agent_id }} <span class="stat">· reported {{ when(a.report_at) }}{% if a.report_late %} · stale{% endif %} · {{ h.platform or 'unknown host' }}{% if h.python %} · Python {{ h.python }}{% endif %}</span></h2>
+  <section class="hero">
+    <div><div class="n {{ 'bad' if r.status == 'failing' else ('ok' if r.status == 'ok' else '') }}">{{ r.status }}</div><div class="k">watchdog self-check</div></div>
+    <div><div class="n">{{ duration(r.uptime_s) }}</div><div class="k">agent up</div></div>
+    <div><div class="n">{% if h.process_cpu_percent is not none %}{{ '%.0f' % h.process_cpu_percent }}%{% else %}–{% endif %}</div><div class="k">agent CPU, of one core{% if h.load %} · load {{ '%.2f' % h.load[0] }} on {{ h.cpus }}{% endif %}</div></div>
+    <div><div class="n {{ 'warn' if h.memory_available_mb is not none and h.memory_total_mb and h.memory_available_mb < h.memory_total_mb * 0.1 else '' }}">{% if h.memory_available_mb is not none %}{{ mb(h.memory_available_mb) }}{% else %}–{% endif %}</div><div class="k">memory free{% if h.memory_total_mb %} of {{ mb(h.memory_total_mb) }}{% endif %}{% if h.process_memory_mb is not none %} · agent {{ mb(h.process_memory_mb) }}{% endif %}</div></div>
+    <div><div class="n {{ 'warn' if h.disk_free_gb is not none and h.disk_total_gb and h.disk_free_gb < h.disk_total_gb * 0.1 else '' }}">{% if h.disk_free_gb is not none %}{{ '%.1f' % h.disk_free_gb }} GB{% else %}–{% endif %}</div><div class="k">disk free{% if h.disk_total_gb %} of {{ '%.0f' % h.disk_total_gb }} GB{% endif %}</div></div>
+    <div><div class="n {{ 'warn' if r.uplink.pending else '' }}">{{ r.uplink.pending }}</div><div class="k">sightings waiting to send · {{ r.uplink.sent }} sent, {{ r.uplink.failed }} failed tries</div></div>
+    <div><div class="n {{ 'warn' if r.errors_recent else '' }}">{{ r.errors_recent }}</div><div class="k">errors logged recently</div></div>
+    <div><div class="n {{ 'warn' if r.alerts.failed else '' }}">{{ r.alerts.delivered }}</div><div class="k">alerts delivered · {{ r.alerts.failed }} dropped</div></div>
+  </section>
+  {% if r.problems %}<ul>{% for p in r.problems %}<li class="mono">{{ p }}</li>{% endfor %}</ul>{% endif %}
+  {% if r.cameras %}
+  <div class="scroll"><table>
+    <tr><th>camera</th><th>stream</th><th>connected</th><th class="num">frames/s</th><th class="num">newest frame</th><th class="num">reconnects</th><th>analysis: time per frame</th></tr>
+    {% for c in r.cameras %}
+    {% for s in (c.streams or [none]) %}
+    <tr>
+      {% if loop.first %}<td rowspan="{{ c.streams | length or 1 }}"><a href="/camera/{{ c.id }}">{{ c.id }}</a>{% if c.enabled == false %} <span class="stat">(disabled)</span>{% endif %}{% if c.hung_restarts %} <span class="stat">· {{ c.hung_restarts }} wedged</span>{% endif %}</td>{% endif %}
+      {% if s %}
+      <td class="mono">{{ s.stream }}</td>
+      <td class="{{ '' if s.connected else 'bad' }}">{{ 'yes' if s.connected else 'no' }}</td>
+      <td class="num">{{ '%.1f' % s.fps }}</td>
+      <td class="num {{ 'warn' if s.last_frame_age_s is not none and s.last_frame_age_s > 30 else '' }}">{% if s.last_frame_age_s is not none %}{{ duration(s.last_frame_age_s) }} ago{% else %}none yet{% endif %}</td>
+      <td class="num">{{ s.reconnects }}</td>
+      {% else %}<td colspan="5"><span class="stat">no stream open</span></td>{% endif %}
+      {% if loop.first %}<td rowspan="{{ c.streams | length or 1 }}">{% for an in c.analysis %}<span class="{{ 'bad' if an.ready == -1 else '' }}">{{ an.kind }} {% if an.ready == -1 %}failed{% elif an.ready == 0 %}loading{% elif an.inference_ms is not none %}{{ ms(an.inference_ms) }}{% endif %}</span>{% if not loop.last %} · {% endif %}{% endfor %}</td>{% endif %}
+    </tr>
+    {% endfor %}
+    {% endfor %}
+  </table></div>
+  {% endif %}
+  {% set cfg = r.config %}
+  {% if cfg %}
+  <h3>Settings{% if cfg.fingerprint %} <span class="stat">· fingerprint <span class="mono">{{ cfg.fingerprint }}</span></span>{% endif %}</h3>
+  <table>
+    <tr><td>heartbeat</td><td class="num">{% if cfg.heartbeat_s %}every {{ duration(cfg.heartbeat_s) }}{% else %}–{% endif %}</td></tr>
+    {% if cfg.watchdog %}<tr><td>watchdog</td><td class="num">{% if cfg.watchdog.on %}on · restarts after {{ duration(cfg.watchdog.no_frames_s or 0) }} without frames or {{ cfg.watchdog.error_limit }} errors{% else %}off{% endif %}</td></tr>{% endif %}
+    <tr><td>alert channels</td><td class="num">{{ cfg.alerts | join(', ') or 'none' }}</td></tr>
+    <tr><td>thumbnails · log level · metrics</td><td class="num">{{ cfg.thumbnails or '–' }} · {{ cfg.log_level or '–' }} · {{ 'on' if cfg.metrics else 'off' }}</td></tr>
+  </table>
+  {% if cfg.cameras %}
+  <div class="scroll"><table>
+    <tr><th>camera</th><th>adapter</th><th>from</th><th>running</th><th>analytics</th><th>analysis: stream, every nth frame</th><th>fingerprint</th></tr>
+    {% for c in cfg.cameras %}
+    <tr><td class="mono">{{ c.id }}</td><td>{{ c.adapter }}</td><td>{{ c.source }}</td><td>{{ 'yes' if c.running else 'no' }}</td><td>{{ c.analytics | join(', ') or 'none' }}</td>
+      <td>{% for kind, d in c.detectors.items() if d.on %}{{ kind }} {{ d.stream }}/{{ d.every_nth_frame }}{% if d.model %} <span class="stat">{{ d.model }}</span>{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}</td>
+      <td class="mono">{{ c.fingerprint }}</td></tr>
+    {% endfor %}
+  </table></div>
+  {% endif %}
+  <p class="note">The edge sends what each setting is, never an address, password, key or URL. A fingerprint changes when anything in that config changes, secrets' variable names included, so two edges or two days can be compared without the config leaving the host.</p>
+  {% endif %}
+</section>
+{% endfor %}
 
 <section class="card">
   <h2>Database <span class="stat">· Postgres {{ database.version }} · migration {{ database.migration }}</span></h2>

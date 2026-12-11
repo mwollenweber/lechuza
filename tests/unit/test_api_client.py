@@ -334,3 +334,58 @@ def test_the_edge_and_the_api_name_a_vehicles_other_pictures_alike() -> None:
     assert MORE_IMAGES == EDGE_PICTURES == API_PICTURES
     assert set(MORE_IMAGES) <= accepted
     assert set(MORE_IMAGES) <= IMAGE_NAMES
+
+
+def test_heartbeat_carries_the_health_report(
+    tmp_path: Path, api: tuple[FakeApi, ApiClient]
+) -> None:
+    fake, client = api
+    uplink = Uplink(
+        client, EventSpool(tmp_path), {"name": "t"}, list, health=lambda: {"status": "ok"}
+    )
+    uplink._heartbeat()  # pylint: disable=protected-access
+    assert fake.heartbeats[-1]["health"] == {"status": "ok"}
+    # A report that could not be built leaves the field out.
+    uplink = Uplink(client, EventSpool(tmp_path), {"name": "t"}, list, health=lambda: None)
+    uplink._heartbeat()  # pylint: disable=protected-access
+    assert "health" not in fake.heartbeats[-1]
+
+
+def test_an_api_that_refuses_the_health_report_gets_heartbeats_without_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LECHUZA_AGENT_KEY", "k")
+    sent: list[dict[str, object]] = []
+
+    def old_api(request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/v1/agent/heartbeat":
+            return httpx.Response(404)
+        body = json.loads(request.content)
+        if "health" in body:
+            return httpx.Response(422)  # extra="forbid" before the report existed
+        sent.append(body)
+        return httpx.Response(200, json={"agent_id": "default", "cameras": 0})
+
+    client = ApiClient("http://api", client=httpx.Client(transport=httpx.MockTransport(old_api)))
+    now = [0.0]
+    built: list[int] = []
+
+    def report() -> dict[str, object]:
+        built.append(1)
+        return {"status": "ok"}
+
+    uplink = Uplink(
+        client, EventSpool(tmp_path), {"name": "t"}, list, health=report, clock=lambda: now[0]
+    )
+    uplink._heartbeat()  # pylint: disable=protected-access
+    assert len(sent) == 1
+    assert uplink.stats().heartbeats == 1
+    # For an hour the report is not even built; then it is tried again.
+    now[0] = 600.0
+    uplink._heartbeat()  # pylint: disable=protected-access
+    assert len(built) == 1
+    assert len(sent) == 2
+    now[0] = 3700.0
+    uplink._heartbeat()  # pylint: disable=protected-access
+    assert len(built) == 2
+    assert len(sent) == 3
