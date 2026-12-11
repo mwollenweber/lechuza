@@ -144,3 +144,13 @@ def test_the_banner_asks_for_the_version_the_license_file_carries() -> None:
     text = terms.text()
     assert text is not None
     assert text.splitlines()[:2] == ["Lechuza Community License", f"Version {terms.VERSION}"]
+
+
+def test_the_license_bars_the_named_parties_and_their_people() -> None:
+    text = terms.text()
+    assert text is not None
+    flat = " ".join(text.split())
+    for party in ("Project NOLA", "Flock Safety", "LA-SAFE", "Homeland Security", "Bryan Lagarde"):
+        assert party in flat
+    assert '"Prohibited Party" means a Law Enforcement Agency, a Named Party,' in flat
+    assert "Every employee, agent and contractor of a Named Party is a Prohibited Party" in flat

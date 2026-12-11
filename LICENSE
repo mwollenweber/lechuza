@@ -1,5 +1,5 @@
 Lechuza Community License
-Version 1.0
+Version 1.1
 
 Required Notice: Copyright (c) 2026 Matthew Wollenweber. Lechuza:
 https://github.com/mwollenweber/lechuza
@@ -15,7 +15,9 @@ noncommercial purposes, as long as you credit its author and pass on
 these same terms. You may not use it to make money, and no police
 department, sheriff's office, immigration agency or other law
 enforcement agency may use it, nor anyone working for one or supplying
-one with it or with what it produces.
+one with it or with what it produces. Nor may Project NOLA, Flock
+Safety, LA-SAFE, the Department of Homeland Security or Bryan Lagarde,
+nor any of their employees, agents or contractors.
 
 The numbered sections below are the license. Where this summary and the
 sections disagree, the sections govern.
@@ -115,11 +117,26 @@ sections disagree, the sections govern.
     (i) the City of New Orleans Real-Time Crime Center, and any
         office of the City of New Orleans while operating it.
 
-1.10 "Acting For" a Law Enforcement Agency means doing any of the
-    following:
-    (a) acting as its officer, deputy, agent, employee, reserve or
-        auxiliary member, task force member, detailee, liaison officer
-        or volunteer, in that capacity;
+1.10 "Named Party" means each of the following, whether or not it is
+    also a Law Enforcement Agency:
+    (a) Project NOLA, the camera network operated in and around New
+        Orleans under that name, and every organization that owns,
+        operates or manages it;
+    (b) Flock Group Inc., doing business as Flock Safety, and every
+        parent, subsidiary and affiliate of it;
+    (c) the Louisiana State Analytical and Fusion Exchange (LA-SAFE);
+    (d) the United States Department of Homeland Security, and every
+        component, office and agency within it;
+    (e) Bryan Lagarde, and every organization that Bryan Lagarde owns,
+        directs, controls or acts for; and
+    (f) any successor of, or renamed, reorganized or merged form of,
+        a body described above.
+
+1.11 "Acting For" a Law Enforcement Agency or a Named Party means doing
+    any of the following:
+    (a) acting as its officer, director, member, deputy, agent,
+        employee, reserve or auxiliary member, task force member,
+        detailee, liaison officer or volunteer, in that capacity;
     (b) acting as its contractor, subcontractor, vendor, consultant
         or grantee, in connection with that relationship;
     (c) operating the Software, or providing Output, on its behalf, at
@@ -128,11 +145,13 @@ sections disagree, the sections govern.
         with the Software, a Modified Version, access to either, or
         any Output, whether for payment or not.
 
-1.11 "Prohibited Party" means a Law Enforcement Agency, or any
-    individual or organization while Acting For a Law Enforcement
-    Agency.
+1.12 "Prohibited Party" means a Law Enforcement Agency, a Named Party,
+    or any individual or organization while Acting For a Law
+    Enforcement Agency or a Named Party. Every employee, agent and
+    contractor of a Named Party is a Prohibited Party, whether or not
+    acting in that capacity at the time.
 
-1.12 "Including" means "including without limitation".
+1.13 "Including" means "including without limitation".
 
 2. License grant
 
@@ -167,7 +186,7 @@ sections disagree, the sections govern.
     granted by anyone else under this license.
 
 3.2 You may not Use the Software, a Modified Version or Output while
-    Acting For a Law Enforcement Agency, and You may not knowingly
+    Acting For a Law Enforcement Agency or a Named Party, and You may not knowingly
     give, sell, share or make available the Software, a Modified
     Version, access to either, or Output, to a Prohibited Party.
 
