@@ -62,10 +62,12 @@ def _recount_after_change(
 
 
 def _keeps_counts(request: Request) -> None:
-    """Leave the kept counts be: the route changes nothing they are counted from.
+    """Leave the kept counts be: the route changes nothing they name.
 
     For what an administrator does many times in a row (verdicts, tags),
     so that working through the timeline does not cost a recount a click.
+    A police verdict does change the stats page's police counts, which
+    name no sighting; they follow within ``api.stats.FRESH_S`` seconds.
     """
     request.state.recount = False
 
