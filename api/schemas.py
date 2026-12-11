@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -57,12 +57,155 @@ class AgentIn(BaseModel):
 
 
 class Heartbeat(BaseModel):
-    """Body of ``POST /v1/agent/heartbeat``."""
+    """Body of ``POST /v1/agent/heartbeat``.
+
+    ``health`` is read on its own with :class:`AgentHealthIn` once the
+    cameras are registered: a report of the wrong shape is dropped, never
+    the heartbeat.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     agent: AgentIn = AgentIn()
     cameras: list[CameraIn]
+    health: dict[str, Any] | None = None
+
+
+MAX_HEALTH_BYTES = 64 * 1024
+"""Largest health report stored; a larger one is dropped."""
+_HEALTH_TEXT = 300
+
+
+class _Report(BaseModel):
+    """Part of a health report.
+
+    Fields this API does not know are ignored, so a newer edge's report is still read.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+
+class HostHealthIn(_Report):
+    """The edge host and the agent's process."""
+
+    platform: str = Field(default="", max_length=128)
+    python: str = Field(default="", max_length=32)
+    cpus: int = Field(default=0, ge=0)
+    load: list[float] | None = Field(default=None, max_length=3)
+    memory_total_mb: float | None = None
+    memory_available_mb: float | None = None
+    process_memory_mb: float | None = None
+    process_cpu_percent: float | None = None
+    disk_total_gb: float | None = None
+    disk_free_gb: float | None = None
+
+
+class StreamHealthIn(_Report):
+    """One of a camera's streams."""
+
+    stream: str = Field(max_length=16)
+    connected: bool = False
+    fps: float = 0.0
+    last_frame_age_s: float | None = None
+    reconnects: int = 0
+    frames: int = 0
+
+
+class AnalysisHealthIn(_Report):
+    """One kind of analysis on a camera: detection, alpr, face, police, personnel."""
+
+    kind: str = Field(max_length=32)
+    ready: int | None = None
+    """1 loaded, 0 loading, -1 failed."""
+    inference_ms: float | None = None
+    frames_analysed: int | None = None
+    events: int | None = None
+
+
+class CameraHealthIn(_Report):
+    """How one camera on the edge is doing."""
+
+    id: str = Field(max_length=64)
+    enabled: bool | None = None
+    hung_restarts: int = 0
+    streams: list[StreamHealthIn] = Field(default_factory=list, max_length=4)
+    analysis: list[AnalysisHealthIn] = Field(default_factory=list, max_length=12)
+
+
+class CountsIn(_Report):
+    """Counters of the uplink or the alert dispatcher."""
+
+    pending: int = 0
+    sent: int = 0
+    queued: int = 0
+    delivered: int = 0
+    failed: int = 0
+
+
+class DetectorSettingsIn(_Report):
+    """How one kind of analysis is set on a camera."""
+
+    on: bool = False
+    stream: str = Field(default="", max_length=16)
+    every_nth_frame: int | None = None
+    model: str = Field(default="", max_length=128)
+
+
+class CameraSettingsIn(_Report):
+    """What a camera on the edge is set to do; no address, URL or secret."""
+
+    id: str = Field(max_length=64)
+    adapter: str = Field(default="", max_length=16)
+    source: str = Field(default="", max_length=16)
+    running: bool = False
+    main_stream: str = Field(default="", max_length=32)
+    analytics: list[str] = Field(default_factory=list, max_length=8)
+    retention_days: int | None = None
+    detectors: dict[str, DetectorSettingsIn] = Field(default_factory=dict, max_length=12)
+    fingerprint: str = Field(default="", max_length=64)
+
+
+class WatchdogSettingsIn(_Report):
+    """The edge watchdog's thresholds."""
+
+    on: bool = False
+    no_frames_s: float | None = None
+    error_limit: int | None = None
+    window_s: float | None = None
+
+
+class EdgeSettingsIn(_Report):
+    """The settings in force on an edge, with a fingerprint of its whole config."""
+
+    fingerprint: str = Field(default="", max_length=64)
+    heartbeat_s: float | None = None
+    thumbnails: str = Field(default="", max_length=32)
+    metrics: bool | None = None
+    log_level: str = Field(default="", max_length=16)
+    watchdog: WatchdogSettingsIn | None = None
+    alerts: list[str] = Field(default_factory=list, max_length=8)
+    hotlist_max_distance: int | None = None
+    cameras: list[CameraSettingsIn] = Field(default_factory=list, max_length=64)
+
+
+class AgentHealthIn(_Report):
+    """The health report an edge sends with each heartbeat (``edge.health_report``)."""
+
+    version: int = 1
+    status: Literal["ok", "failing", "unknown"] = "unknown"
+    problems: list[str] = Field(default_factory=list, max_length=20)
+    errors_recent: int = 0
+    uptime_s: float = 0.0
+    host: HostHealthIn = HostHealthIn()
+    uplink: CountsIn = CountsIn()
+    alerts: CountsIn = CountsIn()
+    cameras: list[CameraHealthIn] = Field(default_factory=list, max_length=64)
+    config: EdgeSettingsIn | None = None
+
+    @field_validator("problems")
+    @classmethod
+    def _cut_problems(cls, problems: list[str]) -> list[str]:
+        return [p[:_HEALTH_TEXT] for p in problems]
 
 
 class HeartbeatOut(BaseModel):

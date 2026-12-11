@@ -6,12 +6,14 @@ action so agents are not bounced to Cognito.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi import Path as PathParam
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -22,6 +24,8 @@ from api.jobs import JobQueue, NullQueue
 from api.models import Agent, Camera, Event, FaceMatch, HotlistHit, PlateRead, PoliceMatch
 from api.nest import NestNotReadyError, NestStore, NestStoreError
 from api.schemas import (
+    MAX_HEALTH_BYTES,
+    AgentHealthIn,
     CameraOut,
     CamerasOut,
     EventIn,
@@ -65,6 +69,27 @@ def get_jobs(request: Request) -> JobQueue | NullQueue:
     return request.app.state.jobs  # type: ignore[no-any-return]
 
 
+def read_health(raw: dict[str, object] | None) -> AgentHealthIn | None:
+    """A heartbeat's health report, or ``None`` when it has none or one this API cannot read.
+
+    A report too large or of the wrong shape is logged and dropped; the
+    heartbeat it came with is still taken.
+    """
+    if raw is None:
+        return None
+    size = len(json.dumps(raw, separators=(",", ":")))
+    if size > MAX_HEALTH_BYTES:
+        log.warning("health report too large; dropped", extra={"bytes": size})
+        return None
+    try:
+        return AgentHealthIn.model_validate(raw)
+    except ValidationError as exc:
+        # Where it went wrong, not the values: they are the edge's to log.
+        fields = [".".join(str(part) for part in err["loc"]) for err in exc.errors()][:10]
+        log.warning("health report unreadable; dropped", extra={"fields": fields})
+        return None
+
+
 @router.post("/heartbeat", response_model=HeartbeatOut)
 def heartbeat(
     body: Heartbeat,
@@ -74,11 +99,16 @@ def heartbeat(
     """Register the agent's cameras and mark them seen.
 
     Adding a camera in the edge config is enough; the next heartbeat
-    creates its row here, unless an admin deleted that camera.
+    creates its row here, unless an admin deleted that camera. The health
+    report it carries, if any, replaces the agent's last one.
     """
     now = datetime.now(tz=UTC)
     agent.name = body.agent.name or agent.name
     agent.version = body.agent.version
+    report = read_health(body.health)
+    if report is not None:
+        agent.health = report.model_dump(mode="json")
+        agent.health_at = now
     ids = sorted({cam.id for cam in body.cameras})
     # Locked, then the deleted ids read: a delete under way finishes first and
     # its camera is then skipped, rather than updated after it is gone.

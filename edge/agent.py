@@ -64,6 +64,7 @@ from edge.config import (
 )
 from edge.detect import CATEGORIES, DetectionWorker, ObjectBackendFactory, default_object_backend
 from edge.faces import FaceBackendFactory, FaceEventStore, FaceWorker, default_face_backend
+from edge.health_report import HealthReporter
 from edge.hotlist import HotlistWatcher
 from edge.metrics import MetricsServer, Sample
 from edge.parking_store import ParkedCarStore
@@ -201,6 +202,7 @@ def build_uplink(
     *,
     on_registry: Callable[[list[dict[str, object]]], None] | None = None,
     on_plates: Callable[[dict[str, object]], None] | None = None,
+    health: Callable[[], dict[str, object] | None] | None = None,
 ) -> Uplink | None:
     """Create the uplink thread when an API is configured.
 
@@ -212,6 +214,7 @@ def build_uplink(
             returns them at the time of each heartbeat.
         on_registry: Called after each heartbeat with the API's cameras.
         on_plates: Called after each heartbeat with the UI's hot lists.
+        health: Returns the health report each heartbeat carries.
 
     Returns:
         The uplink thread, not started, or None when no API is configured.
@@ -230,6 +233,7 @@ def build_uplink(
         lambda: [camera_payload(c) for c in listed()],
         on_registry=on_registry,
         on_plates=on_plates,
+        health=health,
         heartbeat_s=api.heartbeat_s,
     )
 
@@ -1135,6 +1139,13 @@ class Agent:
         self.started_at = time.time()
         self.spool = EventSpool(*event_roots(config.agent.data_dir))
         self.hotlists = HotlistWatcher(config.hotlist.file, config.hotlist.max_distance)
+        self.health = HealthReporter(
+            config,
+            samples=self.samples,
+            problems=self._watchdog_problems,
+            cameras=self.known_cameras,
+            started_at=self.started_at,
+        )
         # The heartbeat reads the cameras when it is sent, so a camera onboarded
         # in the UI is reported once it runs here. Without that the API never
         # marks it seen and the explanation page leaves it out of its count.
@@ -1145,6 +1156,7 @@ class Agent:
             self.reported_cameras,
             on_registry=self.apply_registry,
             on_plates=self.hotlists.set_remote,
+            health=self.health.report,
         )
         if self.uplink is None:
             log.warning("no api configured; events stay on this host")
@@ -1211,6 +1223,19 @@ class Agent:
                 for cam_id, cam in self._configs.items()
                 if cam_id in self._from_file or cam_id in self._runners
             ]
+
+    def known_cameras(self) -> list[tuple[CameraConfig, str, bool]]:
+        """Every camera this agent knows, with ``file`` or ``registry`` and whether it runs."""
+        with self._lock:
+            return [
+                (cam, "file" if cam_id in self._from_file else "registry", cam_id in self._runners)
+                for cam_id, cam in self._configs.items()
+            ]
+
+    def _watchdog_problems(self) -> list[str] | None:
+        """The watchdog's last problems; ``None`` while no watchdog runs."""
+        watchdog = self.watchdog
+        return None if watchdog is None else list(watchdog.last_problems)
 
     @staticmethod
     def _stop_cameras(runners: list[CameraRunner], budget_s: float = CAMERAS_STOP_S) -> None:
