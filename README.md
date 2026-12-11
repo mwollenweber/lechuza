@@ -506,16 +506,21 @@ the api, worker and edge images. Only the live camera tests are left out.
 Lechuza is under the [Lechuza Community License 1.1](LICENSE). It is
 source-available, not open source: you may use, change and share it for
 free for noncommercial purposes, as long as you credit it and keep the
-same terms. No law enforcement agency may use it (including police
+same terms. The author may revoke the license at any time, for anyone
+or for everyone (section 6.6). No law enforcement agency may use it (including police
 departments, sheriff's offices, fusion centers such as LA-SAFE, DHS and
 ICE), nor anyone working for one or knowingly passing it or its output
-to one. Running it as a site open to the general public is allowed, and
-so is news reporting by any news organization. For commercial use, ask
+to one. Project NOLA, Flock Safety, LA-SAFE and DHS are barred by
+name (section 1.10), and so is every person who is one of their
+employees, agents or contractors (section 1.12). Running it as a site
+open to the general public is allowed, and so is news reporting by any
+news organization. For commercial use, ask
 the author.
 
 The site asks for the same: every page opens on a banner, and shows
 nothing else until its reader accepts the license and confirms they are
-not law enforcement, nor working for it (`docs/DECISIONS.md`, 2026-12-10).
+not law enforcement, nor working for it or for any of the parties named
+above (`docs/DECISIONS.md`, 2026-12-10 and 2026-12-11).
 The full text is served at `/license`.
 
 The models it downloads at run time keep their own licenses, listed in

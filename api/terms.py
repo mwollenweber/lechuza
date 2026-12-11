@@ -2,7 +2,8 @@
 
 Every page opens on a banner that asks the reader to accept the Lechuza
 Community License and to confirm they are not law enforcement, nor working
-for it. The agreement is kept in the reader's browser under the license's
+for it, nor one of the parties the license names (section 1.10) or working
+for one. The agreement is kept in the reader's browser under the license's
 version (``api/static/consent.js``), so a new version asks again. The full
 text is served at ``/license``, which the banner links to.
 """
