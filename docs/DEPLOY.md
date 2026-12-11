@@ -165,6 +165,13 @@ home LAN                                  AWS us-east-1, one VPC
 - `/stats` is meant to be public (it reads only aggregates and loads no
   images) but is home-only like the rest of the UI. To publish it alone,
   add `not path /stats /static/*` to `@outside_ui`.
+- `/health` is for admins only: response times by route over the last five
+  minutes, how full each lane and the connection pool are, database and
+  table sizes, each agent's and camera's last heartbeat, how long
+  sightings take to arrive, and the faces and expired sightings still
+  waiting for the worker. Its request timings are kept in the API
+  process's memory (`api/health.py`), so a restart or a deploy starts
+  them again. `/healthz` and `/readyz` are still what the host checks.
 - The edge keeps every event on local disk and spools unsent ones, so a
   WAN outage or a deploy delays sightings instead of losing them.
 
