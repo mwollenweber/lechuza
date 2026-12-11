@@ -66,6 +66,15 @@ Run them in order and stop at the first that fails.
 8. **The API sees it.** On the AWS host (Session Manager, `sudo -i; cd /opt/lechuza`):
    `docker compose exec api python -m api.agents list` shows the agent's
    last-seen time; `docker compose logs --since 10m api` shows its requests.
+   Without a shell: the admin `/health` page lists each agent's last health
+   report, which every heartbeat carries (`edge/health_report.py`): the
+   watchdog's verdict and problems, the box's load, memory and free disk,
+   each stream's frame rate and newest frame, each model's time per frame,
+   and the settings in force, with a fingerprint that changes when the
+   config does. An agent whose report says `stale` has stopped sending
+   one; an edge older than the report sends none, and an API older than it
+   refuses the report, so that edge sends heartbeats without it and tries
+   again an hour later.
 
 ## Symptoms and fixes
 

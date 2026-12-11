@@ -11,7 +11,9 @@ Three kinds of numbers, none of them about any one sighting:
   pool, and how full each lane is right now.
 - The database and the edge: sizes, how fresh each agent's and camera's
   heartbeat is, how long sightings take to arrive, and the work waiting
-  for the face worker and the retention job.
+  for the face worker and the retention job. Each agent's last health
+  report (``edge.health_report``) adds its host's load, memory and disk,
+  each camera's frame rate and model timings, and its settings.
 
 The request log lives in the API process, like the lanes' counts: the host
 runs one API process, and a restart starts the log again.
@@ -32,12 +34,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from pydantic import ValidationError
 from sqlalchemy import func, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import QueuePool
 
 from api.models import Agent, Camera, Event, FaceMatch
+from api.schemas import AgentHealthIn
 
 KEPT_REQUESTS = 5000
 """Requests the log remembers; older ones fall off the end."""
@@ -313,6 +317,21 @@ class AgentHealth:
     version: str
     last_seen_at: datetime | None
     late: bool
+    report: AgentHealthIn | None = None
+    """The last health report the agent sent; ``None`` from an edge that sends none."""
+    report_at: datetime | None = None
+    report_late: bool = False
+    """The report is older than ``STALE_S``: the numbers in it are not current."""
+
+
+def read_report(raw: dict[str, object] | None) -> AgentHealthIn | None:
+    """A stored health report, or ``None`` for none or one no longer readable."""
+    if raw is None:
+        return None
+    try:
+        return AgentHealthIn.model_validate(raw)
+    except ValidationError:
+        return None
 
 
 @dataclass(frozen=True)
@@ -395,7 +414,9 @@ def ingest(session: Session, *, now: datetime | None = None) -> Ingest:
         .order_by(Camera.id)
     )
     agents = session.execute(
-        select(Agent.id, Agent.name, Agent.version, Agent.last_seen_at).order_by(Agent.id)
+        select(
+            Agent.id, Agent.name, Agent.version, Agent.last_seen_at, Agent.health, Agent.health_at
+        ).order_by(Agent.id)
     )
     return Ingest(
         last_hour=int(last_hour),
@@ -406,8 +427,17 @@ def ingest(session: Session, *, now: datetime | None = None) -> Ingest:
         oldest_pending_at=oldest,
         overdue=int(overdue or 0),
         agents=[
-            AgentHealth(str(i), str(name), str(version), seen, _late(seen, now))
-            for i, name, version, seen in agents
+            AgentHealth(
+                agent_id=str(i),
+                name=str(name),
+                version=str(version),
+                last_seen_at=seen,
+                late=_late(seen, now),
+                report=read_report(report),
+                report_at=report_at,
+                report_late=report is not None and _late(report_at, now),
+            )
+            for i, name, version, seen, report, report_at in agents
         ],
         cameras=[
             CameraHealth(
