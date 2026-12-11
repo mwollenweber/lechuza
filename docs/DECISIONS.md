@@ -1900,10 +1900,27 @@ named one by one.
   Successors and renamed forms are covered, as for agencies.
 - **Their people are barred outright.** For law enforcement, a person is a
   Prohibited Party only while Acting For the agency. For a Named Party,
-  every employee, agent and contractor is a Prohibited Party at all times
-  (section 1.12), as asked. Acting For (now 1.11) also covers anyone
-  working for, or passing Output to, a Named Party.
+  every individual employee, agent and contractor is a Prohibited Party
+  at all times (section 1.12), as asked. Acting For (now 1.11) also
+  covers anyone working for, or passing Output to, a Named Party.
+- **Contractor companies only while they act for one.** DHS contracts
+  with nearly every large technology company, including AWS, Microsoft
+  (GitHub) and Google, which host, publish and measure this project. Had
+  every contractor organization been barred at all times, section 3.2
+  would forbid running Lechuza on AWS or publishing it on GitHub. An
+  organization that contracts with a Named Party is therefore barred only
+  while Acting For it (section 1.11(b)); individual contractors are barred
+  at all times.
 - **The banner asks again.** `api.terms.VERSION` is now 1.1, so every
   reader who agreed to 1.0 sees the banner once more. Its second box now
-  names the five parties and their employees, contractors and agents.
+  names the four Named Parties and their employees, contractors and agents.
 - Sections 1.11 and 1.12 of 1.0 are now 1.12 and 1.13.
+- **The license is now revocable.** The owner wants to be able to revoke it
+  at any time. Section 2.1 no longer calls it perpetual or says it cannot
+  be revoked, and the new section 6.6 lets the Licensor revoke it, for any
+  reason or none, as to one licensee, a group, or everyone, by notice or
+  by publishing the revocation at the repository's address. Section 6.5
+  no longer keeps a downstream recipient's license alive if the
+  revocation covers them too. Copies taken under 1.0, which said the
+  license could not be revoked, carry 1.0's terms; 1.1 governs copies
+  taken from now on.

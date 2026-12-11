@@ -153,4 +153,22 @@ def test_the_license_bars_the_named_parties_and_their_people() -> None:
     for party in ("Project NOLA", "Flock Safety", "LA-SAFE", "Homeland Security"):
         assert party in flat
     assert '"Prohibited Party" means a Law Enforcement Agency, a Named Party,' in flat
-    assert "Every employee, agent and contractor of a Named Party is a Prohibited Party" in flat
+    assert (
+        "Every individual who is an employee, agent or contractor of a Named Party"
+        " is a Prohibited Party, whether or not acting in that capacity"
+    ) in flat
+    assert (
+        "An organization that is a contractor of a Named Party"
+        " is a Prohibited Party only while Acting For it."
+    ) in flat
+
+
+def test_the_licensor_may_revoke_the_license_at_any_time() -> None:
+    text = terms.text()
+    assert text is not None
+    flat = " ".join(text.split())
+    assert "may not otherwise revoke" not in flat
+    assert "non-exclusive license to Use the Software" in flat
+    assert (
+        "6.6 The Licensor may revoke this license at any time, for any reason or for none"
+    ) in flat

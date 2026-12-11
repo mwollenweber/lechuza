@@ -16,8 +16,9 @@ these same terms. You may not use it to make money, and no police
 department, sheriff's office, immigration agency or other law
 enforcement agency may use it, nor anyone working for one or supplying
 one with it or with what it produces. Nor may Project NOLA, Flock
-Safety, LA-SAFE or the Department of Homeland Security, nor any of
-their employees, agents or contractors.
+Safety, LA-SAFE or the Department of Homeland Security, nor any person
+who works for one of them as an employee, agent or contractor. The
+author may revoke this license at any time, for anyone or for everyone.
 
 The numbered sections below are the license. Where this summary and the
 sections disagree, the sections govern.
@@ -145,20 +146,22 @@ sections disagree, the sections govern.
 
 1.12 "Prohibited Party" means a Law Enforcement Agency, a Named Party,
     or any individual or organization while Acting For a Law
-    Enforcement Agency or a Named Party. Every employee, agent and
-    contractor of a Named Party is a Prohibited Party, whether or not
-    acting in that capacity at the time.
+    Enforcement Agency or a Named Party. Every individual who is an
+    employee, agent or contractor of a Named Party is a Prohibited
+    Party, whether or not acting in that capacity at the time. An
+    organization that is a contractor of a Named Party is a Prohibited
+    Party only while Acting For it.
 
 1.13 "Including" means "including without limitation".
 
 2. License grant
 
 2.1 Subject to every condition of this license, the Licensor grants
-    You a worldwide, royalty-free, non-exclusive, perpetual license to
-    Use the Software, and to create, Use and distribute Modified
-    Versions, for any purpose other than a Commercial Purpose. The
-    license ends only as section 6 provides, and the Licensor may not
-    otherwise revoke it.
+    You a worldwide, royalty-free, non-exclusive license to Use the
+    Software, and to create, Use and distribute Modified Versions, for
+    any purpose other than a Commercial Purpose. The license lasts
+    until it ends under section 6, and the Licensor may revoke it at
+    any time under section 6.6.
 
 2.2 The Licensor also grants You a license, on the same terms, under
     any patent claims the Licensor can license that the Software, as
@@ -184,9 +187,10 @@ sections disagree, the sections govern.
     granted by anyone else under this license.
 
 3.2 You may not Use the Software, a Modified Version or Output while
-    Acting For a Law Enforcement Agency or a Named Party, and You may not knowingly
-    give, sell, share or make available the Software, a Modified
-    Version, access to either, or Output, to a Prohibited Party.
+    Acting For a Law Enforcement Agency or a Named Party, and You may
+    not knowingly give, sell, share or make available the Software, a
+    Modified Version, access to either, or Output, to a Prohibited
+    Party.
 
 3.3 Nothing in this license requires You to disobey a court order,
     subpoena, warrant or other legal process that You cannot lawfully
@@ -273,7 +277,16 @@ sections disagree, the sections govern.
 
 6.5 The end of Your license does not end the license of anyone who
     received the Software or a Modified Version from You in accordance
-    with section 5, as long as they comply with this license.
+    with section 5, as long as they comply with this license and their
+    own license has not been revoked under section 6.6.
+
+6.6 The Licensor may revoke this license at any time, for any reason
+    or for none, as to You, any group of licensees, or everyone. A
+    revocation takes effect when the Licensor gives You notice of it,
+    or publishes it at the address in the Required Notice, whichever
+    comes first. From then on You must stop Using and distributing the
+    Software, every Modified Version and all Output. A revocation is
+    not a breach by You, and sections 6.2 and 6.3 do not apply to it.
 
 7. Other licenses
 
