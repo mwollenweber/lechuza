@@ -19,7 +19,7 @@ def test_every_page_carries_the_banner(anon: httpx.Client, path: str) -> None:
     assert 'id="license-gate"' in page.text
     assert "data-license-gate" in page.text
     assert 'href="/license"' in page.text
-    for agency in ("NOPD", "LSP", "OPSO", "ICE", "or any law enforcement agency"):
+    for agency in ("NOPD", "LSP", "OPSO", "ICE", "or in any law enforcement agency"):
         assert agency in page.text
     # The parties the license bars by name (section 1.10), and their people.
     for party in ("Project NOLA", "Flock Safety", "LA-SAFE", "DHS"):
