@@ -72,10 +72,11 @@
   <div class="card"><div class="n">{{ s.sightings }}</div><div class="k">sightings logged</div></div>
   <div class="card"><div class="n">{{ s.repeat_faces }}</div><div class="k">faces seen on 2+ days</div></div>
   <div class="card"><div class="n">{{ s.repeat_plates }}</div><div class="k">plates seen on 2+ days</div></div>
+  <div class="card"><div class="n">{{ s.police.sightings }}</div><div class="k">police sightings</div></div>
   <div class="card"><div class="n">{{ (s.sightings / s.recorded_days) | round(1) if s.recorded_days else 0 }}</div><div class="k">sightings per day{% if short %} since {{ s.first_day.isoformat() }}{% endif %}</div></div>
 </section>
 
-{% if not s.sightings %}
+{% if not s.sightings and not s.police.sightings %}
 <div class="empty">Nothing logged in this range yet.</div>
 {% else %}
 {% set daynames = s.days | map(attribute='day') | map('string') | list %}
@@ -113,11 +114,57 @@
 </section>
 {% endfor %}
 
+{% set p = s.police %}
+<section class="card">
+  <h2>Police sightings <span class="stat">· <a href="/timeline?kind=police">see them on the timeline</a></span></h2>
+  {% if not p.sightings %}<div class="empty">No police vehicle or officer was logged in this range.</div>{% else %}
+  <p class="lead">
+    <b>{{ p.sightings }}</b> police sighting{{ '' if p.sightings == 1 else 's' }} on {{ p.cameras }} camera{{ '' if p.cameras == 1 else 's' }}:
+    <b>{{ p.vehicles }}</b> vehicle{{ '' if p.vehicles == 1 else 's' }} and <b>{{ p.officers }}</b> officer{{ '' if p.officers == 1 else 's' }}{% if p.faces %},
+    and <b>{{ p.faces }}</b> face{{ '' if p.faces == 1 else 's' }} confirmed as an officer's{% endif %}.
+  </p>
+  <div class="charts">
+    <div><h2>Police sightings per day</h2>{{ bars(p.per_day | list, daynames, 'police sightings') }}</div>
+    <div><h2>Police sightings by hour of day <span class="stat">({{ s.zone }})</span></h2>{{ bars(p.hours | list, hournames, 'police sightings') }}</div>
+    <div><h2>What marked them as police</h2>
+      <table>
+        <tr><th>the sighting showed</th><th class="num">sightings</th></tr>
+        {% for reason, n in p.reasons %}<tr><td>{{ reason }}</td><td class="num">{{ n }}</td></tr>{% endfor %}
+      </table>
+    </div>
+    {% if p.markings %}
+    <div><h2>Lettering read most often</h2>
+      <table>
+        <tr><th>read</th><th class="num">sightings</th></tr>
+        {% for word, n in p.markings %}<tr><td class="mono">{{ word }}</td><td class="num">{{ n }}</td></tr>{% endfor %}
+      </table>
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+  <p class="note">Counted as the police timeline shows them: a sighting labeled "not police" is left out, and a face counts only once an admin has confirmed it. A police vehicle whose plate was not read is counted here and in no number above.</p>
+</section>
+
+<section class="card">
+  <h2>By camera</h2>
+  <div class="scroll"><table>
+    <tr><th>camera</th><th class="num">sightings</th><th class="num">unique faces</th><th class="num">unique plates</th><th class="num">police sightings</th><th>last sighting</th></tr>
+    {% for c in s.per_camera %}
+    <tr>
+      <td>{% if c.deleted %}{{ c.name }} <span class="stat">(deleted)</span>{% else %}<a href="/camera/{{ c.camera_id }}">{{ c.name }}</a>{% endif %}</td>
+      <td class="num">{{ c.sightings }}</td><td class="num">{{ c.faces }}</td><td class="num">{{ c.plates }}</td><td class="num">{{ c.police }}</td>
+      <td>{{ c.last_seen | local('%Y-%m-%d %H:%M') if c.last_seen else '' }}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  <p class="note">A face or plate seen by two cameras counts once for each, so these columns can add up to more than the totals above.</p>
+</section>
+
 <details class="card">
   <summary>Per-day table</summary>
   <table>
-    <tr><th>day ({{ s.zone }})</th><th class="num">sightings</th><th class="num">unique faces</th><th class="num">unique plates</th></tr>
-    {% for d in s.days | reverse %}<tr><td>{{ d.day.isoformat() }}</td><td class="num">{{ d.sightings }}</td><td class="num">{{ d.faces }}</td><td class="num">{{ d.plates }}</td></tr>{% endfor %}
+    <tr><th>day ({{ s.zone }})</th><th class="num">sightings</th><th class="num">unique faces</th><th class="num">unique plates</th><th class="num">police sightings</th></tr>
+    {% for d in s.days | reverse %}<tr><td>{{ d.day.isoformat() }}</td><td class="num">{{ d.sightings }}</td><td class="num">{{ d.faces }}</td><td class="num">{{ d.plates }}</td><td class="num">{{ p.per_day[loop.revindex0] }}</td></tr>{% endfor %}
   </table>
 </details>
 {% endif %}

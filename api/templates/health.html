@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+{% macro ms(value) %}{{ '%.0f' % value if value >= 10 else '%.1f' % value }} ms{% endmacro %}
+{% macro mb(value) %}{% if value >= 1024 %}{{ '%.1f' % (value / 1024) }} GB{% else %}{{ '%.1f' % value }} MB{% endif %}{% endmacro %}
+{% macro when(at) %}{% if at %}{{ at | local('%Y-%m-%d %H:%M') }} <span class="stat">({{ ago(at) }} ago)</span>{% else %}<span class="stat">never</span>{% endif %}{% endmacro %}
+{% block main %}
+<style>
+  .hero { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:14px; }
+  .hero .n { font:700 28px/1.1 ui-monospace, Menlo, monospace; } .hero .k { color:var(--muted); font-size:13px; margin-top:4px; }
+  .hero .n.bad, td.bad { color:var(--bad); } .hero .n.warn, td.warn { color:var(--warn); } .hero .n.ok { color:var(--ok); }
+  .pair { display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:16px; }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .scroll { overflow-x:auto; }
+  .note { color:var(--muted); font-size:13px; margin:8px 0 0; }
+  meter { width:90px; height:10px; vertical-align:middle; }
+</style>
+{% set t = timings %}
+{% set late_cameras = ingest.cameras | selectattr('late') | list if ingest else [] %}
+{% set late_agents = ingest.agents | selectattr('late') | list if ingest else [] %}
+<div class="subnav">
+  <h2>Health</h2>
+  <span class="stat">up {{ duration(process.uptime_s) }}, since {{ process.started_at | local('%Y-%m-%d %H:%M %Z') }} · admins only · <a href="/health">refresh</a></span>
+</div>
+
+<section class="hero">
+  <div class="card"><div class="n {{ 'ok' if database else 'bad' }}">{{ 'up' if database else 'failing' }}</div><div class="k">database{% if database %} · {{ ms(database.ping_ms) }} round trip{% endif %}</div></div>
+  <div class="card"><div class="n {{ 'ok' if bucket_ready else 'bad' }}">{{ 'up' if bucket_ready else 'failing' }}</div><div class="k">image bucket · {{ ms(bucket_ms) }} to answer</div></div>
+  <div class="card"><div class="n {{ 'bad' if late_agents or late_cameras else 'ok' }}">{% if not ingest %}?{% elif late_agents or late_cameras %}{{ late_agents | length + late_cameras | length }} late{% else %}reporting{% endif %}</div><div class="k">edge agents and cameras</div></div>
+  <div class="card"><div class="n">{{ ms(t.median_ms) }}</div><div class="k">median response, last {{ window_min }} min</div></div>
+  <div class="card"><div class="n">{{ ms(t.p95_ms) }}</div><div class="k">95th percentile response</div></div>
+  <div class="card"><div class="n {{ 'bad' if t.errors else '' }}">{{ t.errors }}</div><div class="k">server errors, last {{ window_min }} min</div></div>
+</section>
+
+<section class="card">
+  <h2>Requests <span class="stat">· last {{ window_min }} minutes</span></h2>
+  <table>
+    <tr><th class="num">requests</th><th class="num">per minute</th><th class="num">median</th><th class="num">95th pct</th><th class="num">99th pct</th><th class="num">slowest</th><th class="num">server errors</th><th class="num">refused (429, 503)</th></tr>
+    <tr><td class="num">{{ t.count }}</td><td class="num">{{ '%.1f' % t.per_minute }}</td><td class="num">{{ ms(t.median_ms) }}</td><td class="num">{{ ms(t.p95_ms) }}</td><td class="num">{{ ms(t.p99_ms) }}</td><td class="num">{{ ms(t.slowest_ms) }}</td><td class="num {{ 'bad' if t.errors else '' }}">{{ t.errors }}</td><td class="num {{ 'warn' if t.refused else '' }}">{{ t.refused }}</td></tr>
+  </table>
+  <p class="note">Since the process started: {{ requests.total }} requests, {{ requests.errors }} server errors, {{ requests.refused }} refused. A response's time runs from the request's arrival to its headers, any wait for a slot included; <span class="mono">/healthz</span> and <span class="mono">/static</span> are not timed. The last {{ kept }} requests are kept, in memory, and a restart forgets them.</p>
+</section>
+
+<section class="card">
+  <h2>Slowest routes <span class="stat">· by 95th percentile, last {{ window_min }} minutes</span></h2>
+  {% if not routes %}<div class="empty">No requests in the last {{ window_min }} minutes.</div>{% else %}
+  <div class="scroll"><table>
+    <tr><th>route</th><th class="num">requests</th><th class="num">median</th><th class="num">95th pct</th><th class="num">slowest</th><th class="num">server errors</th></tr>
+    {% for r in routes %}
+    <tr><td class="mono">{{ r.route }}</td><td class="num">{{ r.count }}</td><td class="num">{{ ms(r.median_ms) }}</td><td class="num">{{ ms(r.p95_ms) }}</td><td class="num">{{ ms(r.slowest_ms) }}</td><td class="num {{ 'bad' if r.errors else '' }}">{{ r.errors }}</td></tr>
+    {% endfor %}
+  </table></div>
+  <p class="note">A request is filed under the route that served it, not its address, so no plate, name or search is kept. One refused before it reached a route, or for a path no route serves, is under <span class="mono">(no route)</span>.</p>
+  {% endif %}
+</section>
+
+<div class="pair">
+<section class="card">
+  <h2>Lanes <span class="stat">· right now</span></h2>
+  <table>
+    <tr><th>lane</th><th class="num">slots in use</th><th></th><th class="num">waiting</th><th class="num">refused since start</th></tr>
+    {% for name, lane in loads.items() %}
+    <tr><td>{{ name }}</td><td class="num {{ 'warn' if lane.busy >= lane.slots else '' }}">{{ lane.busy }} of {{ lane.slots }}</td><td><meter min="0" max="{{ lane.slots }}" value="{{ lane.busy }}"></meter></td><td class="num {{ 'warn' if lane.waiting else '' }}">{{ lane.waiting }} of {{ lane.max_waiting }}</td><td class="num {{ 'warn' if lane.refused else '' }}">{{ lane.refused }}</td></tr>
+    {% endfor %}
+  </table>
+  <p class="note">This page holds one of the pages' slots while it is made. A lane that is full with requests waiting is the API at its limit; refused requests got a 503.</p>
+</section>
+
+<section class="card">
+  <h2>Process</h2>
+  <table>
+    <tr><td>memory in use</td><td class="num">{% if process.memory_mb is not none %}{{ mb(process.memory_mb) }}{% else %}<span class="stat">not reported by this host</span>{% endif %}</td></tr>
+    <tr><td>peak memory</td><td class="num">{{ mb(process.peak_memory_mb) }}</td></tr>
+    <tr><td>threads</td><td class="num">{{ process.threads }}</td></tr>
+    <tr><td>host load (1, 5, 15 min) on {{ process.cpus }} CPU{{ '' if process.cpus == 1 else 's' }}</td><td class="num">{% if process.load %}{{ '%.2f' % process.load[0] }} · {{ '%.2f' % process.load[1] }} · {{ '%.2f' % process.load[2] }}{% else %}<span class="stat">not reported</span>{% endif %}</td></tr>
+    <tr><td>database connections in use</td><td class="num">{% if pool %}{{ pool.in_use }} of {{ pool.limit }} <span class="stat">({{ pool.idle }} idle)</span>{% else %}<span class="stat">not counted</span>{% endif %}</td></tr>
+    <tr><td>visitors' images sent today (UTC)</td><td class="num">{{ mb(images_spent_mb) }} of {{ mb(images_allowed_mb) }}</td></tr>
+    <tr><td>Python</td><td class="num">{{ process.python }}</td></tr>
+  </table>
+</section>
+</div>
+
+{% if not ingest or not database %}
+<section class="card"><div class="empty">The database could not be read for this page; the reason is in the API's log. The numbers above come from memory and are current.</div></section>
+{% else %}
+<section class="card">
+  <h2>Sightings arriving</h2>
+  <section class="hero">
+    <div><div class="n">{{ ingest.last_hour }}</div><div class="k">sightings in the last hour</div></div>
+    <div><div class="n">{{ ingest.last_day }}</div><div class="k">in the last 24 hours</div></div>
+    <div><div class="n">{% if ingest.median_delay_s is not none %}{{ duration(ingest.median_delay_s) }}{% else %}–{% endif %}</div><div class="k">median time from seen to stored</div></div>
+    <div><div class="n">{% if ingest.p95_delay_s is not none %}{{ duration(ingest.p95_delay_s) }}{% else %}–{% endif %}</div><div class="k">95th percentile, seen to stored</div></div>
+    <div><div class="n {{ 'warn' if ingest.faces_pending else '' }}">{{ ingest.faces_pending }}</div><div class="k">faces waiting for the worker{% if ingest.oldest_pending_at %} · oldest {{ ago(ingest.oldest_pending_at) }}{% endif %}</div></div>
+    <div><div class="n {{ 'warn' if ingest.overdue else '' }}">{{ ingest.overdue }}</div><div class="k">expired sightings not yet deleted</div></div>
+  </section>
+  <p class="note">Seen to stored is measured over the last 24 hours' sightings, from the end of each to its arrival here; a backfill stores old sightings and raises it. Expired sightings are deleted by the retention job, so a number that stays above zero means the job is not running.</p>
+</section>
+
+<div class="pair">
+<section class="card">
+  <h2>Cameras</h2>
+  {% if not ingest.cameras %}<div class="empty">No cameras yet.</div>{% else %}
+  <div class="scroll"><table>
+    <tr><th>camera</th><th>last heartbeat</th><th>newest sighting</th><th class="num">sightings, 24 h</th></tr>
+    {% for c in ingest.cameras %}
+    <tr>
+      <td><a href="/camera/{{ c.camera_id }}">{{ c.name }}</a>{% if not c.enabled %} <span class="stat">(disabled)</span>{% endif %}</td>
+      <td class="{{ 'bad' if c.late else '' }}">{{ when(c.last_seen_at) }}{% if c.late %} · late{% endif %}</td>
+      <td>{{ when(c.last_sighting_at) }}</td>
+      <td class="num">{{ c.sightings_24h }}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Edge agents</h2>
+  {% if not ingest.agents %}<div class="empty">No agents yet.</div>{% else %}
+  <div class="scroll"><table>
+    <tr><th>agent</th><th>version</th><th>last heartbeat</th></tr>
+    {% for a in ingest.agents %}
+    <tr><td>{{ a.name or a.agent_id }}</td><td class="mono">{{ a.version or '–' }}</td><td class="{{ 'bad' if a.late else '' }}">{{ when(a.last_seen_at) }}{% if a.late %} · late{% endif %}</td></tr>
+    {% endfor %}
+  </table></div>
+  {% endif %}
+  <p class="note">An edge sends a heartbeat every minute; one is late after {{ stale_min }} minutes without. A disabled camera is not expected to report.</p>
+</section>
+</div>
+
+<section class="card">
+  <h2>Database <span class="stat">· Postgres {{ database.version }} · migration {{ database.migration }}</span></h2>
+  <section class="hero">
+    <div><div class="n">{{ mb(database.megabytes) }}</div><div class="k">on disk</div></div>
+    <div><div class="n">{{ database.connections }}</div><div class="k">connections open, the worker's included</div></div>
+    <div><div class="n">{{ ms(database.ping_ms) }}</div><div class="k">round trip of an empty query</div></div>
+  </section>
+  <div class="scroll"><table>
+    <tr><th>largest tables</th><th class="num">rows (estimate)</th><th class="num">size with indexes</th></tr>
+    {% for tb in database.tables %}<tr><td class="mono">{{ tb.name }}</td><td class="num">{{ tb.rows }}</td><td class="num">{{ mb(tb.megabytes) }}</td></tr>{% endfor %}
+  </table></div>
+  <p class="note">Row counts are Postgres's own estimates, which it brings up to date as it vacuums; they cost nothing to read and may trail the real count.</p>
+</section>
+{% endif %}
+{% endblock %}
