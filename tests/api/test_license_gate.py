@@ -24,7 +24,8 @@ def test_every_page_carries_the_banner(anon: httpx.Client, path: str) -> None:
     # The parties the license bars by name (section 1.10), and their people.
     for party in ("Project NOLA", "Flock Safety", "LA-SAFE", "DHS", "Bryan Lagarde"):
         assert party in page.text
-    assert "employee, contractor or agent of Bryan Lagarde, Project NOLA" in " ".join(page.text.split())
+    words = " ".join(page.text.split())
+    assert "employee, contractor or agent of Bryan Lagarde, Project NOLA" in words
     # Two boxes, both needed: the license, and not being law enforcement.
     assert page.text.count('<input type="checkbox" required>') == 2
     # The page is hidden until the reader agrees.
