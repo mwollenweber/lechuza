@@ -509,9 +509,8 @@ free for noncommercial purposes, as long as you credit it and keep the
 same terms. No law enforcement agency may use it (including police
 departments, sheriff's offices, fusion centers such as LA-SAFE, DHS and
 ICE), nor anyone working for one or knowingly passing it or its output
-to one. Project NOLA, Flock Safety, LA-SAFE, DHS and Bryan Lagarde are
-barred by name, and so are all of their employees, agents and
-contractors (section 1.10). Running it as a site open to the general public is allowed, and
+to one. Project NOLA, Flock Safety, LA-SAFE and DHS are barred by
+name, and so are all of their employees, agents and contractors (section 1.10). Running it as a site open to the general public is allowed, and
 so is news reporting by any news organization. For commercial use, ask
 the author.
 

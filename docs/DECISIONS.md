@@ -1885,15 +1885,16 @@ trooper and State police. The default `police.markings` now adds `LSP`,
 - The personnel check uses the same matcher, so its markings may be phrases
   too; its defaults are unchanged (TROOPER is already one).
 
-## 2026-12-11 License 1.1 bars Project NOLA, Flock, LA-SAFE, DHS and Bryan Lagarde by name
+## 2026-12-11 License 1.1 bars Project NOLA, Flock, LA-SAFE and DHS by name
 
-The owner asked for Project NOLA, LA-SAFE, DHS, Flock and Bryan Lagarde to
-be banned explicitly, together with all of their employees, agents and
-contractors.
+The owner asked for Project NOLA, LA-SAFE, DHS and Flock to be banned
+explicitly, together with all of their employees, agents and contractors.
+People who act for Project NOLA are barred as its agents, so they are not
+named one by one.
 
 - **A new class, "Named Party" (section 1.10).** LA-SAFE and DHS were
-  already Law Enforcement Agencies (section 1.9), but Project NOLA, Flock
-  Safety and Bryan Lagarde are not, so the 1.0 text did not reach them.
+  already Law Enforcement Agencies (section 1.9), but Project NOLA and
+  Flock Safety are not, so the 1.0 text did not reach them.
   Each is now a Named Party, whether or not it is also law enforcement, so
   the oversight carve-out in section 3.4 can never be read to let one in.
   Successors and renamed forms are covered, as for agencies.
