@@ -176,16 +176,21 @@ def test_light_sample_does_not_take_the_mirrored_sky_for_a_lamp() -> None:
         glass[10:60, 40:360] = _hsv(*colour)
         assert light_sample(glass, min_blue_hue=95, min_saturation=110).blue > 0.4, colour
     # A blue LED is deep and near pure, in daylight and blooming at night alike.
-    for colour in ((112, 230, 255), (116, 255, 255), (120, 200, 220), (125, 160, 255)):
+    for colour in ((112, 230, 255), (116, 255, 255), (120, 200, 220), (122, 160, 255)):
         lamp = _crop()
         lamp[4:14, 150:250] = _hsv(*colour)
         assert abs(light_sample(lamp).blue - (10 * 100) / (80 * 400)) < 1e-9, colour
-    # Violet, and blue too washed out, are not it either.
-    for colour in ((140, 255, 255), (116, LAMP_SATURATION - 1, 255)):
+    # Violet, the colour of a Lyft sign, and blue too washed out, are not it either.
+    for colour in (
+        (123, 255, 255),
+        (130, 255, 255),
+        (140, 255, 255),
+        (116, LAMP_SATURATION - 1, 255),
+    ):
         other = _crop()
         other[4:14, 150:250] = _hsv(*colour)
         assert light_sample(other).blue == 0.0, colour
-    assert LAMP_BLUE_HUE == (108, 135)
+    assert LAMP_BLUE_HUE == (108, 122)
     assert LAMP_SATURATION == 150
 
 
@@ -435,6 +440,14 @@ def test_a_small_flashing_blue_with_no_red_is_a_ride_hail_sign_not_a_light_bar()
 
     # Steady blue is not a beacon: the word is for a strobe turned away.
     assert not summarize_lights([LightSample(0.02, 0.0)] * 8).beacon
+    # A vehicle that reads UBER or LYFT is a ride-hail car however large its blue.
+    for text in ("Uber", "lyft", "UBER"):
+        signs = find_markings([_read(text, 0.9)], ("UBER", "LYFT"))
+        named = judge([], light_bar, signs=signs)
+        assert not named.police, text
+        assert named.reason == "none"
+    assert not find_markings([_read("UBERTY", 0.9), _read("TUBER", 0.9)], ("UBER", "LYFT"))
+    assert judge(find_markings([_read("POLICE", 0.9)], MARKINGS), light_bar, signs=signs).police
     # Lettering decides whatever the lights are.
     marks = find_markings([_read("POLICE", 0.9)], MARKINGS)
     assert judge(

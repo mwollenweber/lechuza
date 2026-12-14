@@ -316,7 +316,10 @@ it is a light bar's: at its peak the blue covered a fifth of the roof band
 (`police.lights.min_bar_fraction`), or lit red covered a twentieth of it
 beside a smaller blue (`min_red_fraction`). A small blue dot going on and
 off with no red is the lit Uber or Lyft sign on a dashboard; it is logged,
-"a beacon, not lights", and is not an event. Nothing else
+"a beacon, not lights", and is not an event. Two more things keep those
+signs out: a lamp's blue stops at hue 122 (`police.lights.max_blue_hue`),
+below the violet of a Lyft sign, and flashing blue never makes police a
+vehicle that UBER or LYFT (`police.lights.unless`) was read on. Nothing else
 makes a police vehicle. A police vehicle becomes a vehicle
 event with the crop, tagged `police` and with each word read, shown with
 its evidence on the timeline's "police" view and found by searching for

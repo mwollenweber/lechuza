@@ -1927,6 +1927,10 @@ named one by one.
 
 ## 2026-12-14 Police lights: a light bar, not the Uber or Lyft sign on a dashboard
 
+Three changes, the first from the labels and the other two asked for by
+the owner by name: a size test, a narrower lamp colour, and a list of
+words.
+
 The owner reported too many false police vehicles, notably the lit signs of
 Uber and Lyft cars, and asked for the rule to be tuned on the sightings
 labeled "police" and "not police". From 2026-12-08 to 2026-12-14 the two
@@ -1993,3 +1997,47 @@ Applied to the 174 recorded sightings, the rule keeps 62 and drops 112:
 - The saved pictures are the sharpest frames of a pass, not the frames
   the blue was counted in, so where the patch sits (behind the glass or
   on the roof) could not be measured and is not part of the rule.
+
+**Lyft's colour is not a lamp's.** The owner asked that the colour of a
+Lyft sign never count as police lights. In the saved pictures of the 174
+sightings, the lit, saturated pixels of the roof band were pooled by hue
+(OpenCV scale, of those at hue 100 and above):
+
+| Sightings | 100 to 117 | 118 to 122 | 123 to 135 | 136 to 165 |
+|---|---|---|---|---|
+| labeled police (9) | 97% | 1.5% | 0.6% | 0.3% |
+| unlabeled, blue peak 0.3 and above (33) | 93% | 2% | 0.4% | 0.5% |
+| labeled not police (18) | 62% | 26% | 5% | 6% |
+| unlabeled, blue peak under 0.09 (95) | 58% | 19% | 14% | 2% |
+
+A light bar's blue ends at about hue 122. The signs that glow violet sit
+at 123 and above: in some thirty of the small sightings more than a third
+of the lamp-coloured pixels were there, in none of the police ones that
+had more than a trace of pixels to count. `police.lights.max_blue_hue` is
+now 122 (244 degrees; was 135), in code, in the config default and in
+`edge.example.yaml`.
+
+- Uber's sign is a lamp's blue (hue 113 to 122) and is not touched by
+  this; the size test is what turns it away.
+- The figures the table above them rests on (kept 62, dropped 112) were
+  recorded with the limit at 135. The new limit can only lower a pass's
+  blue, so it drops nothing less; how many more it drops needs the
+  frames, which are not kept.
+- A site whose `edge.yaml` sets `max_blue_hue: 135` keeps it, as with
+  `min_saturation` on 2026-12-07: that is every site set up from the
+  example before this change. The worker's start-up warning now names
+  `max_blue_hue` too when it is above the default. Take the line out, or
+  set 122.
+- Violet that strobes is still measured by `any_blue` (hue up to 135) and
+  logged as "outside a lamp's colour: not lights".
+
+**A vehicle that reads UBER or LYFT.** The owner asked that such vehicles
+never be police. `police.lights.unless` (UBER and LYFT by default) is
+matched as markings are against every line read on the vehicle; with a
+match, flashing blue does not make it police however large, and the
+worker logs "blue went on and off on a vehicle that names a ride-hail
+service: not lights". Lettering still decides, since no vehicle carries
+both. It is a backstop, not the main defence: the text reader made out
+"Uber" on 2 of the 174 sightings and "Lyft" on none, because the sign is
+a few pixels of glare at night. Both of those two were also small. The
+words are looked for among the first 40 distinct lines kept of a pass.

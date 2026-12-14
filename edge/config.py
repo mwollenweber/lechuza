@@ -42,6 +42,9 @@ DEFAULT_MARKINGS: Final = (
 """Words on a marked unit in New Orleans: the city police, the Orleans sheriff, and the
 Louisiana State Police (LSP), whose units read STATE POLICE and whose officers are
 state troopers. A marking of several words matches only when they are read together."""
+DEFAULT_SIGNS: Final = ("UBER", "LYFT")
+"""Words on the lit sign of a ride-hail car. Read on a vehicle, they mean its flashing
+blue is that sign and not a light bar (``police.lights.unless``)."""
 MAX_MARKINGS: Final = 16
 """Most marking words a camera may list; the API keeps no more per event."""
 DEFAULT_PERSON_MARKINGS: Final = (
@@ -328,8 +331,9 @@ class LightsConfig(BaseModel):
     min_blue_hue: int = Field(default=108, ge=0, le=179)
     """Lowest OpenCV hue (half of degrees) that is a lamp's blue; the sky, and its
     reflection in a windscreen, sits just below (around 100)."""
-    max_blue_hue: int = Field(default=135, ge=0, le=179)
-    """Highest OpenCV hue that is a lamp's blue; above it is violet."""
+    max_blue_hue: int = Field(default=122, ge=0, le=179)
+    """Highest OpenCV hue that is a lamp's blue; above it is violet, the colour of a
+    Lyft sign."""
     min_fraction: float = Field(default=0.004, gt=0, le=1)
     """Fraction of the band one solid blue patch must cover for the lights to count as on."""
     flash_ratio: float = Field(default=0.6, ge=0, le=1)
@@ -348,6 +352,14 @@ class LightsConfig(BaseModel):
     min_red_fraction: float = Field(default=0.05, gt=0, le=1)
     """Fraction of the band lit red must reach for a smaller flashing blue to count: the
     red half of a marked unit's bar, which a ride-hail sign does not have."""
+    unless: list[str] = Field(default_factory=lambda: list(DEFAULT_SIGNS))
+    """Words that, read anywhere on a vehicle, mean its lights are a ride-hail sign's:
+    flashing blue never makes that vehicle police. Matched as markings are. May be empty."""
+
+    @field_validator("unless")
+    @classmethod
+    def _tidy_unless(cls, value: list[str]) -> list[str]:
+        return _tidy_words(value, "lights.unless", required=False)
 
     @model_validator(mode="after")
     def _limits_can_be_met(self) -> Self:

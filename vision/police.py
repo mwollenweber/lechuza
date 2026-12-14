@@ -13,8 +13,10 @@ goes on and off again and again within a few frames is a strobe. A strobe
 makes a police vehicle only when it is a light bar's: the blue covers a
 large share of the band at its peak (:data:`BAR_BLUE_SHARE`) or lit red
 shows beside it (:data:`BAR_RED_SHARE`). A small blue dot going on and off
-with no red is the lit Uber or Lyft sign on a dashboard. (The API adds a
-third ground, where the plates are: a plate an admin tagged ``police``.)
+with no red is the lit Uber or Lyft sign on a dashboard, and so is any
+strobe on a vehicle one of those names (``police.lights.unless``) was read
+on. (The API adds a third ground, where the plates are: a plate an admin
+tagged ``police``.)
 
 Appearance (optional, ``vision.appearance``) is evidence only: a small CLIP
 image encoder and a linear head give the probability that the crop looks
@@ -59,8 +61,13 @@ FLASH_WINDOW: Final = 12
 """Consecutive samples a strobe's on/off changes must fall within; two to four seconds."""
 MAX_READ_CHARS: Final = 64
 """Longest text line kept from a read; the API keeps the same (``api.schemas``)."""
-LAMP_BLUE_HUE: Final = (108, 135)
-"""OpenCV hues (0 to 179, half of degrees) a blue lamp shows: 216 to 270 degrees.
+LAMP_BLUE_HUE: Final = (108, 122)
+"""OpenCV hues (0 to 179, half of degrees) a blue lamp shows: 216 to 244 degrees.
+
+Above it is violet, the colour of a Lyft sign: in the saved pictures of the
+lights-only sightings of 2026-12-08 to 2026-12-14, 99% of the lit pixels on
+light bars sat at hue 122 or below, and the ride-hail signs that glow violet
+sat at 123 and above (``docs/DECISIONS.md``, 2026-12-14).
 
 A blue emergency LED is deep blue, around 225 to 240 degrees. The sky, and
 so the sky mirrored in a windscreen, a window or silver paint, is the paler
@@ -466,11 +473,16 @@ def judge(
     *,
     marked_frames: int = 1,
     min_marked_frames: int = 1,
+    signs: Sequence[Marking] = (),
 ) -> Verdict:
     """Combine the signals: a configured word read on the vehicle decides, then flashing blue.
 
     Nothing else makes a police vehicle, and flashing blue does only when
-    it is a light bar's and not a dashboard sign's (:attr:`Lights.beacon`).
+    it is a light bar's and not a dashboard sign's (:attr:`Lights.beacon`),
+    and never on a vehicle that names itself a ride-hail car: ``signs`` are
+    the words of ``police.lights.unless`` (UBER, LYFT) read on it, which
+    turn away its lights however large. Lettering still decides on such a
+    vehicle: the words are not a police unit's, so both are not read on one.
     Lettering decides only when it was read in at least
     ``min_marked_frames`` of the vehicle's frames (``marked_frames``), so
     one misread, or one frame where a sign or a parked unit showed through,
@@ -488,7 +500,7 @@ def judge(
             reason="markings",
             appearance=appearance,
         )
-    if lights.flashing and not lights.beacon:
+    if lights.flashing and not lights.beacon and not signs:
         return Verdict(
             police=True,
             score=LIGHTS_ONLY_SCORE,

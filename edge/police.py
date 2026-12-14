@@ -511,7 +511,9 @@ class PoliceWorker(threading.Thread):
         """Say so when the site's colour limits let through more than a lamp's blue.
 
         A site file copied from ``edge.example.yaml`` before 2026-12-07 sets
-        ``min_saturation: 110``, and a value in the file wins over the default.
+        ``min_saturation: 110``, and one copied before 2026-12-14 sets
+        ``max_blue_hue: 135``, which takes in the violet of a Lyft sign. A value
+        in the file wins over the default.
         """
         lights = self.config.lights
         floors = (
@@ -523,11 +525,13 @@ class PoliceWorker(threading.Thread):
             for name, value, default in floors
             if value < default
         }
+        if lights.max_blue_hue > LAMP_BLUE_HUE[1]:
+            loose["max_blue_hue"] = {"set": lights.max_blue_hue, "default": LAMP_BLUE_HUE[1]}
         if loose:
             log.warning(
                 "police.lights colour limits are looser than a lamp's blue: the sky mirrored "
-                "in glass can count as lights; take the settings out of the site's edge.yaml "
-                "to get the defaults",
+                "in glass or the violet of a Lyft sign can count as lights; take the settings "
+                "out of the site's edge.yaml to get the defaults",
                 extra={"camera": self.camera_id, "limits": loose},
             )
 
@@ -687,6 +691,7 @@ class PoliceWorker(threading.Thread):
             else None,
             marked_frames=track.marked_frames,
             min_marked_frames=self.config.min_marking_frames,
+            signs=find_markings(track.reads, lights.unless),
         )
 
     def _write(self, finished: list[TrackedVehicle]) -> list[PoliceEvent]:
@@ -706,6 +711,21 @@ class PoliceWorker(threading.Thread):
                         "track_id": track.track_id,
                         "hits": track.hits,
                         "police": verdict.police,
+                        "lights": verdict.lights.to_dict(),
+                    },
+                )
+            if verdict.lights.flashing and not verdict.lights.beacon and not verdict.police:
+                # Flashing blue large enough to count, on a vehicle that reads UBER or LYFT.
+                log.info(
+                    "blue went on and off on a vehicle that names a ride-hail service: not lights",
+                    extra={
+                        "camera": self.camera_id,
+                        "track_id": track.track_id,
+                        "hits": track.hits,
+                        "signs": [
+                            m.to_dict()
+                            for m in find_markings(track.reads, self.config.lights.unless)
+                        ],
                         "lights": verdict.lights.to_dict(),
                     },
                 )

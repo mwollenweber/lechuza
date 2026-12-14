@@ -257,7 +257,7 @@ def test_flashing_blue_lights_alone_are_enough_but_a_plain_car_leaves_nothing(
     assert spool.pending() == 1
     limits = events[0].record["thresholds"]
     assert limits["lights_min_saturation"] == 150.0
-    assert (limits["lights_min_blue_hue"], limits["lights_max_blue_hue"]) == (108.0, 135.0)
+    assert (limits["lights_min_blue_hue"], limits["lights_max_blue_hue"]) == (108.0, 122.0)
     assert limits["lights_min_value"] == 200.0
 
     # Steady blue on the roof (paint) and no lettering: no event.
@@ -527,8 +527,10 @@ def test_a_site_file_with_looser_colour_limits_is_told_so_at_start(
             "min_blue_hue": {"set": 95, "default": 108},
         }
     ]
-    # Stricter than a lamp's is the site's choice, and violet is not the sky.
-    assert not warned("strict", min_saturation=200, min_blue_hue=112, max_blue_hue=140)
+    # Stricter than a lamp's is the site's choice.
+    assert not warned("strict", min_saturation=200, min_blue_hue=112, max_blue_hue=120)
+    # The example file's limit before 2026-12-14 takes in the violet of a Lyft sign.
+    assert warned("violet", max_blue_hue=135) == [{"max_blue_hue": {"set": 135, "default": 122}}]
 
 
 def _strobe(
@@ -542,6 +544,40 @@ def _strobe(
         events += worker.process(CapturedFrame(image, 1000.0 + seq, now[0], seq))
         now[0] += 0.2
     return events + worker.finish()
+
+
+def test_flashing_blue_on_a_vehicle_that_reads_uber_or_lyft_is_not_police(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    now = [100.0]
+    for name in ("Uber", "LYFT"):
+        # A strip of lamp blue as large as a light bar's, going on and off, and the
+        # service's name read once on the vehicle.
+        detector = _detector(CarBackend(frames=6), lambda: now[0])
+        reader = ScriptedReader([[name], []])
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="edge.police"):
+            worker, spool = _worker(tmp_path / name, reader, detector, lambda: now[0])
+            assert not _strobe(worker, detector, now, blue_roof=True)
+        assert spool.pending() == 0
+        (line,) = [r for r in caplog.records if "names a ride-hail service" in r.getMessage()]
+        assert [s["marking"] for s in line.signs] == [name.upper()]  # type: ignore[attr-defined]
+        assert line.lights["flashing"] is True  # type: ignore[attr-defined]
+        assert line.lights["beacon"] is False  # type: ignore[attr-defined]
+
+    # The same pass with nothing read, or with the list emptied, is a police vehicle.
+    detector = _detector(CarBackend(frames=6), lambda: now[0])
+    worker, _ = _worker(tmp_path / "bare", ScriptedReader([[]]), detector, lambda: now[0])
+    assert len(_strobe(worker, detector, now, blue_roof=True)) == 1
+    detector = _detector(CarBackend(frames=6), lambda: now[0])
+    worker, _ = _worker(
+        tmp_path / "off",
+        ScriptedReader([["Uber"], []]),
+        detector,
+        lambda: now[0],
+        lights=LightsConfig(unless=[]),
+    )
+    assert len(_strobe(worker, detector, now, blue_roof=True)) == 1
 
 
 def test_blue_above_the_box_or_on_a_small_vehicle_is_not_a_strobe(tmp_path: Path) -> None:
