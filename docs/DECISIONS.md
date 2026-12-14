@@ -2067,3 +2067,19 @@ words are looked for among the first 40 distinct lines kept of a pass.
   putting a card just labeled out of the view back for five seconds. The
   script drops a refresh while a post is in flight and one asked for before
   the last post was answered.
+
+## 2026-12-14 Police sightings tagged `vehicle` or `human`
+
+The owner asked for a tag that tells police vehicles from police people,
+named `vehicle` and `human`. A police verdict now puts one of them beside
+`police`, from its subject: `vehicle` for a vehicle, `human` for an officer
+sighting or a face found on one (`api.police.SUBJECT_TAGS`). They come and
+go with the `police` tag: on arrival for vehicles and officers, when an
+admin confirms a face, and off again with the verdict's other tags. A
+plate's police sighting (a plate tagged `police`, or a government plate)
+is tagged `vehicle` as the verdict's own (`auto`), and loses it when the
+plate's verdict comes off; a `vehicle` tag an admin added stays.
+
+Migration 0028 tags the stored police sightings that carry `police`, so an
+unconfirmed face, which carries none, gets none. Its downgrade takes off
+only the tags a verdict put on.

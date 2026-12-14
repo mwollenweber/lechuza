@@ -323,8 +323,8 @@ below the violet of a Lyft sign, and flashing blue never makes police a
 vehicle that UBER or LYFT (`police.lights.unless`) was read on in as many
 frames as lettering needs (`police.min_marking_frames`). Nothing else
 makes a police vehicle. A police vehicle becomes a vehicle
-event with the crop, tagged `police` and with each word read, shown with
-its evidence on the timeline's "police" view and found by searching for
+event with the crop, tagged `police`, `vehicle` and with each word read,
+shown with its evidence on the timeline's "police" view and found by searching for
 `police` or `nopd`. Other vehicles leave no record. Make and model are not
 recognised: the card shows the detector's label (car, truck) as context.
 Admins mark a card Police or Not police, so the view's accuracy figure
@@ -433,14 +433,15 @@ A word under `unless_before` (NO, NOT, ANTI) cancels only the marking it
 stands right before: "NO ICE".
 
 A person judged police becomes an `officer` event with the body crop,
-tagged `police` and with each word read, shown on the timeline's "police"
-view beside police vehicles. The crop is not matched to anyone. People who
+tagged `police`, `human` and with each word read, shown on the timeline's
+"police" view beside police vehicles; `/tag/vehicle` and `/tag/human` list
+each kind. The crop is not matched to anyone. People who
 are not judged police leave no record from this worker. A face seen on
 that person is stored as the face sighting it would have been anyway, now
 carrying the verdict and linking to the officer event as its evidence.
 Admins see the verdict at once. Nothing else changes until an admin
 labels the face, or the officer event, Police: then the face is tagged
-`police` and the words read, visitors see its badge, and the person the
+`police`, `human` and the words read, visitors see its badge, and the person the
 face worker matches it to is tagged `police` for as long as one confirmed
 sighting of theirs is kept. The verdict is on the clothing, not the face. To carry it, a face
 event waits until its person leaves frame, at most

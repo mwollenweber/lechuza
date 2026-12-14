@@ -178,7 +178,11 @@ def test_an_officer_event_is_stored_tagged_and_shown(
         assert event.police.looks == LOOKS
         assert event.police.vehicle["label"] == "person"
         assert [r["text"] for r in event.police.reads] == ["POLICE", "ICEscript"]
-        assert {(t.name, t.auto) for t in event.tags} == {("police", True), ("ice", True)}
+        assert {(t.name, t.auto) for t in event.tags} == {
+            ("police", True),
+            ("human", True),
+            ("ice", True),
+        }
 
     view = client.get("/timeline?show=all&kind=police").text
     assert "police officer" in view
@@ -206,7 +210,7 @@ def test_an_officer_event_is_stored_tagged_and_shown(
     assert f'id="{officer}"' in client.get("/timeline?show=all&kind=police").text
     assert _label(client, officer, "correct").status_code == 400  # not a plate read
     with sessions() as session:
-        assert _tags(session, event=officer) == {"police", "ice"}
+        assert _tags(session, event=officer) == {"police", "human", "ice"}
 
 
 def test_a_look_alone_is_a_reason_and_is_said_to_be_the_weakest(
@@ -302,7 +306,7 @@ def test_a_confirmed_face_shows_its_verdict_until_labeled_otherwise(
     face = _face(client, agent_headers, {**FACE_VERDICT, "person_event": officer})
     assert _label(client, face, "police").status_code == 303
     with sessions() as session:
-        assert _tags(session, event=face) == {"police", "ice"}
+        assert _tags(session, event=face) == {"police", "human", "ice"}
     assert f'id="{face}"' in anon.get("/timeline?show=all&kind=police").text
     faces_view = anon.get("/timeline?show=all&kind=person").text
     assert "police officer" in faces_view
@@ -322,7 +326,7 @@ def test_a_confirmed_face_shows_its_verdict_until_labeled_otherwise(
     # And back again.
     assert _label(client, face, "police").status_code == 303
     with sessions() as session:
-        assert _tags(session, event=face) == {"police", "ice"}
+        assert _tags(session, event=face) == {"police", "human", "ice"}
     assert "police officer" in anon.get("/timeline?show=all&kind=person").text
 
     # The evidence link is only offered while the officer event exists; a face an admin
@@ -501,7 +505,7 @@ def test_labeling_an_officer_labels_the_faces_found_on_them(
     # Confirming the officer confirms the face: it is tagged, and so is its person.
     assert _label(client, officer, "police").status_code == 303
     with sessions() as session:
-        assert _tags(session, event=face) == {"police", "ice"}
+        assert _tags(session, event=face) == {"police", "human", "ice"}
         assert _tags(session, identity=person) == {"police"}
 
     # A false positive on the officer (a protest shirt) takes the tags off the face and
@@ -537,7 +541,7 @@ def test_an_unconfirmed_face_loses_its_verdict_with_its_officer(
         kept = session.get(Event, uuid.UUID(confirmed))
         assert kept is not None
         assert kept.police is not None
-        assert _tags(session, event=confirmed) == {"police", "ice"}
+        assert _tags(session, event=confirmed) == {"police", "human", "ice"}
     assert f'id="{face}"' not in client.get("/timeline?show=all&kind=police").text
 
     # The same when the officer sighting expires.
