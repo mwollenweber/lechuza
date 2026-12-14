@@ -765,6 +765,11 @@ def test_a_public_plate_is_police_unless_the_edge_or_an_admin_says_otherwise(
     tagged = client.get("/tag/public plate").text
     assert all(f"/event/{e}" in tagged for e in (cruiser, truck, named))
     assert 'href="/tag/police"' not in client.get(f"/event/{named}").text
+    # A police plate's sighting is a vehicle's; a plate only named is not police at all.
+    vehicles = client.get("/tag/vehicle").text
+    assert f"/event/{cruiser}" in vehicles
+    assert f"/event/{truck}" in vehicles
+    assert f"/event/{named}" not in vehicles
 
     # The truck is the water board's: tagged not police, its sightings stop being police,
     # stored and later, and stay public plates.
@@ -773,6 +778,7 @@ def test_a_public_plate_is_police_unless_the_edge_or_an_admin_says_otherwise(
     assert f'id="{truck}"' not in view
     assert f'id="{cruiser}"' in view
     assert 'href="/tag/police"' not in client.get(f"/event/{truck}").text
+    assert 'href="/tag/vehicle"' not in client.get(f"/event/{truck}").text
     later = _government(client, agent_headers, "654321", "public")
     assert f'id="{later}"' not in client.get("/timeline?kind=police").text
     assert f"/event/{later}" in client.get("/tag/public plate").text
@@ -781,6 +787,7 @@ def test_a_public_plate_is_police_unless_the_edge_or_an_admin_says_otherwise(
     # the stored sighting trades the legend's verdict for the tag's, as a new one would.
     _tag_plate(client, "654321", "police")
     assert f'id="{truck}"' in client.get("/timeline?kind=police").text
+    assert client.get(f"/event/{truck}").text.count('href="/tag/vehicle"') == 1
     both = _government(client, agent_headers, "777888", "public")
     _tag_plate(client, "777888", "police")
     _tag_plate(client, "777888", "not police")
