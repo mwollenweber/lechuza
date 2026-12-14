@@ -66,6 +66,31 @@ def test_timeline_refreshes_itself_but_search_does_not(
     assert "setInterval(refresh" in client.get("/static/timeline.js").text
 
 
+def test_a_cards_buttons_are_sent_by_the_page_so_labeling_keeps_the_readers_place(
+    client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    event_id = _post_event(client, agent_headers)
+    # The script posts a card's form itself and redraws from the answer, which it takes
+    # only when the server sent it to the form's own ``back``.
+    script = client.get("/static/timeline.js").text
+    assert "addEventListener('submit'" in script
+    assert "namedItem('back')" in script
+    # Every card form names the page it is on, and a verdict comes back to it.
+    for url in ("/timeline", "/timeline?show=all&kind=vehicle", "/camera/front-gate"):
+        page = client.get(url).text
+        back = re.search(r'<input type="hidden" name="back" value="([^"]+)">', page)
+        assert back, url
+        answer = client.post(
+            "/label",
+            data={"event_id": event_id, "verdict": "correct", "back": html.unescape(back[1])},
+            follow_redirects=False,
+        )
+        assert answer.status_code == 303
+        assert answer.headers["location"] == html.unescape(back[1])
+        assert f'id="{event_id}"' in client.get(answer.headers["location"]).text
+
+
 def test_pages_carry_a_strict_content_security_policy(
     client: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
 ) -> None:
