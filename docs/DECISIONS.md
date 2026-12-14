@@ -2042,6 +2042,32 @@ both. It is a backstop, not the main defence: the text reader made out
 a few pixels of glare at night. Both of those two were also small. The
 words are looked for among the first 40 distinct lines kept of a pass.
 
+**After review, three tightenings.**
+
+- **Red must strobe.** Red counted beside a small blue by its peak alone,
+  so a red car in the sun behind a flickering ride-hail sign would pass.
+  Red now counts only when it passes blue's own on and off test: at least
+  `min_swings` changes within `flash_window` frames (`red_flashing`).
+  Steady red changes never, red leaving shade changes once, and red that a
+  pedestrian or a pole dims once changes twice: none of them is a strobe.
+  A first version of this fix asked for two changes anywhere in the pass,
+  which that one pedestrian passed. Only the red peak was recorded for the
+  week's sightings, so this could not be replayed on them; a marked unit's
+  bar strobes its red with its blue, so it should keep the units the red
+  limit kept. Each event's lights now carry `red_swings` and `red_flashing`.
+- **UBER and LYFT need two frames, as lettering does.** One read was enough
+  to turn away a light bar, while lettering needs `min_marking_frames` (2).
+  A single misread, or a ride-hail car passing in front of a unit, could
+  clear a real unit's lights. The words are now counted per frame and held
+  to the same number; the info line carries `sign_frames`. They are kept
+  apart from the vehicle's other reads, as lettering is, so a sign read
+  after the first 40 lines of a long pass still counts.
+- **A refresh does not undo a label.** A timeline refresh asked for just
+  before a label was posted could answer after it with the page as it was,
+  putting a card just labeled out of the view back for five seconds. The
+  script drops a refresh while a post is in flight and one asked for before
+  the last post was answered.
+
 ## 2026-12-14 Police sightings tagged `vehicle` or `human`
 
 The owner asked for a tag that tells police vehicles from police people,

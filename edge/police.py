@@ -599,6 +599,7 @@ class PoliceWorker(threading.Thread):
             light=light,
             appearance=appearance,
             subject=on_vehicle,
+            signs=find_markings(reads, self.config.lights.unless),
         )
 
     def _read(self, reader: TextBackend, cut: Frame, on_vehicle: Box) -> list[TextRead]:
@@ -691,7 +692,8 @@ class PoliceWorker(threading.Thread):
             else None,
             marked_frames=track.marked_frames,
             min_marked_frames=self.config.min_marking_frames,
-            signs=find_markings(track.reads, lights.unless),
+            signs=track.signs,
+            sign_frames=track.sign_frames,
         )
 
     def _write(self, finished: list[TrackedVehicle]) -> list[PoliceEvent]:
@@ -715,17 +717,16 @@ class PoliceWorker(threading.Thread):
                     },
                 )
             if verdict.lights.flashing and not verdict.lights.beacon and not verdict.police:
-                # Flashing blue large enough to count, on a vehicle that reads UBER or LYFT.
+                # Flashing blue large enough to count, on a vehicle that read UBER or LYFT
+                # in at least min_marking_frames frames.
                 log.info(
                     "blue went on and off on a vehicle that names a ride-hail service: not lights",
                     extra={
                         "camera": self.camera_id,
                         "track_id": track.track_id,
                         "hits": track.hits,
-                        "signs": [
-                            m.to_dict()
-                            for m in find_markings(track.reads, self.config.lights.unless)
-                        ],
+                        "signs": [m.to_dict() for m in track.signs],
+                        "sign_frames": track.sign_frames,
                         "lights": verdict.lights.to_dict(),
                     },
                 )

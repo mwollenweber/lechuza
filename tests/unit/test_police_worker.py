@@ -552,27 +552,34 @@ def test_flashing_blue_on_a_vehicle_that_reads_uber_or_lyft_is_not_police(
     now = [100.0]
     for name in ("Uber", "LYFT"):
         # A strip of lamp blue as large as a light bar's, going on and off, and the
-        # service's name read once on the vehicle.
+        # service's name read on the vehicle in two frames, as lettering must be.
         detector = _detector(CarBackend(frames=6), lambda: now[0])
-        reader = ScriptedReader([[name], []])
+        reader = ScriptedReader([[name], [name], []])
         caplog.clear()
         with caplog.at_level(logging.INFO, logger="edge.police"):
             worker, spool = _worker(tmp_path / name, reader, detector, lambda: now[0])
             assert not _strobe(worker, detector, now, blue_roof=True)
         assert spool.pending() == 0
         (line,) = [r for r in caplog.records if "names a ride-hail service" in r.getMessage()]
-        assert [s["marking"] for s in line.signs] == [name.upper()]  # type: ignore[attr-defined]
+        assert {s["marking"] for s in line.signs} == {name.upper()}  # type: ignore[attr-defined]
+        assert line.sign_frames == 2  # type: ignore[attr-defined]
         assert line.lights["flashing"] is True  # type: ignore[attr-defined]
         assert line.lights["beacon"] is False  # type: ignore[attr-defined]
 
-    # The same pass with nothing read, or with the list emptied, is a police vehicle.
+    # The same pass with nothing read, with the name read in one frame only (a misread,
+    # or a ride-hail car passing in front of a unit), or with the list emptied, is a
+    # police vehicle.
     detector = _detector(CarBackend(frames=6), lambda: now[0])
     worker, _ = _worker(tmp_path / "bare", ScriptedReader([[]]), detector, lambda: now[0])
     assert len(_strobe(worker, detector, now, blue_roof=True)) == 1
     detector = _detector(CarBackend(frames=6), lambda: now[0])
+    worker, _ = _worker(tmp_path / "once", ScriptedReader([["Uber"], []]), detector, lambda: now[0])
+    (once,) = _strobe(worker, detector, now, blue_roof=True)
+    assert once.record["police"]["reason"] == "lights"  # type: ignore[attr-defined]
+    detector = _detector(CarBackend(frames=6), lambda: now[0])
     worker, _ = _worker(
         tmp_path / "off",
-        ScriptedReader([["Uber"], []]),
+        ScriptedReader([["Uber"], ["Uber"], []]),
         detector,
         lambda: now[0],
         lights=LightsConfig(unless=[]),

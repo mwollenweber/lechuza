@@ -351,10 +351,12 @@ class LightsConfig(BaseModel):
     Lyft sign on a dashboard, and counts only with red beside it. 0 takes every strobe."""
     min_red_fraction: float = Field(default=0.05, gt=0, le=1)
     """Fraction of the band lit red must reach for a smaller flashing blue to count: the
-    red half of a marked unit's bar, which a ride-hail sign does not have."""
+    red half of a marked unit's bar, which a ride-hail sign does not have. The red must
+    itself flash by the same test as blue; red that stays lit is paint."""
     unless: list[str] = Field(default_factory=lambda: list(DEFAULT_SIGNS))
     """Words that, read anywhere on a vehicle, mean its lights are a ride-hail sign's:
-    flashing blue never makes that vehicle police. Matched as markings are. May be empty."""
+    flashing blue never makes that vehicle police. Matched as markings are, and like them
+    must be read in ``min_marking_frames`` frames. May be empty."""
 
     @field_validator("unless")
     @classmethod
