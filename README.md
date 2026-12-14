@@ -313,9 +313,9 @@ on the vehicle read in at least two frames decides, and without it only a
 blue patch that went on and off at least three times within twelve
 analysed frames (a strobe, not paint or a reflection) does, and only when
 it is a light bar's: at its peak the blue covered a fifth of the roof band
-(`police.lights.min_bar_fraction`), or red going on and off covered a
-twentieth of it beside a smaller blue (`min_red_fraction`); red that stays
-lit is paint. A small blue dot going on and
+(`police.lights.min_bar_fraction`), or red flashing by the same test
+covered a twentieth of it beside a smaller blue (`min_red_fraction`); red
+that stays lit, or is dimmed once by someone walking past, is paint. A small blue dot going on and
 off with no red is the lit Uber or Lyft sign on a dashboard; it is logged,
 "a beacon, not lights", and is not an event. Two more things keep those
 signs out: a lamp's blue stops at hue 122 (`police.lights.max_blue_hue`),

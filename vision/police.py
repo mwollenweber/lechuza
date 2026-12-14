@@ -97,14 +97,6 @@ A marked unit's bar shows red beside the blue (0.06 to 0.34 of the band on
 the units whose blue stayed small in the same sightings); a ride-hail sign
 has none, and what else is red in the band, a brake light or a neon sign in
 the glass, stayed at 0.024 or below."""
-RED_CHANGES: Final = 2
-"""Times lit red must change between on and off for it to be a light bar's red.
-
-A bar's red strobes with its blue. Red that is lit and stays lit (a red car
-in the sun, a lit sign behind it) changes never, or once as it leaves shade;
-on and off and on again (or off, on and off) is two. Only the red peak was
-recorded for the sightings of 2026-12-08 to 2026-12-14, so this could not be
-checked against them (``docs/DECISIONS.md``, 2026-12-14)."""
 ANY_BLUE_HUE: Final = (95, 135)
 """OpenCV hues of any bright blue, a lamp's or the sky's: the colour test before 2026-12-07.
 
@@ -284,8 +276,12 @@ class Lights:
     false, the lamp's colour limits are what turned the vehicle away: the sky
     flickering in its glass, or a lamp the camera did not render as deep blue."""
     red_swings: int = 0
-    """Times the red changed between on and off; red counts beside a small blue only
-    when it went on and off (:data:`RED_CHANGES`), not when it stayed lit."""
+    """Times the red changed between on and off across the samples."""
+    red_flashing: bool = False
+    """Red passed blue's own on and off test (``min_swings`` changes within one
+    window): a bar's red strobing. Only such red counts beside a small blue; red
+    that stays lit, and is dimmed once or twice by something passing in front of
+    it or by shade, is paint."""
 
     def to_dict(self) -> dict[str, object]:
         """Plain mapping for JSON records."""
@@ -301,6 +297,7 @@ class Lights:
             "any_blue_peak": round(self.any_blue_peak, 4),
             "any_blue_flashing": self.any_blue_flashing,
             "red_swings": self.red_swings,
+            "red_flashing": self.red_flashing,
         }
 
 
@@ -360,8 +357,8 @@ def summarize_lights(  # pylint: disable=too-many-locals
 
     Flashing blue is a ``beacon``, and so not a police vehicle's, when its
     peak stays below ``min_bar_fraction`` of the band and red never reaches
-    ``min_red_fraction`` while going on and off (:data:`RED_CHANGES`
-    changes, by the same on and off test as blue): the lit Uber or Lyft
+    ``min_red_fraction`` while flashing (by the same on and off test as
+    blue, ``red_flashing``): the lit Uber or Lyft
     sign behind a windscreen is a small blue or violet dot that flickers
     on camera and is hidden each time someone walks in front of it, while
     a light bar is wide, throws its glow over the roof, and on a marked
@@ -382,7 +379,7 @@ def summarize_lights(  # pylint: disable=too-many-locals
         min_bar_fraction: Peak blue fraction at which flashing blue is a
             light bar's whatever else is seen; 0 takes every strobe.
         min_red_fraction: Peak red fraction at which a smaller flashing
-            blue is a light bar's too, when that red went on and off.
+            blue is a light bar's too, when that red is flashing.
     """
     if not samples:
         return Lights(0.0, 0.0, 0, lit=False, flashing=False)
@@ -396,10 +393,12 @@ def summarize_lights(  # pylint: disable=too-many-locals
     peak, changed, burst = measure([s.blue for s in samples])
     any_peak, _, any_burst = measure([s.any_blue for s in samples])
     lit = peak >= min_fraction
-    red_peak, red_changed, _ = measure([s.red for s in samples])
-    # Red lit beside the blue, and itself going on and off: steady red is paint.
-    red = red_peak if len(red_changed) >= RED_CHANGES else 0.0
+    red_peak, red_changed, red_burst = measure([s.red for s in samples])
     flashing = lit and enough and burst >= min_swings
+    # Red lit beside the blue, and itself strobing: steady red is paint, and one
+    # pedestrian or pole passing in front of it is two changes, not a strobe.
+    red_flashing = red_peak >= min_fraction and enough and red_burst >= min_swings
+    red = red_peak if red_flashing else 0.0
     return Lights(
         blue_peak=peak,
         red_peak=red_peak,
@@ -412,6 +411,7 @@ def summarize_lights(  # pylint: disable=too-many-locals
         any_blue_peak=any_peak,
         any_blue_flashing=any_peak >= min_fraction and enough and any_burst >= min_swings,
         red_swings=len(red_changed),
+        red_flashing=red_flashing,
     )
 
 
@@ -624,6 +624,9 @@ class TrackedVehicle:
     labels: Counter[str] = field(default_factory=Counter, repr=False)
     markings: list[Marking] = field(default_factory=list, repr=False)
     """One per configured word read, in reading order, with its most confident read."""
+    signs: list[Marking] = field(default_factory=list, repr=False)
+    """One per word of ``police.lights.unless`` read, kept as :attr:`markings` are, so
+    a sign read after :data:`MAX_READS_KEPT` lines still counts."""
     reads: list[TextRead] = field(default_factory=list, repr=False)
     lights: deque[LightSample] = field(default_factory=_samples, repr=False)
     appearance: deque[float] = field(default_factory=_samples, repr=False)
@@ -663,7 +666,9 @@ class TrackedVehicle:
         self.last_box = box
         self.labels[seen.detection.label] += 1
         for found in seen.markings:
-            self._keep_marking(found)
+            _keep_marking(self.markings, found)
+        for found in seen.signs:
+            _keep_marking(self.signs, found)
         if seen.markings:
             self.marked_frames += 1
         if seen.signs:
@@ -704,14 +709,15 @@ class TrackedVehicle:
             self._shots.remove(worst)
         self._shots.append(shot)
 
-    def _keep_marking(self, found: Marking) -> None:
-        """Keep one entry per configured word, so a long pass does not grow the list."""
-        for i, kept in enumerate(self.markings):
-            if kept.marking == found.marking:
-                if found.confidence > kept.confidence:
-                    self.markings[i] = found
-                return
-        self.markings.append(found)
+
+def _keep_marking(kept: list[Marking], found: Marking) -> None:
+    """Keep one entry per configured word in ``kept``, so a long pass does not grow it."""
+    for i, old in enumerate(kept):
+        if old.marking == found.marking:
+            if found.confidence > old.confidence:
+                kept[i] = found
+            return
+    kept.append(found)
 
 
 class TrackKeeper[T: TrackedVehicle]:

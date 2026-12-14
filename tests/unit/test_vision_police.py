@@ -18,6 +18,7 @@ from vision.police import (
     LAMP_BLUE_HUE,
     LAMP_SATURATION,
     LIGHTS_ONLY_SCORE,
+    MAX_READS_KEPT,
     MAX_SAMPLES_KEPT,
     MAX_SHOTS,
     SHOT_GAP_S,
@@ -442,16 +443,26 @@ def test_a_small_flashing_blue_with_no_red_is_a_ride_hail_sign_not_a_light_bar()
     assert red_car.flashing
     assert red_car.beacon
     assert red_car.red_swings == 0
+    assert not red_car.red_flashing
     assert red_car.to_dict()["red_swings"] == 0
+    assert red_car.to_dict()["red_flashing"] is False
     assert not judge([], red_car).police
-    # Red that comes on once, out of shade, is not a bar's either; on, off and on is.
+    # Nor red that comes on once, out of shade, or is dimmed once or twice by a
+    # pedestrian or a pole passing in front: two changes, or four spread out, are not
+    # a strobe. Only red that passes blue's own test counts.
     shade = [LightSample(0.036, 0.0), LightSample(0.0, 0.0)] * 2
     sun = [LightSample(0.036, 0.3), LightSample(0.0, 0.3)] * 2
+    passing = [LightSample(0.0, 0.0)]
     assert summarize_lights(shade + sun).red_swings == 1
     assert summarize_lights(shade + sun).beacon
-    assert summarize_lights(sun + shade + sun).red_swings == 2
-    assert not summarize_lights(sun + shade + sun).beacon
+    for dimmed in (sun + passing + sun, sun + shade + sun, sun + passing + sun * 4 + passing + sun):
+        lights = summarize_lights(dimmed)
+        assert lights.flashing
+        assert lights.red_swings in (2, 4)
+        assert not lights.red_flashing
+        assert lights.beacon
     assert marked.red_swings == 7
+    assert marked.red_flashing
 
     # Steady blue is not a beacon: the word is for a strobe turned away.
     assert not summarize_lights([LightSample(0.02, 0.0)] * 8).beacon
@@ -499,6 +510,43 @@ def _observe(x: int, *, marking: bool = False, blue: float = 0.0) -> Observation
         markings=find_markings(reads, MARKINGS),
         light=LightSample(blue, 0.0),
     )
+
+
+def test_a_sign_read_after_the_reads_are_full_still_counts() -> None:
+    # A long pass past a lot of text: the reads kept stop growing at MAX_READS_KEPT,
+    # but UBER read after that is kept with the signs, so its veto still applies.
+    frame = np.zeros((1440, 2560, 3), dtype=np.uint8)
+    track = TrackedVehicle(track_id=1, started_at=0.0, ended_at=0.0)
+    seq = 0
+    for seq in range(1, MAX_READS_KEPT + 1):
+        reads = [_read(f"LINE {seq}")]
+        seen = Observation(_vehicle(100), frame[:200, :400], reads, [], light=None)
+        track.record(seen, frame, float(seq), seq)
+    assert len(track.reads) == MAX_READS_KEPT
+    for later in (seq + 1, seq + 2):
+        reads = [_read("UBER", 0.8 if later % 2 else 0.9)]
+        seen = Observation(
+            _vehicle(100),
+            frame[:200, :400],
+            reads,
+            [],
+            light=None,
+            signs=find_markings(reads, ("UBER",)),
+        )
+        track.record(seen, frame, float(later), later)
+    assert not find_markings(track.reads, ("UBER",))
+    assert track.sign_frames == 2
+    assert [(s.marking, s.confidence) for s in track.signs] == [("UBER", 0.9)]
+    light_bar = summarize_lights([LightSample(0.2448, 0.0), LightSample(0.0, 0.0)] * 4)
+    verdict = judge(
+        [],
+        light_bar,
+        marked_frames=0,
+        min_marked_frames=2,
+        signs=track.signs,
+        sign_frames=track.sign_frames,
+    )
+    assert not verdict.police
 
 
 def test_tracker_groups_a_pass_and_keeps_the_lettered_frame() -> None:

@@ -692,7 +692,7 @@ class PoliceWorker(threading.Thread):
             else None,
             marked_frames=track.marked_frames,
             min_marked_frames=self.config.min_marking_frames,
-            signs=find_markings(track.reads, lights.unless),
+            signs=track.signs,
             sign_frames=track.sign_frames,
         )
 
@@ -725,10 +725,7 @@ class PoliceWorker(threading.Thread):
                         "camera": self.camera_id,
                         "track_id": track.track_id,
                         "hits": track.hits,
-                        "signs": [
-                            m.to_dict()
-                            for m in find_markings(track.reads, self.config.lights.unless)
-                        ],
+                        "signs": [m.to_dict() for m in track.signs],
                         "sign_frames": track.sign_frames,
                         "lights": verdict.lights.to_dict(),
                     },

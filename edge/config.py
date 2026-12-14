@@ -352,7 +352,7 @@ class LightsConfig(BaseModel):
     min_red_fraction: float = Field(default=0.05, gt=0, le=1)
     """Fraction of the band lit red must reach for a smaller flashing blue to count: the
     red half of a marked unit's bar, which a ride-hail sign does not have. The red must
-    itself go on and off; red that stays lit is paint."""
+    itself flash by the same test as blue; red that stays lit is paint."""
     unless: list[str] = Field(default_factory=lambda: list(DEFAULT_SIGNS))
     """Words that, read anywhere on a vehicle, mean its lights are a ride-hail sign's:
     flashing blue never makes that vehicle police. Matched as markings are, and like them
