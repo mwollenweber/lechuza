@@ -447,20 +447,6 @@ def test_a_small_flashing_blue_with_no_red_is_a_ride_hail_sign_not_a_light_bar()
     assert red_car.to_dict()["red_swings"] == 0
     assert red_car.to_dict()["red_flashing"] is False
     assert not judge([], red_car).police
-    # Nor red that comes on once, out of shade, or is dimmed once or twice by a
-    # pedestrian or a pole passing in front: two changes, or four spread out, are not
-    # a strobe. Only red that passes blue's own test counts.
-    shade = [LightSample(0.036, 0.0), LightSample(0.0, 0.0)] * 2
-    sun = [LightSample(0.036, 0.3), LightSample(0.0, 0.3)] * 2
-    passing = [LightSample(0.0, 0.0)]
-    assert summarize_lights(shade + sun).red_swings == 1
-    assert summarize_lights(shade + sun).beacon
-    for dimmed in (sun + passing + sun, sun + shade + sun, sun + passing + sun * 4 + passing + sun):
-        lights = summarize_lights(dimmed)
-        assert lights.flashing
-        assert lights.red_swings in (2, 4)
-        assert not lights.red_flashing
-        assert lights.beacon
     assert marked.red_swings == 7
     assert marked.red_flashing
 
@@ -510,6 +496,24 @@ def _observe(x: int, *, marking: bool = False, blue: float = 0.0) -> Observation
         markings=find_markings(reads, MARKINGS),
         light=LightSample(blue, 0.0),
     )
+
+
+def test_red_that_is_lit_but_dimmed_now_and_then_is_paint_not_a_light_bar() -> None:
+    # Red that comes on once, out of shade, or is dimmed once or twice by a pedestrian
+    # or a pole passing in front: two changes, or four spread out, are not a strobe.
+    # Only red that passes blue's own test counts beside a small flashing blue.
+    shade = [LightSample(0.036, 0.0), LightSample(0.0, 0.0)] * 2
+    sun = [LightSample(0.036, 0.3), LightSample(0.0, 0.3)] * 2
+    passing = [LightSample(0.0, 0.0)]
+    assert summarize_lights(shade + sun).red_swings == 1
+    assert summarize_lights(shade + sun).beacon
+    for dimmed in (sun + passing + sun, sun + shade + sun, sun + passing + sun * 4 + passing + sun):
+        lights = summarize_lights(dimmed)
+        assert lights.flashing
+        assert lights.red_swings in (2, 4)
+        assert not lights.red_flashing
+        assert lights.beacon
+        assert not judge([], lights).police
 
 
 def test_a_sign_read_after_the_reads_are_full_still_counts() -> None:
