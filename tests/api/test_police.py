@@ -118,6 +118,9 @@ def test_police_event_is_stored_tagged_and_shown(
         assert "matched on <b>tag</b>" in page
     tagged = client.get("/tag/nopd").text
     assert f"/event/{police}" in tagged
+    # And by what was judged police: a vehicle, not a person.
+    assert f"/event/{police}" in client.get("/tag/vehicle").text
+    assert f"/event/{police}" not in client.get("/tag/human").text
 
     detail = client.get(f"/event/{police}").text
     assert "Police vehicle sighting" in detail
@@ -475,6 +478,7 @@ def test_untagging_a_plate_keeps_a_police_tag_an_admin_put_on_the_picture(
     view = client.get("/timeline?kind=police").text
     assert f'id="{by_hand}"' in view
     assert f'id="{plain}"' in view
+    assert 'href="/tag/vehicle"' in client.get(f"/event/{plain}").text
 
     _untag_plate(client, "N0LA77", "police")
     view = client.get("/timeline?kind=police").text
@@ -482,6 +486,7 @@ def test_untagging_a_plate_keeps_a_police_tag_an_admin_put_on_the_picture(
     assert f'id="{plain}"' not in view
     # The tag the verdict put on goes with it; the one an admin put on stays.
     assert 'href="/tag/police"' not in client.get(f"/event/{plain}").text
+    assert 'href="/tag/vehicle"' not in client.get(f"/event/{plain}").text
     assert 'href="/tag/police"' in client.get(f"/event/{by_hand}").text
     assert f'href="/event/{by_hand}"' in client.get("/tag/police").text
 
