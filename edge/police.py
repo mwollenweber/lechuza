@@ -424,6 +424,8 @@ class PoliceWorker(threading.Thread):
             "lights_min_samples": float(lights.min_samples),
             "lights_min_swings": float(lights.min_swings),
             "lights_flash_window": float(lights.flash_window),
+            "lights_min_bar_fraction": lights.min_bar_fraction,
+            "lights_min_red_fraction": lights.min_red_fraction,
         }
         if self._appearance is not None:
             limits["appearance_threshold"] = self.config.appearance.threshold
@@ -509,7 +511,9 @@ class PoliceWorker(threading.Thread):
         """Say so when the site's colour limits let through more than a lamp's blue.
 
         A site file copied from ``edge.example.yaml`` before 2026-12-07 sets
-        ``min_saturation: 110``, and a value in the file wins over the default.
+        ``min_saturation: 110``, and one copied before 2026-12-14 sets
+        ``max_blue_hue: 135``, which takes in the violet of a Lyft sign. A value
+        in the file wins over the default.
         """
         lights = self.config.lights
         floors = (
@@ -521,11 +525,13 @@ class PoliceWorker(threading.Thread):
             for name, value, default in floors
             if value < default
         }
+        if lights.max_blue_hue > LAMP_BLUE_HUE[1]:
+            loose["max_blue_hue"] = {"set": lights.max_blue_hue, "default": LAMP_BLUE_HUE[1]}
         if loose:
             log.warning(
                 "police.lights colour limits are looser than a lamp's blue: the sky mirrored "
-                "in glass can count as lights; take the settings out of the site's edge.yaml "
-                "to get the defaults",
+                "in glass or the violet of a Lyft sign can count as lights; take the settings "
+                "out of the site's edge.yaml to get the defaults",
                 extra={"camera": self.camera_id, "limits": loose},
             )
 
@@ -675,6 +681,8 @@ class PoliceWorker(threading.Thread):
                 min_samples=lights.min_samples,
                 min_swings=lights.min_swings,
                 window=lights.flash_window,
+                min_bar_fraction=lights.min_bar_fraction,
+                min_red_fraction=lights.min_red_fraction,
             ),
             summarize_appearance(
                 track.appearance, threshold=looks.threshold, min_samples=looks.min_samples
@@ -683,6 +691,7 @@ class PoliceWorker(threading.Thread):
             else None,
             marked_frames=track.marked_frames,
             min_marked_frames=self.config.min_marking_frames,
+            signs=find_markings(track.reads, lights.unless),
         )
 
     def _write(self, finished: list[TrackedVehicle]) -> list[PoliceEvent]:
@@ -702,6 +711,34 @@ class PoliceWorker(threading.Thread):
                         "track_id": track.track_id,
                         "hits": track.hits,
                         "police": verdict.police,
+                        "lights": verdict.lights.to_dict(),
+                    },
+                )
+            if verdict.lights.flashing and not verdict.lights.beacon and not verdict.police:
+                # Flashing blue large enough to count, on a vehicle that reads UBER or LYFT.
+                log.info(
+                    "blue went on and off on a vehicle that names a ride-hail service: not lights",
+                    extra={
+                        "camera": self.camera_id,
+                        "track_id": track.track_id,
+                        "hits": track.hits,
+                        "signs": [
+                            m.to_dict()
+                            for m in find_markings(track.reads, self.config.lights.unless)
+                        ],
+                        "lights": verdict.lights.to_dict(),
+                    },
+                )
+            if verdict.lights.beacon and not verdict.police:
+                # Blue strobed but stayed small with no red: the lit sign of a ride-hail
+                # car. A unit whose only lamp is small (a cart, a motorcycle) and whose
+                # lettering was not read lands here too, and this line is where to find it.
+                log.info(
+                    "small blue went on and off on a vehicle, with no red: a beacon, not lights",
+                    extra={
+                        "camera": self.camera_id,
+                        "track_id": track.track_id,
+                        "hits": track.hits,
                         "lights": verdict.lights.to_dict(),
                     },
                 )

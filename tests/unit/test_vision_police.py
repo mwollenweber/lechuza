@@ -21,6 +21,7 @@ from vision.police import (
     MAX_SAMPLES_KEPT,
     MAX_SHOTS,
     SHOT_GAP_S,
+    STEADY_LIGHTS_SCORE,
     LightSample,
     Marking,
     Observation,
@@ -175,16 +176,21 @@ def test_light_sample_does_not_take_the_mirrored_sky_for_a_lamp() -> None:
         glass[10:60, 40:360] = _hsv(*colour)
         assert light_sample(glass, min_blue_hue=95, min_saturation=110).blue > 0.4, colour
     # A blue LED is deep and near pure, in daylight and blooming at night alike.
-    for colour in ((112, 230, 255), (116, 255, 255), (120, 200, 220), (125, 160, 255)):
+    for colour in ((112, 230, 255), (116, 255, 255), (120, 200, 220), (122, 160, 255)):
         lamp = _crop()
         lamp[4:14, 150:250] = _hsv(*colour)
         assert abs(light_sample(lamp).blue - (10 * 100) / (80 * 400)) < 1e-9, colour
-    # Violet, and blue too washed out, are not it either.
-    for colour in ((140, 255, 255), (116, LAMP_SATURATION - 1, 255)):
+    # Violet, the colour of a Lyft sign, and blue too washed out, are not it either.
+    for colour in (
+        (123, 255, 255),
+        (130, 255, 255),
+        (140, 255, 255),
+        (116, LAMP_SATURATION - 1, 255),
+    ):
         other = _crop()
         other[4:14, 150:250] = _hsv(*colour)
         assert light_sample(other).blue == 0.0, colour
-    assert LAMP_BLUE_HUE == (108, 135)
+    assert LAMP_BLUE_HUE == (108, 122)
     assert LAMP_SATURATION == 150
 
 
@@ -242,7 +248,7 @@ def test_sky_flickering_on_a_roof_is_not_a_strobe_but_a_lamp_is() -> None:
     def roof(colour: tuple[int, int, int] | None) -> NDArray[np.uint8]:
         image = _crop()
         if colour is not None:
-            image[6:16, 120:280] = _hsv(*colour)
+            image[4:54, 120:280] = _hsv(*colour)  # a quarter of the band: a light bar
         return image
 
     # Leaves moving over a parked car: the mirrored sky comes and goes every frame,
@@ -375,7 +381,7 @@ def test_a_fade_or_a_single_dip_is_not_a_strobe() -> None:
 
 
 def test_verdict_prefers_lettering_then_flashing_lights() -> None:
-    flashing = summarize_lights([LightSample(0.02, 0.0), LightSample(0.0, 0.0)] * 3)
+    flashing = summarize_lights([LightSample(0.3, 0.0), LightSample(0.0, 0.0)] * 3)
     steady = summarize_lights([LightSample(0.02, 0.0)] * 6)
     nothing = summarize_lights([LightSample(0.0, 0.0)] * 6)
     marks = find_markings([_read("NOPD", 0.7), _read("POLICE", 0.95), _read("NOPD", 0.8)], MARKINGS)
@@ -403,6 +409,59 @@ def test_verdict_prefers_lettering_then_flashing_lights() -> None:
     assert not once.markings
     assert judge(marks, flashing, marked_frames=1, min_marked_frames=2).reason == "lights"
     assert judge(marks, nothing, marked_frames=2, min_marked_frames=2).reason == "markings"
+
+
+def test_a_small_flashing_blue_with_no_red_is_a_ride_hail_sign_not_a_light_bar() -> None:
+    # The lit Uber or Lyft sign on a dashboard: a dot that flickers and is walked in
+    # front of. The peaks are those of sightings labeled "not police" in December 2026.
+    for peak in (0.0087, 0.0211, 0.0428):
+        sign = summarize_lights([LightSample(peak, 0.004), LightSample(0.0, 0.004)] * 4)
+        assert sign.flashing
+        assert sign.beacon
+        assert sign.to_dict()["beacon"] is True
+        verdict = judge([], sign)
+        assert not verdict.police
+        assert verdict.reason == "none"
+        assert verdict.score == STEADY_LIGHTS_SCORE
+
+    # A light bar and its glow over the roof: large, whatever else is lit.
+    light_bar = summarize_lights([LightSample(0.2448, 0.0), LightSample(0.0, 0.0)] * 4)
+    assert light_bar.flashing
+    assert not light_bar.beacon
+    assert judge([], light_bar).reason == "lights"
+
+    # A marked unit seen small or from the side: little blue, but red beside it.
+    marked = summarize_lights([LightSample(0.036, 0.0), LightSample(0.0, 0.27)] * 4)
+    assert marked.flashing
+    assert not marked.beacon
+    assert judge([], marked).reason == "lights"
+    # A brake light or neon in the glass is not that red.
+    assert summarize_lights([LightSample(0.036, 0.0), LightSample(0.0, 0.024)] * 4).beacon
+
+    # Steady blue is not a beacon: the word is for a strobe turned away.
+    assert not summarize_lights([LightSample(0.02, 0.0)] * 8).beacon
+    # A vehicle that reads UBER or LYFT is a ride-hail car however large its blue.
+    for text in ("Uber", "lyft", "UBER"):
+        signs = find_markings([_read(text, 0.9)], ("UBER", "LYFT"))
+        named = judge([], light_bar, signs=signs)
+        assert not named.police, text
+        assert named.reason == "none"
+    assert not find_markings([_read("UBERTY", 0.9), _read("TUBER", 0.9)], ("UBER", "LYFT"))
+    assert judge(find_markings([_read("POLICE", 0.9)], MARKINGS), light_bar, signs=signs).police
+    # Lettering decides whatever the lights are.
+    marks = find_markings([_read("POLICE", 0.9)], MARKINGS)
+    assert judge(
+        marks, summarize_lights([LightSample(0.02, 0.0), LightSample(0.0, 0.0)] * 4)
+    ).police
+
+
+def test_the_light_bar_limits_are_set_by_the_caller() -> None:
+    sign = [LightSample(0.03, 0.01), LightSample(0.0, 0.0)] * 4
+    assert summarize_lights(sign).beacon
+    assert not summarize_lights(sign, min_bar_fraction=0.0).beacon  # every strobe counts
+    assert not summarize_lights(sign, min_bar_fraction=0.03).beacon
+    assert not summarize_lights(sign, min_red_fraction=0.01).beacon
+    assert summarize_lights(sign, min_bar_fraction=0.5, min_red_fraction=0.5).beacon
 
 
 def _vehicle(x: int, label: str = "car", confidence: float = 0.9) -> ObjectDetection:
@@ -560,7 +619,7 @@ def test_appearance_is_judged_by_the_median_over_enough_crops() -> None:
 
 def test_looks_alone_never_make_a_police_vehicle() -> None:
     nothing = summarize_lights([LightSample(0.0, 0.0)] * 6)
-    flashing = summarize_lights([LightSample(0.02, 0.0), LightSample(0.0, 0.0)] * 3)
+    flashing = summarize_lights([LightSample(0.3, 0.0), LightSample(0.0, 0.0)] * 3)
     steady = summarize_lights([LightSample(0.02, 0.0)] * 6)
     lookalike = summarize_appearance([0.96, 0.94], threshold=0.9)
     civilian = summarize_appearance([0.3, 0.5], threshold=0.9)

@@ -160,12 +160,16 @@ cameras:
         min_value: 200         # HSV brightness a pixel needs to count as lit; a lamp, not paint
         min_saturation: 150    # a lamp is near a pure colour; the sky mirrored in glass or paint is washed out
         min_blue_hue: 108      # OpenCV hue (half of degrees): a blue lamp is 112 to 120, the sky and its reflections about 100
-        max_blue_hue: 135      # above this is violet
+        max_blue_hue: 122      # above this is violet, the colour of a Lyft sign
         min_fraction: 0.004    # share of the band one solid blue patch must cover to count as on
         flash_ratio: 0.6       # how far below its peak the share must drop to count as off
         min_samples: 4         # frames of the vehicle needed before lights can count as flashing
         min_swings: 3          # changes between on and off that mean strobing (shade to sun is one)
         flash_window: 12       # consecutive analysed frames those changes must fall within
+        min_bar_fraction: 0.2  # peak share of the band flashing blue needs to count by itself: a light bar,
+                               # not the lit Uber or Lyft sign on a dashboard. 0 takes every strobe
+        min_red_fraction: 0.05 # or this share lit red beside a smaller flashing blue: a marked unit's bar
+        unless: [UBER, LYFT]   # read anywhere on the vehicle, its lights are a ride-hail sign's: never police
       appearance:              # evidence only: recorded on a police vehicle, never makes one; see vision/appearance.py
         enabled: false         # needs the encoder on disk first: `edge fetch-models --config edge.yaml`
         model: tinyclip-vit-39m-16   # pinned in vision/appearance.py and docs/MODELS.md (MIT, 155 MB)
