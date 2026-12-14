@@ -437,6 +437,21 @@ def test_a_small_flashing_blue_with_no_red_is_a_ride_hail_sign_not_a_light_bar()
     assert judge([], marked).reason == "lights"
     # A brake light or neon in the glass is not that red.
     assert summarize_lights([LightSample(0.036, 0.0), LightSample(0.0, 0.024)] * 4).beacon
+    # Nor is red that stays lit: a red car in the sun behind a flickering sign.
+    red_car = summarize_lights([LightSample(0.036, 0.3), LightSample(0.0, 0.3)] * 4)
+    assert red_car.flashing
+    assert red_car.beacon
+    assert red_car.red_swings == 0
+    assert red_car.to_dict()["red_swings"] == 0
+    assert not judge([], red_car).police
+    # Red that comes on once, out of shade, is not a bar's either; on, off and on is.
+    shade = [LightSample(0.036, 0.0), LightSample(0.0, 0.0)] * 2
+    sun = [LightSample(0.036, 0.3), LightSample(0.0, 0.3)] * 2
+    assert summarize_lights(shade + sun).red_swings == 1
+    assert summarize_lights(shade + sun).beacon
+    assert summarize_lights(sun + shade + sun).red_swings == 2
+    assert not summarize_lights(sun + shade + sun).beacon
+    assert marked.red_swings == 7
 
     # Steady blue is not a beacon: the word is for a strobe turned away.
     assert not summarize_lights([LightSample(0.02, 0.0)] * 8).beacon
@@ -448,6 +463,11 @@ def test_a_small_flashing_blue_with_no_red_is_a_ride_hail_sign_not_a_light_bar()
         assert named.reason == "none"
     assert not find_markings([_read("UBERTY", 0.9), _read("TUBER", 0.9)], ("UBER", "LYFT"))
     assert judge(find_markings([_read("POLICE", 0.9)], MARKINGS), light_bar, signs=signs).police
+    # The words are held to lettering's standard: one frame of two needed is a misread,
+    # or a ride-hail car passing in front of a unit.
+    held = {"marked_frames": 0, "min_marked_frames": 2}
+    assert judge([], light_bar, signs=signs, sign_frames=1, **held).police
+    assert not judge([], light_bar, signs=signs, sign_frames=2, **held).police
     # Lettering decides whatever the lights are.
     marks = find_markings([_read("POLICE", 0.9)], MARKINGS)
     assert judge(

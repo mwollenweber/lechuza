@@ -168,8 +168,8 @@ cameras:
         flash_window: 12       # consecutive analysed frames those changes must fall within
         min_bar_fraction: 0.2  # peak share of the band flashing blue needs to count by itself: a light bar,
                                # not the lit Uber or Lyft sign on a dashboard. 0 takes every strobe
-        min_red_fraction: 0.05 # or this share lit red beside a smaller flashing blue: a marked unit's bar
-        unless: [UBER, LYFT]   # read anywhere on the vehicle, its lights are a ride-hail sign's: never police
+        min_red_fraction: 0.05 # or this share of red, itself going on and off, beside a smaller flashing blue
+        unless: [UBER, LYFT]   # read on the vehicle in min_marking_frames frames: a ride-hail sign, never police
       appearance:              # evidence only: recorded on a police vehicle, never makes one; see vision/appearance.py
         enabled: false         # needs the encoder on disk first: `edge fetch-models --config edge.yaml`
         model: tinyclip-vit-39m-16   # pinned in vision/appearance.py and docs/MODELS.md (MIT, 155 MB)

@@ -97,6 +97,14 @@ A marked unit's bar shows red beside the blue (0.06 to 0.34 of the band on
 the units whose blue stayed small in the same sightings); a ride-hail sign
 has none, and what else is red in the band, a brake light or a neon sign in
 the glass, stayed at 0.024 or below."""
+RED_CHANGES: Final = 2
+"""Times lit red must change between on and off for it to be a light bar's red.
+
+A bar's red strobes with its blue. Red that is lit and stays lit (a red car
+in the sun, a lit sign behind it) changes never, or once as it leaves shade;
+on and off and on again (or off, on and off) is two. Only the red peak was
+recorded for the sightings of 2026-12-08 to 2026-12-14, so this could not be
+checked against them (``docs/DECISIONS.md``, 2026-12-14)."""
 ANY_BLUE_HUE: Final = (95, 135)
 """OpenCV hues of any bright blue, a lamp's or the sky's: the colour test before 2026-12-07.
 
@@ -275,6 +283,9 @@ class Lights:
     """Bright blue of any shade passed the same on and off test. With ``flashing``
     false, the lamp's colour limits are what turned the vehicle away: the sky
     flickering in its glass, or a lamp the camera did not render as deep blue."""
+    red_swings: int = 0
+    """Times the red changed between on and off; red counts beside a small blue only
+    when it went on and off (:data:`RED_CHANGES`), not when it stayed lit."""
 
     def to_dict(self) -> dict[str, object]:
         """Plain mapping for JSON records."""
@@ -289,6 +300,7 @@ class Lights:
             "burst": self.burst,
             "any_blue_peak": round(self.any_blue_peak, 4),
             "any_blue_flashing": self.any_blue_flashing,
+            "red_swings": self.red_swings,
         }
 
 
@@ -321,7 +333,7 @@ def _burst(changed: Sequence[int], window: int) -> int:
 
 
 def _is_beacon(blue: float, red: float, min_bar_fraction: float, min_red_fraction: float) -> bool:
-    """True when flashing blue is too small, with too little red, to be a light bar's."""
+    """True when flashing blue is too small, with too little flashing red, to be a light bar's."""
     return blue < min_bar_fraction and red < min_red_fraction
 
 
@@ -348,10 +360,12 @@ def summarize_lights(  # pylint: disable=too-many-locals
 
     Flashing blue is a ``beacon``, and so not a police vehicle's, when its
     peak stays below ``min_bar_fraction`` of the band and red never reaches
-    ``min_red_fraction``: the lit Uber or Lyft sign behind a windscreen is a
-    small blue or violet dot that flickers on camera and is hidden each
-    time someone walks in front of it, while a light bar is wide, throws
-    its glow over the roof, and on a marked unit has red beside the blue.
+    ``min_red_fraction`` while going on and off (:data:`RED_CHANGES`
+    changes, by the same on and off test as blue): the lit Uber or Lyft
+    sign behind a windscreen is a small blue or violet dot that flickers
+    on camera and is hidden each time someone walks in front of it, while
+    a light bar is wide, throws its glow over the roof, and on a marked
+    unit has red strobing beside the blue. Red that stays lit is paint.
 
     The same test is run on each sample's ``any_blue`` and reported as
     ``any_blue_peak`` and ``any_blue_flashing``. Those two are evidence
@@ -368,7 +382,7 @@ def summarize_lights(  # pylint: disable=too-many-locals
         min_bar_fraction: Peak blue fraction at which flashing blue is a
             light bar's whatever else is seen; 0 takes every strobe.
         min_red_fraction: Peak red fraction at which a smaller flashing
-            blue is a light bar's too.
+            blue is a light bar's too, when that red went on and off.
     """
     if not samples:
         return Lights(0.0, 0.0, 0, lit=False, flashing=False)
@@ -382,7 +396,9 @@ def summarize_lights(  # pylint: disable=too-many-locals
     peak, changed, burst = measure([s.blue for s in samples])
     any_peak, _, any_burst = measure([s.any_blue for s in samples])
     lit = peak >= min_fraction
-    red_peak = max(s.red for s in samples)
+    red_peak, red_changed, _ = measure([s.red for s in samples])
+    # Red lit beside the blue, and itself going on and off: steady red is paint.
+    red = red_peak if len(red_changed) >= RED_CHANGES else 0.0
     flashing = lit and enough and burst >= min_swings
     return Lights(
         blue_peak=peak,
@@ -390,11 +406,12 @@ def summarize_lights(  # pylint: disable=too-many-locals
         samples=len(samples),
         lit=lit,
         flashing=flashing,
-        beacon=flashing and _is_beacon(peak, red_peak, min_bar_fraction, min_red_fraction),
+        beacon=flashing and _is_beacon(peak, red, min_bar_fraction, min_red_fraction),
         swings=len(changed),
         burst=burst,
         any_blue_peak=any_peak,
         any_blue_flashing=any_peak >= min_fraction and enough and any_burst >= min_swings,
+        red_swings=len(red_changed),
     )
 
 
@@ -474,6 +491,7 @@ def judge(
     marked_frames: int = 1,
     min_marked_frames: int = 1,
     signs: Sequence[Marking] = (),
+    sign_frames: int = 1,
 ) -> Verdict:
     """Combine the signals: a configured word read on the vehicle decides, then flashing blue.
 
@@ -481,7 +499,10 @@ def judge(
     it is a light bar's and not a dashboard sign's (:attr:`Lights.beacon`),
     and never on a vehicle that names itself a ride-hail car: ``signs`` are
     the words of ``police.lights.unless`` (UBER, LYFT) read on it, which
-    turn away its lights however large. Lettering still decides on such a
+    turn away its lights however large. They are held to lettering's
+    standard: read in at least ``min_marked_frames`` frames (``sign_frames``),
+    so one misread, or a sign on a car passing in front, does not clear a
+    unit's light bar. Lettering still decides on such a
     vehicle: the words are not a police unit's, so both are not read on one.
     Lettering decides only when it was read in at least
     ``min_marked_frames`` of the vehicle's frames (``marked_frames``), so
@@ -500,7 +521,8 @@ def judge(
             reason="markings",
             appearance=appearance,
         )
-    if lights.flashing and not lights.beacon and not signs:
+    named = bool(signs) and sign_frames >= min_marked_frames
+    if lights.flashing and not lights.beacon and not named:
         return Verdict(
             police=True,
             score=LIGHTS_ONLY_SCORE,
@@ -535,6 +557,8 @@ class Observation:
     subject: Box | None = None
     """Where the detection lies inside ``crop``, which is padded; ``None`` when the
     crop is the detection's box and nothing more."""
+    signs: Sequence[Marking] = ()
+    """Words of ``police.lights.unless`` (UBER, LYFT) read on the vehicle in this frame."""
 
 
 @dataclass(frozen=True)
@@ -593,6 +617,8 @@ class TrackedVehicle:
     hits: int = 0
     marked_frames: int = 0
     """Observations in which a configured marking was read."""
+    sign_frames: int = 0
+    """Observations in which a word of ``police.lights.unless`` (UBER, LYFT) was read."""
     first_box: Box | None = field(default=None, repr=False)
     last_box: Box | None = field(default=None, repr=False)
     labels: Counter[str] = field(default_factory=Counter, repr=False)
@@ -640,6 +666,8 @@ class TrackedVehicle:
             self._keep_marking(found)
         if seen.markings:
             self.marked_frames += 1
+        if seen.signs:
+            self.sign_frames += 1
         known = {r.text for r in self.reads}
         for read in seen.reads:
             if read.text not in known and len(self.reads) < MAX_READS_KEPT:

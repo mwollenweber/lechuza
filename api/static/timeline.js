@@ -16,9 +16,16 @@
     [...card.querySelectorAll('input[type=text], select')].some((f) => f.value !== (f.defaultValue ?? ''));
   const flash = (card) =>
     card.animate([{ boxShadow: '0 0 0 2px var(--ok)' }, { boxShadow: '0 0 0 2px transparent' }], 3000);
+  // Card forms being posted, and those answered so far. A refresh that was asked
+  // for before a post was answered may show the page from before it, and would
+  // put back a card just labeled out of the view: it is dropped, and the next
+  // one, a few seconds on, shows the page as it is.
+  let posting = 0;
+  let answered = 0;
 
   async function refresh() {
-    if (document.hidden) return;
+    if (document.hidden || posting) return;
+    const since = answered;
     let html;
     try {
       const resp = await fetch(location.href, { headers: { Accept: 'text/html' } });
@@ -27,6 +34,7 @@
     } catch {
       return;
     }
+    if (posting || since !== answered) return;
     patch(html);
   }
 
@@ -140,20 +148,27 @@
     };
     card.setAttribute('aria-busy', 'true');
     card.style.opacity = '0.6';
-    let resp;
+    posting += 1;
+    let resp = null;
+    let html = null;
     try {
       resp = await fetch(action, { method: 'POST', body: data, headers: { Accept: 'text/html' } });
+      if (resp.ok && cameBack(form, resp)) html = await resp.text();
     } catch {
-      resp = null;
+      // No answer, or one cut short: the browser's own post below says which.
+      // A body cut short after a good answer reloads the page it came back to.
+    } finally {
+      posting -= 1;
+      answered += 1;
     }
     card.removeAttribute('aria-busy');
     card.style.opacity = '';
     if (!resp || !resp.ok) {
       plain();  // not done, or not known to be: let the browser post it and show why
-    } else if (!cameBack(form, resp)) {
+    } else if (html === null) {
       location.assign(resp.url);  // done, and the server sent the reader elsewhere
     } else {
-      patch(await resp.text(), card.id);
+      patch(html, card.id);
     }
   });
 

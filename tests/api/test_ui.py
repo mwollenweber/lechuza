@@ -76,6 +76,9 @@ def test_a_cards_buttons_are_sent_by_the_page_so_labeling_keeps_the_readers_plac
     script = client.get("/static/timeline.js").text
     assert "addEventListener('submit'" in script
     assert "namedItem('back')" in script
+    # A refresh asked for before a post was answered is dropped, so a card just
+    # labeled out of the view is not put back from the page as it was.
+    assert "since !== answered" in script
     # Every card form names the page it is on, and a verdict comes back to it.
     for url in ("/timeline", "/timeline?show=all&kind=vehicle", "/camera/front-gate"):
         page = client.get(url).text
