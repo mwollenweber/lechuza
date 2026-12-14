@@ -215,6 +215,9 @@ def test_police_lights_are_strict_by_default_and_the_window_must_hold_the_swings
         LightsConfig(min_blue_hue=180)
     assert lights.min_swings == 3
     assert lights.flash_window == 12
+    assert lights.min_bar_fraction == 0.2
+    assert lights.min_red_fraction == 0.05
+    assert LightsConfig(min_bar_fraction=0).min_bar_fraction == 0
     assert LightsConfig(min_swings=5, flash_window=6).flash_window == 6
     # Changes on consecutive frames fit a window as long as their count.
     assert LightsConfig(min_swings=12).flash_window == 12

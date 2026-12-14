@@ -311,7 +311,12 @@ beside it as evidence: a pass whose paler blue went on and off is logged,
 vehicle leaves frame the pass is judged: lettering
 on the vehicle read in at least two frames decides, and without it only a
 blue patch that went on and off at least three times within twelve
-analysed frames (a strobe, not paint or a reflection) does. Nothing else
+analysed frames (a strobe, not paint or a reflection) does, and only when
+it is a light bar's: at its peak the blue covered a fifth of the roof band
+(`police.lights.min_bar_fraction`), or lit red covered a twentieth of it
+beside a smaller blue (`min_red_fraction`). A small blue dot going on and
+off with no red is the lit Uber or Lyft sign on a dashboard; it is logged,
+"a beacon, not lights", and is not an event. Nothing else
 makes a police vehicle. A police vehicle becomes a vehicle
 event with the crop, tagged `police` and with each word read, shown with
 its evidence on the timeline's "police" view and found by searching for

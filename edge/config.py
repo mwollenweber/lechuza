@@ -341,6 +341,13 @@ class LightsConfig(BaseModel):
     flash_window: int = Field(default=12, ge=2)
     """Consecutive analysed frames those changes must fall within: a strobe changes every
     few frames, a long pass through shade and past traffic a few times a minute."""
+    min_bar_fraction: float = Field(default=0.2, ge=0, le=1)
+    """Fraction of the band flashing blue must reach at its peak to make a police vehicle
+    by itself: a light bar and its glow. Below it the blue is as small as the lit Uber or
+    Lyft sign on a dashboard, and counts only with red beside it. 0 takes every strobe."""
+    min_red_fraction: float = Field(default=0.05, gt=0, le=1)
+    """Fraction of the band lit red must reach for a smaller flashing blue to count: the
+    red half of a marked unit's bar, which a ride-hail sign does not have."""
 
     @model_validator(mode="after")
     def _limits_can_be_met(self) -> Self:

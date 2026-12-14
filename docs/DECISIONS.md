@@ -1924,3 +1924,72 @@ named one by one.
   revocation covers them too. Copies taken under 1.0, which said the
   license could not be revoked, carry 1.0's terms; 1.1 governs copies
   taken from now on.
+
+## 2026-12-14 Police lights: a light bar, not the Uber or Lyft sign on a dashboard
+
+The owner reported too many false police vehicles, notably the lit signs of
+Uber and Lyft cars, and asked for the rule to be tuned on the sightings
+labeled "police" and "not police". From 2026-12-08 to 2026-12-14 the two
+cameras made 281 police vehicle sightings: 107 by lettering and 174 by
+"lights only, flashing blue". Of the 40 labeled, all 13 by lettering were
+police. The 27 by lights were 9 police and 18 not, and every "not police"
+label was on a lights-only sighting. The lights rule is what was wrong.
+
+What the recorded figures and the saved pictures of the 174 show:
+
+- **The false ones are small.** A ride-hail sign behind the windscreen
+  (Uber's blue, Lyft's violet) is a lamp's colour, so the colour limits of
+  2026-12-07 pass it. On a compressed night stream it flickers, and it is
+  hidden each time someone walks in front of the car, so it goes on and
+  off within a few frames. Its largest patch peaked at 0.009 to 0.043 of
+  the roof band in the 16 such sightings labeled "not police", and up to
+  about 0.09 in the unlabeled ones looked at by eye. Blue paint in direct
+  sun (three passes) and wet paint mirroring neon sit in the same range.
+- **A light bar is large.** With the glow it throws over its own roof at
+  night, 7 of the 9 labeled police sightings peaked at 0.24 to 0.71.
+- **A marked unit with little blue has red.** NOPD units seen small or
+  from the side peaked at 0.03 to 0.17 blue, inside the signs' range, but
+  with 0.06 to 0.34 of the band lit red in the same pass. No sign had
+  more than 0.02, and nothing else under 0.2 blue had more than 0.024
+  (a taxi's roof lamp).
+- **How often it flashed says nothing.** Swings ran 3 to 11 on the signs
+  and 3 to 12 on the police; the most within twelve frames, 3 to 7 against
+  3 to 6.
+
+So flashing blue now makes a police vehicle only when it is a light bar's:
+the blue reached `police.lights.min_bar_fraction` (0.2) of the band at its
+peak, or red reached `min_red_fraction` (0.05). Otherwise the summary says
+`beacon`, the vehicle is not police, and the worker logs one line at info,
+"small blue went on and off on a vehicle, with no red: a beacon, not
+lights", with the figures. Both limits are in each event's `thresholds`.
+Lettering decides as before, whatever the lights. `min_bar_fraction: 0`
+takes every strobe, as before this change.
+
+Applied to the 174 recorded sightings, the rule keeps 62 and drops 112:
+
+| Label | Kept | Dropped |
+|---|---|---|
+| not police (18) | 2 | 16 |
+| police (9) | 7 | 2 |
+| unlabeled (147) | 53 | 94 |
+
+- **The two "not police" kept** peaked at 0.61 and 0.70: cars beside a
+  unit with its lights on, washed in its blue. That glow is as large and
+  as blue as the unit's own, and the figures kept per pass cannot tell
+  whose lamp it is. Still a false positive.
+- **The two police dropped** had one small lamp and no red: a utility cart
+  with a lamp on a pole (0.039) and a car passing the front gate at night
+  (0.035). Of the unlabeled dropped, the pictures show about six more
+  units like them (motorcycles, a cart, an SUV with dash lights) among
+  some ninety ride-hail cars and reflections. A unit is missed when its
+  lamp is as small as a sign, it shows no red, and its lettering is not
+  read; a miss is the side the owner chose on 2026-12-07.
+- The limits were set and checked on the same week of sightings, nearly
+  all from one camera at night. Between the largest sign seen (0.09) and
+  the smallest labeled light bar (0.24) lie a dozen unlabeled sightings
+  of both kinds; 0.2 drops the four of them that show no lamp at all.
+  The red limit sits between 0.024 and 0.06. More labels, and the info
+  line on another camera, are the means to move either.
+- The saved pictures are the sharpest frames of a pass, not the frames
+  the blue was counted in, so where the patch sits (behind the glass or
+  on the roof) could not be measured and is not part of the rule.

@@ -32,6 +32,7 @@ def _frame(
     blue_roof: bool = False,
     blue_above: bool = False,
     sky_roof: bool = False,
+    dash_sign: bool = False,
 ) -> NDArray[np.uint8]:
     image = np.full(shape, 60, dtype=np.uint8)
     image[0, 0] = (seq % 256, 0, 0)
@@ -42,6 +43,10 @@ def _frame(
     if blue_roof:
         # A bright saturated blue strip where the vehicle's roof will be (see CarBackend).
         image[505:535, 500:1800] = (255, 40, 0)  # the box is y 500-800 on the main stream
+    if dash_sign:
+        # The lit sign of a ride-hail car behind the windscreen: lamp blue, but a dot,
+        # about a hundredth of the roof band.
+        image[540:560, 1000:1100] = (255, 40, 0)
     if blue_above:
         # The same strip just above the box: inside the reader's padding, not on the vehicle.
         image[475:495, 500:1800] = (255, 40, 0)
@@ -356,6 +361,8 @@ def test_lettering_on_a_look_alike_decides_with_the_looks_as_evidence(
     assert lettered[0].record["thresholds"]["appearance_threshold"] == 0.9
     assert lettered[0].record["thresholds"]["appearance_min_samples"] == 2.0
     assert lettered[0].record["thresholds"]["lights_flash_window"] == 12.0
+    assert lettered[0].record["thresholds"]["lights_min_bar_fraction"] == 0.2
+    assert lettered[0].record["thresholds"]["lights_min_red_fraction"] == 0.05
     assert spool.pending() == 1
 
 
@@ -392,6 +399,55 @@ def test_a_missing_encoder_fails_the_worker_loudly(
     assert worker.stats().failed
     assert not worker.stats().ready
     assert any("edge fetch-models" in r.getMessage() for r in caplog.records)
+
+
+def test_a_ride_hail_sign_going_on_and_off_is_not_a_police_vehicle(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # What the sightings labeled "not police" in December 2026 had: an Uber or Lyft
+    # sign on the dashboard, flickering on camera and walked in front of.
+    def flicker(worker: PoliceWorker, detector: DetectionWorker) -> list[PoliceEvent]:
+        events = []
+        for seq in range(1, 10):
+            detector.process(CapturedFrame(_frame(seq, SUB), 1000.0 + seq, now[0], seq))
+            image = _frame(seq, dash_sign=seq % 2 == 1)
+            events += worker.process(CapturedFrame(image, 1000.0 + seq, now[0], seq))
+            now[0] += 0.2
+        return events + worker.finish()
+
+    def turned_away() -> list[logging.LogRecord]:
+        return [r for r in caplog.records if "a beacon, not lights" in r.getMessage()]
+
+    now = [100.0]
+    detector = _detector(CarBackend(frames=6), lambda: now[0])
+    with caplog.at_level(logging.INFO, logger="edge.police"):
+        worker, spool = _worker(tmp_path, ScriptedReader([[]]), detector, lambda: now[0])
+        assert not flicker(worker, detector)
+    assert spool.pending() == 0
+    assert worker.stats().events == 0
+    # No event, but a log line with the figures, so a unit with one small lamp and no
+    # lettering read can be found.
+    (line,) = turned_away()
+    assert line.levelno == logging.INFO
+    assert line.lights["flashing"] is True  # type: ignore[attr-defined]
+    assert line.lights["beacon"] is True  # type: ignore[attr-defined]
+    assert 0.004 < line.lights["blue_peak"] < 0.2  # type: ignore[attr-defined]
+
+    # With the limit off, as before 2026-12-14, the same pass was a police vehicle.
+    caplog.clear()
+    detector2 = _detector(CarBackend(frames=6), lambda: now[0])
+    with caplog.at_level(logging.INFO, logger="edge.police"):
+        worker2, _ = _worker(
+            tmp_path / "any",
+            ScriptedReader([[]]),
+            detector2,
+            lambda: now[0],
+            lights=LightsConfig(min_bar_fraction=0),
+        )
+        events = flicker(worker2, detector2)
+    assert [e.record["police"]["reason"] for e in events] == ["lights"]
+    assert events[0].record["police"]["lights"]["beacon"] is False
+    assert not turned_away()
 
 
 def test_sky_flickering_in_a_windscreen_is_not_flashing_blue(

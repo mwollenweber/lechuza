@@ -424,6 +424,8 @@ class PoliceWorker(threading.Thread):
             "lights_min_samples": float(lights.min_samples),
             "lights_min_swings": float(lights.min_swings),
             "lights_flash_window": float(lights.flash_window),
+            "lights_min_bar_fraction": lights.min_bar_fraction,
+            "lights_min_red_fraction": lights.min_red_fraction,
         }
         if self._appearance is not None:
             limits["appearance_threshold"] = self.config.appearance.threshold
@@ -675,6 +677,8 @@ class PoliceWorker(threading.Thread):
                 min_samples=lights.min_samples,
                 min_swings=lights.min_swings,
                 window=lights.flash_window,
+                min_bar_fraction=lights.min_bar_fraction,
+                min_red_fraction=lights.min_red_fraction,
             ),
             summarize_appearance(
                 track.appearance, threshold=looks.threshold, min_samples=looks.min_samples
@@ -702,6 +706,19 @@ class PoliceWorker(threading.Thread):
                         "track_id": track.track_id,
                         "hits": track.hits,
                         "police": verdict.police,
+                        "lights": verdict.lights.to_dict(),
+                    },
+                )
+            if verdict.lights.beacon and not verdict.police:
+                # Blue strobed but stayed small with no red: the lit sign of a ride-hail
+                # car. A unit whose only lamp is small (a cart, a motorcycle) and whose
+                # lettering was not read lands here too, and this line is where to find it.
+                log.info(
+                    "small blue went on and off on a vehicle, with no red: a beacon, not lights",
+                    extra={
+                        "camera": self.camera_id,
+                        "track_id": track.track_id,
+                        "hits": track.hits,
                         "lights": verdict.lights.to_dict(),
                     },
                 )

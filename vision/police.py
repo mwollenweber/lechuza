@@ -9,9 +9,12 @@ folding the digits OCR confuses with letters. Lights: the top band of the
 crop is searched for a solid patch of bright blue in the colour of a lamp
 (deep and saturated, :data:`LAMP_BLUE_HUE`; the paler blue of sky mirrored
 in glass and paint is not it), and a run of samples in which that patch
-goes on and off again and again within a few frames is a strobe. (The API
-adds a third ground, where the plates are: a plate an admin tagged
-``police``.)
+goes on and off again and again within a few frames is a strobe. A strobe
+makes a police vehicle only when it is a light bar's: the blue covers a
+large share of the band at its peak (:data:`BAR_BLUE_SHARE`) or lit red
+shows beside it (:data:`BAR_RED_SHARE`). A small blue dot going on and off
+with no red is the lit Uber or Lyft sign on a dashboard. (The API adds a
+third ground, where the plates are: a plate an admin tagged ``police``.)
 
 Appearance (optional, ``vision.appearance``) is evidence only: a small CLIP
 image encoder and a linear head give the probability that the crop looks
@@ -71,6 +74,22 @@ LAMP_SATURATION: Final = 150
 A lamp is close to a pure colour; a reflection of the sky is washed out
 (median saturation 137 over the same 47 vehicles, 182 at the 99th
 percentile, at hues below a lamp's)."""
+BAR_BLUE_SHARE: Final = 0.2
+"""Share of the roof band flashing blue must reach at its peak to be a light bar's by itself.
+
+Over the 174 vehicles the flashing rule called police from 2026-12-08 to
+2026-12-14, the lit sign of a ride-hail car behind its windscreen (Uber's
+blue, Lyft's violet) and blue paint in the sun peaked between 0.005 and
+0.09 of the band; a light bar, with the glow it throws over its own roof
+at night, peaked at 0.2 and above in every sighting an admin labeled
+police but two (``docs/DECISIONS.md``, 2026-12-14)."""
+BAR_RED_SHARE: Final = 0.05
+"""Share of the roof band lit red must reach for a smaller flashing blue to be a light bar's.
+
+A marked unit's bar shows red beside the blue (0.06 to 0.34 of the band on
+the units whose blue stayed small in the same sightings); a ride-hail sign
+has none, and what else is red in the band, a brake light or a neon sign in
+the glass, stayed at 0.024 or below."""
 ANY_BLUE_HUE: Final = (95, 135)
 """OpenCV hues of any bright blue, a lamp's or the sky's: the colour test before 2026-12-07.
 
@@ -236,6 +255,9 @@ class Lights:
     """Blue reached ``min_fraction`` of the roof band in at least one sample."""
     flashing: bool
     """Blue went on and off again and again within a few samples: a strobe, not paint."""
+    beacon: bool = False
+    """The flashing blue stayed small and no red was lit beside it: the sign on a
+    ride-hail car's dashboard, not a light bar. Such a vehicle is not police."""
     swings: int = 0
     """Times the blue changed between on and off across the samples."""
     burst: int = 0
@@ -255,6 +277,7 @@ class Lights:
             "samples": self.samples,
             "lit": self.lit,
             "flashing": self.flashing,
+            "beacon": self.beacon,
             "swings": self.swings,
             "burst": self.burst,
             "any_blue_peak": round(self.any_blue_peak, 4),
@@ -290,7 +313,12 @@ def _burst(changed: Sequence[int], window: int) -> int:
     )
 
 
-def summarize_lights(
+def _is_beacon(blue: float, red: float, min_bar_fraction: float, min_red_fraction: float) -> bool:
+    """True when flashing blue is too small, with too little red, to be a light bar's."""
+    return blue < min_bar_fraction and red < min_red_fraction
+
+
+def summarize_lights(  # pylint: disable=too-many-locals
     samples: Sequence[LightSample],
     *,
     min_fraction: float = 0.004,
@@ -298,6 +326,8 @@ def summarize_lights(
     min_samples: int = 4,
     min_swings: int = 3,
     window: int = FLASH_WINDOW,
+    min_bar_fraction: float = BAR_BLUE_SHARE,
+    min_red_fraction: float = BAR_RED_SHARE,
 ) -> Lights:
     """Judge a run of samples: lit when blue peaks high enough, flashing when it goes on and off.
 
@@ -308,6 +338,13 @@ def summarize_lights(
     not flashing. The changes must fall within ``window`` consecutive
     samples: three spread over a minute-long pass are a car moving through
     shade and past other traffic, not a strobe.
+
+    Flashing blue is a ``beacon``, and so not a police vehicle's, when its
+    peak stays below ``min_bar_fraction`` of the band and red never reaches
+    ``min_red_fraction``: the lit Uber or Lyft sign behind a windscreen is a
+    small blue or violet dot that flickers on camera and is hidden each
+    time someone walks in front of it, while a light bar is wide, throws
+    its glow over the roof, and on a marked unit has red beside the blue.
 
     The same test is run on each sample's ``any_blue`` and reported as
     ``any_blue_peak`` and ``any_blue_flashing``. Those two are evidence
@@ -321,6 +358,10 @@ def summarize_lights(
         min_samples: Fewer samples than this never count as flashing.
         min_swings: Changes between on and off needed to count as flashing.
         window: Consecutive samples those changes must fall within.
+        min_bar_fraction: Peak blue fraction at which flashing blue is a
+            light bar's whatever else is seen; 0 takes every strobe.
+        min_red_fraction: Peak red fraction at which a smaller flashing
+            blue is a light bar's too.
     """
     if not samples:
         return Lights(0.0, 0.0, 0, lit=False, flashing=False)
@@ -334,12 +375,15 @@ def summarize_lights(
     peak, changed, burst = measure([s.blue for s in samples])
     any_peak, _, any_burst = measure([s.any_blue for s in samples])
     lit = peak >= min_fraction
+    red_peak = max(s.red for s in samples)
+    flashing = lit and enough and burst >= min_swings
     return Lights(
         blue_peak=peak,
-        red_peak=max(s.red for s in samples),
+        red_peak=red_peak,
         samples=len(samples),
         lit=lit,
-        flashing=lit and enough and burst >= min_swings,
+        flashing=flashing,
+        beacon=flashing and _is_beacon(peak, red_peak, min_bar_fraction, min_red_fraction),
         swings=len(changed),
         burst=burst,
         any_blue_peak=any_peak,
@@ -425,10 +469,12 @@ def judge(
 ) -> Verdict:
     """Combine the signals: a configured word read on the vehicle decides, then flashing blue.
 
-    Nothing else makes a police vehicle. Lettering decides only when it was
-    read in at least ``min_marked_frames`` of the vehicle's frames
-    (``marked_frames``), so one misread, or one frame where a sign or a
-    parked unit showed through, is not enough. A non-match keeps the
+    Nothing else makes a police vehicle, and flashing blue does only when
+    it is a light bar's and not a dashboard sign's (:attr:`Lights.beacon`).
+    Lettering decides only when it was read in at least
+    ``min_marked_frames`` of the vehicle's frames (``marked_frames``), so
+    one misread, or one frame where a sign or a parked unit showed through,
+    is not enough. A non-match keeps the
     steady-lights score. Appearance is recorded on the verdict as evidence
     and never changes it, however much the vehicle looks like a police unit.
     """
@@ -442,7 +488,7 @@ def judge(
             reason="markings",
             appearance=appearance,
         )
-    if lights.flashing:
+    if lights.flashing and not lights.beacon:
         return Verdict(
             police=True,
             score=LIGHTS_ONLY_SCORE,
