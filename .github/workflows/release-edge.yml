@@ -33,12 +33,6 @@ on:
 permissions:
   contents: read
 
-# A newer deploy replaces a release still waiting for approval or building:
-# the tags are pushed last and together, so a cancelled run changes nothing.
-concurrency:
-  group: release-edge
-  cancel-in-progress: true
-
 jobs:
   check:
     name: Check
@@ -141,6 +135,14 @@ jobs:
     timeout-minutes: 120
     # Waits here for a reviewer's approval.
     environment: edge-release
+    # A newer release replaces one still waiting for approval or building:
+    # the tags are pushed last and together, so a cancelled run changes nothing.
+    # On this job and not the workflow: every Deploy run on main starts a run
+    # here, and one that deployed nothing (CI failed, or every job skipped)
+    # skips this job, so it must not cancel a release that is waiting.
+    concurrency:
+      group: release-edge
+      cancel-in-progress: true
     permissions:
       contents: read
       id-token: write

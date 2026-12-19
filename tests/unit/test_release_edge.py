@@ -111,3 +111,15 @@ def test_the_edge_build_cache_is_only_writable_by_the_release():
     for key in ("cache-from", "cache-to"):
         assert "type=gha" not in push["with"][key]
         assert push["with"][key].startswith("type=registry,ref=${{ env.REPO }}:")
+
+
+def test_a_run_that_releases_nothing_cannot_cancel_a_waiting_release():
+    # Workflow-level concurrency takes in every run, even one whose jobs are
+    # all skipped: a Deploy run that deployed nothing would cancel a release
+    # awaiting approval. Only the release job, which such a run skips, may.
+    workflow = _workflow("release-edge.yml")
+    assert "concurrency" not in workflow
+    assert "concurrency" not in workflow["jobs"]["check"]
+    release = workflow["jobs"]["release"]
+    assert release["concurrency"] == {"group": "release-edge", "cancel-in-progress": True}
+    assert release["if"] == "needs.check.outputs.ready == '1'"
