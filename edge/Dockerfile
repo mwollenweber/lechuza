@@ -20,6 +20,10 @@ RUN uv sync --frozen --no-dev --extra edge \
     && useradd --create-home --home-dir /data --uid 10001 edge \
     && mkdir -p /config && chown edge /data
 ENV PATH="/app/.venv/bin:$PATH" HOME=/data
+# The commit the image was built from; the agent reports it with each heartbeat.
+ARG GIT_SHA=""
+ENV LECHUZA_REVISION=$GIT_SHA
+LABEL org.opencontainers.image.revision=$GIT_SHA
 USER edge
 # Relative paths in the config (data_dir: var/edge, hotlist.yaml) resolve here.
 WORKDIR /data

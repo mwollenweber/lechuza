@@ -143,7 +143,7 @@ that was running.
 
 After a day or two of normal running:
 
-- On the old Mac: `docker compose down -v` in `~/lechuza-site` (this
+- On the old Mac: `./edge.sh autoupdate off`, then `docker compose down -v` in `~/lechuza-site` (this
   deletes the old volume), then delete the directory or keep it as a
   spare. Do not just leave it stopped: a `docker compose up` there later
   would double-post.

@@ -800,3 +800,133 @@ def test_workflow_names_a_missing_repository_output(tmp_path, outputs, annotatio
         assert proc.returncode == 1
         assert proc.stdout.splitlines() == [annotation]
         assert github_output.read_text() == ""
+
+
+def _workflow(name):
+    return yaml.safe_load((ROOT / ".github/workflows" / name).read_text())
+
+
+def test_only_an_approved_job_can_write_the_edge_repository():
+    # Sites pull and run whatever stable names, beside the camera credentials.
+    release = _workflow("release-edge.yml")["jobs"]["release"]
+    assert release["environment"] == "edge-release"
+    assert release["needs"] == "check"
+    assert "needs.check.outputs.ready == '1'" in release["if"]
+    push = next(s for s in release["steps"] if s.get("name") == "Build and push")
+    assert ":stable" in push["with"]["tags"]
+
+    # No other job of either workflow signs in to AWS with the release role or names the gate.
+    check = _workflow("release-edge.yml")["jobs"]["check"]
+    assert "environment" not in check
+    assert check["permissions"].get("id-token") is None
+    deploy = (ROOT / ".github/workflows/deploy.yml").read_text()
+    assert "edge" not in deploy.replace("release-edge.yml", "").replace("edge sites", "")
+
+    tf = (ROOT / "infra/aws/terraform/github.tf").read_text()
+    deploy_policy = tf[tf.index('"github_deploy" {') : tf.index("# --- Edge release")]
+    assert "aws_ecr_repository.edge" not in deploy_policy
+    trust = tf[tf.index('"github_edge_release_assume"') : tf.index('"github_edge_release" {')]
+    subjects = re.findall(r'values\s*=\s*\["(repo:[^"]+)"\]', trust)
+    assert subjects == ["repo:${var.github_repo}:environment:edge-release"]
+
+
+def test_the_deploy_run_is_named_after_the_commit_it_deploys():
+    # release-edge.yml reads the commit from the name.
+    run_name = _workflow("deploy.yml")["run-name"]
+    assert run_name == "Deploy ${{ github.event.workflow_run.head_sha || github.sha }}"
+
+
+def _resolve_release_commit(tmp, title, given):
+    steps = _workflow("release-edge.yml")["jobs"]["check"]["steps"]
+    step = next(s for s in steps if s.get("id") == "sha")
+    out = tmp / "out"
+    out.write_text("")
+    proc = subprocess.run(  # noqa: S603 - the workflow's own step
+        ["/bin/bash", "-euo", "pipefail", "-c", step["run"]],
+        cwd=ROOT,
+        env={**os.environ, "TITLE": title, "GIVEN": given, "GITHUB_OUTPUT": str(out)},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    return proc, out.read_text()
+
+
+@pytest.mark.parametrize(
+    ("title", "given", "ok"),
+    [
+        ("Deploy {head}", "", True),
+        ("", "{head}", True),
+        ("Deploy main", "", False),
+        ("Deploy {head}; echo x", "", False),
+        ("Deploy " + "0" * 40, "", False),  # 40 hex digits, but no commit of this branch
+    ],
+)
+def test_the_release_takes_only_a_full_commit_of_the_branch(tmp_path, title, given, ok):
+    head = subprocess.run(
+        ["/usr/bin/git", "rev-parse", "HEAD"], cwd=ROOT, text=True, capture_output=True, check=True
+    ).stdout.strip()
+    proc, out = _resolve_release_commit(tmp_path, title.format(head=head), given.format(head=head))
+    if ok:
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert out == f"sha={head}\n"
+    else:
+        assert proc.returncode != 0
+        assert out == ""
+
+
+GH_ENV = """#!/usr/bin/env python3
+import json, os, sys
+root = os.environ["MOCK_ROOT"]
+args = sys.argv[1:]
+with open(os.path.join(root, "gh.jsonl"), "a") as f:
+    stdin = sys.stdin.read() if "--input" in args else ""
+    f.write(json.dumps({"args": args, "stdin": stdin}) + "\\n")
+if args[:2] == ["repo", "view"]:
+    print("owner/repo")
+elif args[:2] == ["api", "user"]:
+    print("42")
+elif args[1:2] == ["repos/owner/repo/environments/edge-release"]:
+    if os.environ.get("MOCK_ENV_EXISTS"):
+        print("1")
+    else:
+        sys.exit(1)
+elif args[1:2] == ["repos/owner/repo/environments/edge-release/deployment-branch-policies"]:
+    print(os.environ.get("MOCK_BRANCHES", ""))
+"""
+
+
+@pytest.mark.parametrize("exists", [False, True])
+def test_github_environment_requires_a_reviewer_and_only_main(tmp_path, exists):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(GH_ENV)
+    (bin_dir / "gh").chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "MOCK_ROOT": str(tmp_path)}
+    if exists:
+        env |= {"MOCK_ENV_EXISTS": "1", "MOCK_BRANCHES": "main"}
+    proc = subprocess.run(
+        ["/bin/bash", "infra/aws/github-environment.sh"],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    calls = [json.loads(line) for line in (tmp_path / "gh.jsonl").read_text().splitlines()]
+    writes = [c for c in calls if "-X" in c["args"]]
+    if exists:
+        assert not writes
+        assert "left as it is" in proc.stdout
+        return
+    put, post = writes
+    assert put["args"][:4] == ["api", "-X", "PUT", "repos/owner/repo/environments/edge-release"]
+    body = json.loads(put["stdin"])
+    assert body["reviewers"] == [{"type": "User", "id": 42}]
+    assert body["deployment_branch_policy"] == {
+        "protected_branches": False,
+        "custom_branch_policies": True,
+    }
+    assert post["args"][:3] == ["api", "-X", "POST"]
+    assert "name=main" in post["args"]

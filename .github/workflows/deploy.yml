@@ -1,10 +1,16 @@
 # Deploy main to AWS once CI has passed on it: build the api, worker and
 # caddy images for arm64, push them to ECR tagged with the commit, then roll them
-# and the host's Compose files out with infra/aws/deploy.sh. AWS access is
+# and the host's Compose files out with infra/aws/deploy.sh. A deploy that
+# succeeds starts .github/workflows/release-edge.yml, which offers the same
+# commit to the edge sites once someone approves it. AWS access is
 # the lechuza-github-deploy role through OIDC (infra/aws/terraform/github.tf),
 # which only runs on main may assume. Repository variables come from
 # infra/aws/github-vars.sh. Run it by hand from the Actions tab to redeploy.
 name: Deploy
+# The commit being deployed. release-edge.yml reads it from here: a run started
+# by CI finishing reports main's newest commit as its own, which can be a later
+# one than the commit it deploys.
+run-name: Deploy ${{ github.event.workflow_run.head_sha || github.sha }}
 
 on:
   workflow_run:

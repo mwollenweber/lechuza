@@ -86,7 +86,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "list":
                 for agent in list_agents(session):
                     seen = f"{agent.last_seen_at:%Y-%m-%d %H:%M}" if agent.last_seen_at else "never"
-                    print(f"{agent.id}\t{agent.name}\tlast seen {seen}")  # noqa: T201
+                    version = agent.version or "unknown version"
+                    print(f"{agent.id}\t{agent.name}\t{version}\tlast seen {seen}")  # noqa: T201
             elif args.command == "add":
                 print(create_agent(session, args.agent_id, args.name))  # noqa: T201
             elif args.command == "rotate":
