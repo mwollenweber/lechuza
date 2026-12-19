@@ -22,6 +22,7 @@ from common.nest.http import HttpError
 from common.nest.sdm import CameraUnavailableError
 from edge.adapters.nest import ApiSdm
 from edge.api_client import ApiClient
+from edge.config import EarthCamCameraConfig, YouTubeCameraConfig, camera_from_registry
 from tests.api.conftest import AGENT_KEY
 from tests.api.helpers import seen
 from tests.api.test_agent_api import CAMERAS, EVENT
@@ -65,7 +66,8 @@ def test_onboard_list_toggle(client: httpx.Client, agent_headers: dict[str, str]
     assert side["source"] == "ui"
     assert side["config"]["host"] == "192.168.86.60"
     assert side["config"]["credentials_env"] == "SIDE"
-    assert side["config"]["analytics"] == {"alpr": True, "face": False}
+    # The form did not tick police, so the edge is told to leave it off.
+    assert side["config"]["analytics"] == {"alpr": True, "face": False, "police": False}
     assert side["config"]["retention_days"] == 14
     assert "password" not in str(side["config"])
 
@@ -238,6 +240,129 @@ def test_onboard_nest_camera_in_the_ui(
     assert "host" not in config
     assert "credentials_env" not in config
     assert "onboarded as backyard" in client.get("/cameras/nest").text
+
+
+def test_onboard_youtube_live_stream_in_the_ui(
+    client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    page = client.get("/cameras/new").text
+    assert '<option value="youtube"' in page
+    assert 'name="video_id"' in page
+    stream = {**FORM, "id": "street", "adapter": "youtube", "host": ""}
+
+    missing = client.post("/cameras/new", data=stream)
+    assert "video_id: required" in missing.text
+    wrong = client.post("/cameras/new", data={**stream, "video_id": "https://example.com/x"})
+    assert "paste the stream" in wrong.text
+    short = client.post("/cameras/new", data={**stream, "video_id": "abc"})
+    assert "paste the stream" in short.text
+
+    # A pasted watch link is accepted and stored as the bare ID.
+    created = client.post(
+        "/cameras/new",
+        data={
+            **stream,
+            "video_id": "https://www.youtube.com/watch?v=xqdukYhcGEU&t=5s",
+            "max_height": "720",
+        },
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+    registry = client.get("/v1/agent/cameras", headers=agent_headers).json()["cameras"]
+    config = next(c for c in registry if c["id"] == "street")["config"]
+    assert config["adapter"] == "youtube"
+    assert config["video_id"] == "xqdukYhcGEU"
+    assert config["max_height"] == 720
+    assert "host" not in config
+    assert "credentials_env" not in config
+    assert "sub_url_env" not in config
+    # The edge accepts the entry as the registry sends it.
+    camera = camera_from_registry(config)
+    assert isinstance(camera, YouTubeCameraConfig)
+    assert (camera.video_id, camera.max_height) == ("xqdukYhcGEU", 720)
+
+    form = client.get("/camera/street/config").text
+    assert 'value="xqdukYhcGEU"' in form
+    assert '<option value="youtube" selected' in form
+    assert '<option value="720" selected' in form
+    edited = client.post(
+        "/camera/street/config",
+        data={**stream, "video_id": "dQw4w9WgXcQ", "max_height": "480"},
+        follow_redirects=False,
+    )
+    assert edited.status_code == 303
+    registry = client.get("/v1/agent/cameras", headers=agent_headers).json()["cameras"]
+    config = next(c for c in registry if c["id"] == "street")["config"]
+    assert (config["video_id"], config["max_height"]) == ("dQw4w9WgXcQ", 480)
+
+
+def test_onboard_earthcam_webcam_in_the_ui(
+    client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    page = client.get("/cameras/new").text
+    assert '<option value="earthcam"' in page
+    assert 'name="earthcam_link"' in page
+    webcam = {**FORM, "id": "nola-bourbon", "adapter": "earthcam", "host": ""}
+    webcam.pop("analytics_alpr")
+
+    missing = client.post("/cameras/new", data=webcam)
+    assert "earthcam_link: required" in missing.text
+    wrong = client.post("/cameras/new", data={**webcam, "earthcam_link": "https://example.com/x"})
+    assert "paste the camera&#39;s link" in wrong.text
+    # The form comes back as it was sent: police, left unticked, is not ticked again.
+    assert 'name="analytics_police" value="1" checked' not in wrong.text
+    assert 'name="analytics_police" value="1" checked' in client.get("/cameras/new").text
+
+    link = "https://www.earthcam.com/usa/louisiana/neworleans/bourbonstreet/?cam=bourbonstreet"
+    created = client.post(
+        "/cameras/new",
+        data={**webcam, "earthcam_link": link, "analytics_alpr": "1", "analytics_police": "1"},
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+    registry = client.get("/v1/agent/cameras", headers=agent_headers).json()["cameras"]
+    row = next(c for c in registry if c["id"] == "nola-bourbon")
+    assert (row["source"], row["enabled"]) == ("ui", True)
+    config = row["config"]
+    assert config["adapter"] == "earthcam"
+    assert config["page"] == "usa/louisiana/neworleans/bourbonstreet"
+    assert config["cam"] == "bourbonstreet"
+    # Faces stay off (the box was not ticked); police is left to the edge's default.
+    assert config["analytics"] == {"alpr": True, "face": False}
+    assert "host" not in config
+    camera = camera_from_registry(config)
+    assert isinstance(camera, EarthCamCameraConfig)
+    assert (camera.analytics.alpr, camera.analytics.face, camera.analytics.police) == (
+        True,
+        False,
+        True,
+    )
+
+    form = client.get("/camera/nola-bourbon/config").text
+    assert '<option value="earthcam" selected' in form
+    assert f'value="{link}"' in form
+    # Unticking police in the UI reaches the edge as an explicit off.
+    edited = client.post(
+        "/camera/nola-bourbon/config",
+        data={**webcam, "earthcam_link": link, "analytics_alpr": "1"},
+        follow_redirects=False,
+    )
+    assert edited.status_code == 303
+    registry = client.get("/v1/agent/cameras", headers=agent_headers).json()["cameras"]
+    config = next(c for c in registry if c["id"] == "nola-bourbon")["config"]
+    assert config["analytics"] == {"alpr": True, "face": False, "police": False}
+    assert camera_from_registry(config).analytics.police is False
+
+    # An edit that fails shows the form as it was sent, not as the row is stored.
+    client.post(
+        "/camera/nola-bourbon/config",
+        data={**webcam, "earthcam_link": link, "analytics_police": "1"},
+    )
+    failed = client.post(
+        "/camera/nola-bourbon/config", data={**webcam, "earthcam_link": "https://example.com/x"}
+    )
+    assert "paste the camera&#39;s link" in failed.text
+    assert 'name="analytics_police" value="1" checked' not in failed.text
 
 
 def _onboard_backyard(app: FastAPI, client: httpx.Client) -> FakeGoogle:
@@ -504,6 +629,61 @@ def test_unknown_face_grouping_toggle(client: httpx.Client, agent_headers: dict[
     client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
     assert "Stop grouping unknown faces" in client.get("/camera/front-gate/config").text
     assert client.post("/cameras/nope/cluster", data={"enabled": "1"}).status_code == 404
+
+
+def test_the_config_page_keeps_unknown_face_grouping_on_save(client: httpx.Client) -> None:
+    created = client.post(
+        "/cameras/new",
+        data={**FORM, "analytics_face": "1", "face_cluster_unknowns": "1"},
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+
+    def shown() -> dict[str, str]:
+        """The form as the page shows it; a browser sends the box only when it is ticked."""
+        page = client.get("/camera/side-alley/config").text
+        box = next(line for line in page.splitlines() if 'name="face_cluster_unknowns"' in line)
+        ticked = {"face_cluster_unknowns": "1"} if "checked" in box else {}
+        return {**FORM, "analytics_face": "1", **ticked}
+
+    assert "face_cluster_unknowns" in shown()
+    # Saving the form as shown keeps the camera grouping unknown faces.
+    saved = client.post("/camera/side-alley/config", data=shown(), follow_redirects=False)
+    assert saved.status_code == 303
+    assert "Stop grouping unknown faces" in client.get("/camera/side-alley/config").text
+    # Unticking the box and saving turns grouping off, and the page then shows it unticked.
+    unticked = {k: v for k, v in shown().items() if k != "face_cluster_unknowns"}
+    saved = client.post("/camera/side-alley/config", data=unticked, follow_redirects=False)
+    assert saved.status_code == 303
+    assert "Stop grouping unknown faces" not in client.get("/camera/side-alley/config").text
+    assert "face_cluster_unknowns" not in shown()
+
+
+def test_a_failed_save_shows_the_boxes_as_they_were_submitted(client: httpx.Client) -> None:
+    created = client.post(
+        "/cameras/new",
+        data={**FORM, "analytics_face": "1", "face_cluster_unknowns": "1"},
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+    # Grouping and plates unticked (a browser leaves those fields out), and a port
+    # that fails validation.
+    submitted = {k: v for k, v in FORM.items() if k != "analytics_alpr"}
+    bad = client.post(
+        "/camera/side-alley/config",
+        data={**submitted, "analytics_face": "1", "rtsp_port": "99999"},
+    )
+    assert bad.status_code == 200
+    assert "rtsp_port: Input should be less than or equal to 65535" in bad.text
+
+    def box(name: str) -> str:
+        return next(line for line in bad.text.splitlines() if f'name="{name}"' in line)
+
+    assert "checked" not in box("face_cluster_unknowns")
+    assert "checked" not in box("analytics_alpr")
+    assert "checked" in box("analytics_face")
+    # Nothing was saved: the camera still groups unknown faces.
+    assert "Stop grouping unknown faces" in client.get("/camera/side-alley/config").text
 
 
 def test_visitors_see_no_camera_location(

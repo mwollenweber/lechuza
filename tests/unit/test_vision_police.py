@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from itertools import pairwise
+
 import cv2
 import numpy as np
 from numpy.typing import NDArray
 
+from edge.config import DEFAULT_MARKINGS
 from vision.alpr import Box
 from vision.objects import ObjectDetection
 from vision.police import (
@@ -15,10 +18,16 @@ from vision.police import (
     LAMP_BLUE_HUE,
     LAMP_SATURATION,
     LIGHTS_ONLY_SCORE,
+    MAX_READS_KEPT,
     MAX_SAMPLES_KEPT,
+    MAX_SHOTS,
+    SHOT_GAP_S,
+    STEADY_LIGHTS_SCORE,
     LightSample,
     Marking,
     Observation,
+    Shot,
+    TrackedVehicle,
     VehicleTracker,
     find_markings,
     fold,
@@ -42,6 +51,37 @@ def test_fold_turns_look_alike_digits_into_letters_and_punctuation_into_spaces()
     assert fold("SHERIFF'S OFFICE") == "SHERIFF S OFFICE"
     assert fold("P0L1CE-2") == "POLICE Z"
     assert fold("  ") == ""
+
+
+def test_state_police_markings_match_as_phrases() -> None:
+    markings = ("LSP", "STATE POLICE", "STATE TROOPER")
+    found = find_markings(
+        [
+            _read("LOUISIANA STATE P0LICE", 0.8),
+            _read("State Troopers"),  # the last word may run on, as a one-word marking may
+            _read("LSP 1234"),
+            _read("STATE FARM POLICE"),  # not next to each other
+            _read("POLICE STATE"),  # not in order
+            _read("STATE"),
+            _read("LSPX"),  # LSP is short: a whole word only
+        ],
+        markings,
+    )
+    assert [(m.marking, m.text) for m in found] == [
+        ("STATE POLICE", "LOUISIANA STATE P0LICE"),
+        ("STATE TROOPER", "State Troopers"),
+        ("LSP", "LSP 1234"),
+    ]
+    # The words must be on one line: a phrase split over two reads is not read as one.
+    assert not find_markings([_read("STATE"), _read("POLICE")], ["STATE POLICE"])
+
+
+def test_default_markings_name_the_louisiana_state_police() -> None:
+    found = find_markings([_read("LOUISIANA STATE POLICE"), _read("LSP")], DEFAULT_MARKINGS)
+    assert {m.marking for m in found} == {"POLICE", "STATE POLICE", "LSP"}
+    assert {m.marking for m in find_markings([_read("STATE TROOPER")], DEFAULT_MARKINGS)} == {
+        "STATE TROOPER"
+    }
 
 
 def test_markings_match_whole_words_and_long_prefixes_only() -> None:
@@ -137,16 +177,21 @@ def test_light_sample_does_not_take_the_mirrored_sky_for_a_lamp() -> None:
         glass[10:60, 40:360] = _hsv(*colour)
         assert light_sample(glass, min_blue_hue=95, min_saturation=110).blue > 0.4, colour
     # A blue LED is deep and near pure, in daylight and blooming at night alike.
-    for colour in ((112, 230, 255), (116, 255, 255), (120, 200, 220), (125, 160, 255)):
+    for colour in ((112, 230, 255), (116, 255, 255), (120, 200, 220), (122, 160, 255)):
         lamp = _crop()
         lamp[4:14, 150:250] = _hsv(*colour)
         assert abs(light_sample(lamp).blue - (10 * 100) / (80 * 400)) < 1e-9, colour
-    # Violet, and blue too washed out, are not it either.
-    for colour in ((140, 255, 255), (116, LAMP_SATURATION - 1, 255)):
+    # Violet, the colour of a Lyft sign, and blue too washed out, are not it either.
+    for colour in (
+        (123, 255, 255),
+        (130, 255, 255),
+        (140, 255, 255),
+        (116, LAMP_SATURATION - 1, 255),
+    ):
         other = _crop()
         other[4:14, 150:250] = _hsv(*colour)
         assert light_sample(other).blue == 0.0, colour
-    assert LAMP_BLUE_HUE == (108, 135)
+    assert LAMP_BLUE_HUE == (108, 122)
     assert LAMP_SATURATION == 150
 
 
@@ -204,7 +249,7 @@ def test_sky_flickering_on_a_roof_is_not_a_strobe_but_a_lamp_is() -> None:
     def roof(colour: tuple[int, int, int] | None) -> NDArray[np.uint8]:
         image = _crop()
         if colour is not None:
-            image[6:16, 120:280] = _hsv(*colour)
+            image[4:54, 120:280] = _hsv(*colour)  # a quarter of the band: a light bar
         return image
 
     # Leaves moving over a parked car: the mirrored sky comes and goes every frame,
@@ -337,7 +382,7 @@ def test_a_fade_or_a_single_dip_is_not_a_strobe() -> None:
 
 
 def test_verdict_prefers_lettering_then_flashing_lights() -> None:
-    flashing = summarize_lights([LightSample(0.02, 0.0), LightSample(0.0, 0.0)] * 3)
+    flashing = summarize_lights([LightSample(0.3, 0.0), LightSample(0.0, 0.0)] * 3)
     steady = summarize_lights([LightSample(0.02, 0.0)] * 6)
     nothing = summarize_lights([LightSample(0.0, 0.0)] * 6)
     marks = find_markings([_read("NOPD", 0.7), _read("POLICE", 0.95), _read("NOPD", 0.8)], MARKINGS)
@@ -367,6 +412,75 @@ def test_verdict_prefers_lettering_then_flashing_lights() -> None:
     assert judge(marks, nothing, marked_frames=2, min_marked_frames=2).reason == "markings"
 
 
+def test_a_small_flashing_blue_with_no_red_is_a_ride_hail_sign_not_a_light_bar() -> None:
+    # The lit Uber or Lyft sign on a dashboard: a dot that flickers and is walked in
+    # front of. The peaks are those of sightings labeled "not police" in December 2026.
+    for peak in (0.0087, 0.0211, 0.0428):
+        sign = summarize_lights([LightSample(peak, 0.004), LightSample(0.0, 0.004)] * 4)
+        assert sign.flashing
+        assert sign.beacon
+        assert sign.to_dict()["beacon"] is True
+        verdict = judge([], sign)
+        assert not verdict.police
+        assert verdict.reason == "none"
+        assert verdict.score == STEADY_LIGHTS_SCORE
+
+    # A light bar and its glow over the roof: large, whatever else is lit.
+    light_bar = summarize_lights([LightSample(0.2448, 0.0), LightSample(0.0, 0.0)] * 4)
+    assert light_bar.flashing
+    assert not light_bar.beacon
+    assert judge([], light_bar).reason == "lights"
+
+    # A marked unit seen small or from the side: little blue, but red beside it.
+    marked = summarize_lights([LightSample(0.036, 0.0), LightSample(0.0, 0.27)] * 4)
+    assert marked.flashing
+    assert not marked.beacon
+    assert judge([], marked).reason == "lights"
+    # A brake light or neon in the glass is not that red.
+    assert summarize_lights([LightSample(0.036, 0.0), LightSample(0.0, 0.024)] * 4).beacon
+    # Nor is red that stays lit: a red car in the sun behind a flickering sign.
+    red_car = summarize_lights([LightSample(0.036, 0.3), LightSample(0.0, 0.3)] * 4)
+    assert red_car.flashing
+    assert red_car.beacon
+    assert red_car.red_swings == 0
+    assert not red_car.red_flashing
+    assert red_car.to_dict()["red_swings"] == 0
+    assert red_car.to_dict()["red_flashing"] is False
+    assert not judge([], red_car).police
+    assert marked.red_swings == 7
+    assert marked.red_flashing
+
+    # Steady blue is not a beacon: the word is for a strobe turned away.
+    assert not summarize_lights([LightSample(0.02, 0.0)] * 8).beacon
+    # A vehicle that reads UBER or LYFT is a ride-hail car however large its blue.
+    for text in ("Uber", "lyft", "UBER"):
+        signs = find_markings([_read(text, 0.9)], ("UBER", "LYFT"))
+        named = judge([], light_bar, signs=signs)
+        assert not named.police, text
+        assert named.reason == "none"
+    assert not find_markings([_read("UBERTY", 0.9), _read("TUBER", 0.9)], ("UBER", "LYFT"))
+    assert judge(find_markings([_read("POLICE", 0.9)], MARKINGS), light_bar, signs=signs).police
+    # The words are held to lettering's standard: one frame of two needed is a misread,
+    # or a ride-hail car passing in front of a unit.
+    held = {"marked_frames": 0, "min_marked_frames": 2}
+    assert judge([], light_bar, signs=signs, sign_frames=1, **held).police
+    assert not judge([], light_bar, signs=signs, sign_frames=2, **held).police
+    # Lettering decides whatever the lights are.
+    marks = find_markings([_read("POLICE", 0.9)], MARKINGS)
+    assert judge(
+        marks, summarize_lights([LightSample(0.02, 0.0), LightSample(0.0, 0.0)] * 4)
+    ).police
+
+
+def test_the_light_bar_limits_are_set_by_the_caller() -> None:
+    sign = [LightSample(0.03, 0.01), LightSample(0.0, 0.0)] * 4
+    assert summarize_lights(sign).beacon
+    assert not summarize_lights(sign, min_bar_fraction=0.0).beacon  # every strobe counts
+    assert not summarize_lights(sign, min_bar_fraction=0.03).beacon
+    assert not summarize_lights(sign, min_red_fraction=0.01).beacon
+    assert summarize_lights(sign, min_bar_fraction=0.5, min_red_fraction=0.5).beacon
+
+
 def _vehicle(x: int, label: str = "car", confidence: float = 0.9) -> ObjectDetection:
     return ObjectDetection(
         category="vehicle", label=label, confidence=confidence, box=Box(x, 300, x + 400, 500)
@@ -382,6 +496,61 @@ def _observe(x: int, *, marking: bool = False, blue: float = 0.0) -> Observation
         markings=find_markings(reads, MARKINGS),
         light=LightSample(blue, 0.0),
     )
+
+
+def test_red_that_is_lit_but_dimmed_now_and_then_is_paint_not_a_light_bar() -> None:
+    # Red that comes on once, out of shade, or is dimmed once or twice by a pedestrian
+    # or a pole passing in front: two changes, or four spread out, are not a strobe.
+    # Only red that passes blue's own test counts beside a small flashing blue.
+    shade = [LightSample(0.036, 0.0), LightSample(0.0, 0.0)] * 2
+    sun = [LightSample(0.036, 0.3), LightSample(0.0, 0.3)] * 2
+    passing = [LightSample(0.0, 0.0)]
+    assert summarize_lights(shade + sun).red_swings == 1
+    assert summarize_lights(shade + sun).beacon
+    for dimmed in (sun + passing + sun, sun + shade + sun, sun + passing + sun * 4 + passing + sun):
+        lights = summarize_lights(dimmed)
+        assert lights.flashing
+        assert lights.red_swings in (2, 4)
+        assert not lights.red_flashing
+        assert lights.beacon
+        assert not judge([], lights).police
+
+
+def test_a_sign_read_after_the_reads_are_full_still_counts() -> None:
+    # A long pass past a lot of text: the reads kept stop growing at MAX_READS_KEPT,
+    # but UBER read after that is kept with the signs, so its veto still applies.
+    frame = np.zeros((1440, 2560, 3), dtype=np.uint8)
+    track = TrackedVehicle(track_id=1, started_at=0.0, ended_at=0.0)
+    seq = 0
+    for seq in range(1, MAX_READS_KEPT + 1):
+        reads = [_read(f"LINE {seq}")]
+        seen = Observation(_vehicle(100), frame[:200, :400], reads, [], light=None)
+        track.record(seen, frame, float(seq), seq)
+    assert len(track.reads) == MAX_READS_KEPT
+    for later in (seq + 1, seq + 2):
+        reads = [_read("UBER", 0.8 if later % 2 else 0.9)]
+        seen = Observation(
+            _vehicle(100),
+            frame[:200, :400],
+            reads,
+            [],
+            light=None,
+            signs=find_markings(reads, ("UBER",)),
+        )
+        track.record(seen, frame, float(later), later)
+    assert not find_markings(track.reads, ("UBER",))
+    assert track.sign_frames == 2
+    assert [(s.marking, s.confidence) for s in track.signs] == [("UBER", 0.9)]
+    light_bar = summarize_lights([LightSample(0.2448, 0.0), LightSample(0.0, 0.0)] * 4)
+    verdict = judge(
+        [],
+        light_bar,
+        marked_frames=0,
+        min_marked_frames=2,
+        signs=track.signs,
+        sign_frames=track.sign_frames,
+    )
+    assert not verdict.police
 
 
 def test_tracker_groups_a_pass_and_keeps_the_lettered_frame() -> None:
@@ -522,7 +691,7 @@ def test_appearance_is_judged_by_the_median_over_enough_crops() -> None:
 
 def test_looks_alone_never_make_a_police_vehicle() -> None:
     nothing = summarize_lights([LightSample(0.0, 0.0)] * 6)
-    flashing = summarize_lights([LightSample(0.02, 0.0), LightSample(0.0, 0.0)] * 3)
+    flashing = summarize_lights([LightSample(0.3, 0.0), LightSample(0.0, 0.0)] * 3)
     steady = summarize_lights([LightSample(0.02, 0.0)] * 6)
     lookalike = summarize_appearance([0.96, 0.94], threshold=0.9)
     civilian = summarize_appearance([0.3, 0.5], threshold=0.9)
@@ -557,3 +726,88 @@ def test_looks_alone_never_make_a_police_vehicle() -> None:
     # Without the signal the record says so.
     assert judge([], nothing).appearance is None
     assert judge([], nothing).to_dict()["appearance"] is None
+
+
+def _shot(x: int, detail: int, *, marking: bool = False, confidence: float = 0.9) -> Observation:
+    """A vehicle at ``x`` whose crop has finer texture the smaller ``detail`` is."""
+    cells = np.random.default_rng(1).integers(0, 256, size=(200 // detail, 400 // detail, 1))
+    pixels = np.kron(cells, np.ones((detail, detail, 3))).astype(np.uint8)
+    reads = [_read("NOPD")] if marking else []
+    return Observation(
+        detection=_vehicle(x, confidence=confidence),
+        crop=pixels,
+        reads=reads,
+        markings=find_markings(reads, MARKINGS),
+        light=None,
+    )
+
+
+def _pass(shots: list[tuple[float, Observation]]) -> TrackedVehicle:
+    frame = np.zeros((1440, 2560, 3), dtype=np.uint8)
+    tracker = VehicleTracker(max_missed_frames=2, min_hits=2)
+    for seq, (at, obs) in enumerate(shots, start=1):
+        tracker.update([obs], frame, captured_at=at, seq=seq)
+    (track,) = tracker.flush()
+    return track
+
+
+def test_the_best_picture_is_the_sharpest_view_and_the_others_are_other_moments() -> None:
+    # Frames 0.25 s apart, most of them smeared; sharp ones at 0.75 s, 1.0 s and 2.25 s.
+    detail = {3: 2, 4: 4, 9: 5}
+    track = _pass(
+        [(seq * 0.25, _shot(300 + 40 * seq, detail.get(seq, 40))) for seq in range(1, 13)]
+    )
+    assert track.best.seq == 3
+    others = track.alternates
+    # The next sharpest frame is a quarter second from the best: the same view, so not
+    # kept. The pictures kept are at least a second apart, best first.
+    assert others[0].seq == 9
+    assert 4 not in [s.seq for s in others]
+    assert 1 <= len(others) <= MAX_SHOTS - 1
+    assert [s.quality for s in others] == sorted((s.quality for s in others), reverse=True)
+    times = sorted([track.best.captured_at, *(s.captured_at for s in others)])
+    assert all(later - earlier >= SHOT_GAP_S for earlier, later in pairwise(times))
+
+
+def test_a_long_pass_keeps_only_its_best_pictures() -> None:
+    # The same view twenty times, the detector surer of each than of the one before.
+    track = _pass([(float(seq), _shot(300, 5, confidence=seq / 20)) for seq in range(1, 21)])
+    assert track.best.seq == 20
+    assert [s.seq for s in track.alternates] == [19, 18, 17]
+
+
+def test_a_vehicle_cut_by_the_frames_edge_is_not_the_picture_to_show() -> None:
+    entering = _shot(0, 4)  # its box starts at the frame's left edge
+    whole = _shot(600, 5)  # a little less sharp, all of it in view
+    track = _pass([(1.0, entering), (2.5, whole)])
+    assert track.best.seq == 2
+    assert [s.seq for s in track.alternates] == [1]
+
+
+def test_the_frame_the_lettering_was_read_in_beats_a_somewhat_sharper_one() -> None:
+    track = _pass([(1.0, _shot(300, 4)), (2.5, _shot(340, 5, marking=True))])
+    assert track.best.seq == 2
+
+
+def test_only_the_subject_inside_a_padded_crop_is_ranked() -> None:
+    def padded(x: int, *, sharp: bool) -> Observation:
+        seen = _shot(x, 4 if sharp else 40)
+        busy = np.random.default_rng(2).integers(0, 256, size=(280, 480, 3), dtype=np.uint8)
+        image = np.full((280, 480, 3), 90, dtype=np.uint8) if sharp else busy
+        image[40:240, 40:440] = seen.crop
+        return Observation(seen.detection, image, [], [], light=None, subject=Box(40, 40, 440, 240))
+
+    # A smeared vehicle in front of a busy background, then a sharp one in front of a wall.
+    track = _pass([(1.0, padded(300, sharp=False)), (2.5, padded(340, sharp=True))])
+    assert track.best.seq == 2
+
+
+def test_two_shots_of_the_same_frame_compare_by_identity() -> None:
+    detection = ObjectDetection("vehicle", "car", 0.9, Box(0, 0, 4, 4))
+    pixels = np.zeros((4, 4, 3), dtype=np.uint8)
+    one = Shot(detection, 7, 1.0, pixels, 2.0)
+    other = Shot(detection, 7, 1.0, pixels.copy(), 2.0)
+    # The generated equality reached the crop and raised on the array's truth value.
+    assert one != other
+    assert one in [one]
+    assert other not in [one]

@@ -489,6 +489,26 @@ def test_public_plate_is_not_police_when_the_camera_says_so(tmp_path: Path) -> N
     assert record["plate_class"]["police"] is False  # type: ignore[index]
 
 
+def test_fop_plate_is_police_and_a_fop_frame_is_not(tmp_path: Path) -> None:
+    reader = LegendReader("Louisiana", "FRATERNAL ORDER OF POLICE")
+    (plate,) = _run(_legend_worker(tmp_path / "plate", "FP1234", reader))
+    assert plate["plate_class"]["kind"] == "fop"  # type: ignore[index]
+    assert plate["plate_class"]["legend"] == "FRATERNAL ORDER OF POLICE"  # type: ignore[index]
+    assert plate["plate_class"]["police"] is True  # type: ignore[index]
+    # The same words on a frame round an ordinary plate: named, not police.
+    (framed,) = _run(_legend_worker(tmp_path / "frame", "123ABC", reader))
+    assert framed["plate_class"]["kind"] == "fop"  # type: ignore[index]
+    assert framed["plate_class"]["serial_fits"] is False  # type: ignore[index]
+    assert framed["plate_class"]["police"] is False  # type: ignore[index]
+
+
+def test_supporter_plates_are_named_but_not_police_by_default(tmp_path: Path) -> None:
+    reader = LegendReader("Gone But Not Forgotten")
+    (record,) = _run(_legend_worker(tmp_path, "PD1234", reader))
+    assert record["plate_class"]["kind"] == "fallen_officer"  # type: ignore[index]
+    assert record["plate_class"]["police"] is False  # type: ignore[index]
+
+
 def test_ordinary_plate_carries_no_class(tmp_path: Path) -> None:
     worker = _legend_worker(tmp_path, "LA12345", LegendReader("Louisiana"))
     (record,) = _run(worker)

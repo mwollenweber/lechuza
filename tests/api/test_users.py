@@ -309,7 +309,7 @@ def test_admin_manages_users_but_keeps_one_admin(client: httpx.Client) -> None:
         r'ann</td>\s*<td>\s*<form method="post" action="/users/(\d+)/role"', page
     ).group(1)  # type: ignore[union-attr]
     client.post(f"/users/{ann_id}/delete")
-    assert "ann" not in client.get("/users").text.replace("annotated", "")
+    assert "ann</td>" not in client.get("/users").text  # the row the pattern above found
     client.post("/users/new", data={"username": "bea", "password": "bea-password-123"})
     bea_id = re.search(
         r'bea</td>\s*<td>\s*<form method="post" action="/users/(\d+)/role"',

@@ -29,7 +29,7 @@ def purge(settings: Settings, now: datetime | None = None) -> int:
     storage = Storage(settings.s3_bucket, endpoint_url=settings.s3_endpoint_url)
     with sessions() as session:
         rows = list(session.scalars(select(Event).where(Event.expires_at <= cutoff)).unique())
-        keys = [k for e in rows for k in (e.crop_s3_key, e.frame_s3_key, e.annotated_s3_key) if k]
+        keys = [k for e in rows for k in e.s3_keys]
         if keys:
             storage.delete(keys)
         ids = [e.id for e in rows]

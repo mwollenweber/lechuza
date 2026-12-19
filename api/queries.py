@@ -250,8 +250,15 @@ def timeline(  # pylint: disable=too-many-arguments
 
 
 def event_hidden(session: Session, event_id: uuid.UUID) -> bool:
-    """True when an event is kept off the timelines: a hidden plate or a hidden face."""
-    stmt = select(Event.id).outerjoin(PlateRead).where(Event.id == event_id, _hidden())
+    """True when an event is kept off the timelines: a hidden plate or face, or an excluded face.
+
+    Signed-out visitors get a 404 for such an event and its pictures, even by direct link.
+    """
+    stmt = (
+        select(Event.id)
+        .outerjoin(PlateRead)
+        .where(Event.id == event_id, _hidden() | face_excluded())
+    )
     return session.execute(stmt).first() is not None
 
 
@@ -401,6 +408,7 @@ def delete_camera(session: Session, camera_id: str) -> None:
     camera.sub_url_env = ""
     camera.main_url_env = ""
     camera.device_id = ""
+    camera.video_id = ""
     camera.settings = {}
     camera.face_cluster_unknowns = False
     camera.details_from_ui = False
@@ -775,8 +783,15 @@ def delete_identity(session: Session, identity_id: uuid.UUID) -> int:
 def assign_face(session: Session, event_id: uuid.UUID, identity_id: uuid.UUID | None) -> FaceMatch:
     """Move a sighting to another identity (or to unknown) by hand.
 
+    A face excluded as a child's is not attached: saying who it is does not
+    say the age check was wrong, and the next rescreen
+    (``facefilter.rescreen_faces``) would take it out again without a word.
+    An admin who judges it an adult's puts it back first
+    (``facefilter.include_face``), which sets ``FaceMatch.age_override``.
+
     Raises:
-        ValueError: If the event has no face record or the identity is unknown.
+        ValueError: If the event has no face record, the identity is unknown,
+            or the face is excluded as a child's.
     """
     match = session.get(FaceMatch, event_id)
     if match is None:
@@ -784,6 +799,12 @@ def assign_face(session: Session, event_id: uuid.UUID, identity_id: uuid.UUID | 
         raise ValueError(msg)
     if identity_id is not None and session.get(Identity, identity_id) is None:
         msg = "unknown identity"
+        raise ValueError(msg)
+    if identity_id is not None and match.quality_reason == "child":
+        msg = (
+            "this face was excluded as a child's; "
+            'if it is an adult\'s, use "Show on timeline" first, then attach it'
+        )
         raise ValueError(msg)
     previous = match.identity_id
     match.identity_id = identity_id
@@ -986,7 +1007,7 @@ def delete_event(session: Session, event_id: uuid.UUID) -> list[str]:
     if event is None:
         msg = "unknown event"
         raise ValueError(msg)
-    keys = [k for k in (event.crop_s3_key, event.frame_s3_key, event.annotated_s3_key) if k]
+    keys = event.s3_keys
     if event.crop_s3_key:
         for emb in session.scalars(
             select(Embedding).where(Embedding.source_key == event.crop_s3_key)

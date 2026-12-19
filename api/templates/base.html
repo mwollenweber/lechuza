@@ -12,6 +12,8 @@
 <meta property="og:title" content="{{ title }} · lechuza">
 <meta property="og:description" content="{{ site_description }}">
 <meta name="twitter:card" content="summary">
+{# Not deferred: it shows the page to a reader who has already agreed before anything is drawn. #}
+<script src="/static/consent.js" data-license-version="{{ license_version }}"></script>
 <script src="/static/lechuza.js" defer></script>
 {% if ga_id %}
 <script async src="https://www.googletagmanager.com/gtag/js?id={{ ga_id }}"></script>
@@ -49,6 +51,11 @@
   .event { display:grid; grid-template-columns: minmax(260px, 440px) minmax(260px, 1fr) 280px; gap:16px; }
   .card img { max-width:100%; border-radius:6px; background:#000; }
   .card.person .plate img.face { max-width:260px; }
+  .shots { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0; }
+  .shots a { border:2px solid transparent; border-radius:4px; line-height:0; }
+  .shots a.on { border-color:currentColor; }
+  .shots.links a { line-height:1.6; padding:0 8px; text-decoration:none; }
+  .shots img { height:56px; width:auto; max-width:94px; object-fit:cover; border-radius:2px; }
   .card select.plain { padding:8px 10px; border-radius:8px; border:1px solid var(--line); background:#0f1216; color:var(--fg); font-size:14px; }
   .text { font: 700 34px/1.1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing:2px; margin:8px 0 2px; }
   .text a { color:var(--fg); text-decoration:none; border-bottom:2px dotted var(--accent); }
@@ -100,10 +107,53 @@
   ol.steps { margin:6px 0; padding-left:20px; display:grid; gap:6px; font-size:14px; }
   form.onboard .row { display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap:10px; align-items:end; }
   .who { display:flex; gap:10px; align-items:center; font-size:14px; } .who a { color:var(--accent); text-decoration:none; } .who form { display:inline; }
+  /* The license banner: all a page shows until its reader agrees (static/consent.js). */
+  html:not(.agreed) body > header, html:not(.agreed) body > main { display:none; }
+  html.agreed #license-gate { display:none; }
+  main:focus { outline:none; }
+  #license-gate { max-width:720px; margin:40px auto; padding:0 20px; }
+  #license-gate .card { display:grid; gap:14px; padding:22px; }
+  #license-gate h2 { font-size:22px; line-height:1.25; }
+  #license-gate p { margin:0; } #license-gate a { text-decoration:underline; }
+  #license-gate label { display:grid; grid-template-columns:auto 1fr; gap:10px; align-items:start; }
+  #license-gate input[type=checkbox] { margin-top:4px; }
   @media (max-width: 900px) { .event { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
+<section id="license-gate" aria-labelledby="license-gate-title">
+  <form class="card" data-license-gate>
+    <h2 id="license-gate-title">Agree to the license before you use this site</h2>
+    <p>
+      lechuza, and everything it shows, is offered under the
+      <a href="/license">Lechuza Community License {{ license_version }}</a>.
+      It is free for noncommercial use and for news reporting. It may not be used by any law enforcement agency;
+      by Project NOLA, Flock Safety, LA-SAFE or the Department of Homeland Security (DHS);
+      or by anyone who works for any of them, as an employee, agent or contractor.
+    </p>
+    <label>
+      <input type="checkbox" required>
+      <span>I have read the <a href="/license">Lechuza Community License</a> and I accept it.</span>
+    </label>
+    <label>
+      <input type="checkbox" required>
+      <span>
+        I am not an officer, employee, contractor or agent of
+        the New Orleans Police Department (NOPD), the Orleans Parish Sheriff's Office (OPSO),
+        the Louisiana State Police (LSP), the Louisiana State Analytical and Fusion Exchange (LA-SAFE),
+        U.S. Immigration and Customs Enforcement (ICE), the Department of Homeland Security (DHS),
+        Project NOLA, Flock Safety, or any other law enforcement agency.
+        I am not using this site for any of them, at their request, or to pass them anything shown here.
+      </span>
+    </label>
+    <div><button class="ok" type="submit">I agree</button></div>
+    <p class="stat">
+      If you cannot confirm both, you may not use this site; please leave.
+      Bodies that oversee police, public defenders and journalists are not law enforcement under the license (section 3.4).
+    </p>
+    <noscript><p class="stat">Your agreement is kept by a script in your browser, so this site needs JavaScript switched on.</p></noscript>
+  </form>
+</section>
 <header>
   <h1><a href="/">lechuza</a></h1>
   <nav>
@@ -118,6 +168,7 @@
     <a href="/identities">identities</a>
     {% if is_admin %}<a href="/faces/excluded" title="faces kept off the timeline for quality, and the limits that decide">excluded faces</a>{% endif %}
     <a href="/tags">tags</a>
+    {% if is_admin %}<a href="/health" title="how the API, the database and the edge are doing">health</a>{% endif %}
     <span class="menu">
       <a href="/cameras">cameras ▾</a>
       <div class="dropdown">

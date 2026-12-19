@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator,
 
 from vision.appearance import DEFAULT_MODEL as DEFAULT_APPEARANCE_MODEL
 from vision.appearance import MODELS as APPEARANCE_MODELS
-from vision.govplates import LEGEND_WIDTH
+from vision.govplates import LEGEND_WIDTH, PlateKind
 from vision.plates import PlateRules
 from vision.zones import Zone
 
@@ -25,9 +25,26 @@ NEST_OPEN_TIMEOUT_S: Final = 150.0
 client waits out Google's per-minute command quota and retries throttled calls
 for up to 105 s. Here, not in ``edge.nest``, so the config can check
 ``nest_connect_after_s`` against it without loading aiortc."""
+YOUTUBE_CONNECT_AFTER_S: Final = 90.0
+"""Seconds a YouTube reader may spend opening, or waiting for a new session's
+first frame. Opening asks YouTube for the stream (several requests, 10 s
+timeout each), then loads a playlist and a first segment of about 5 s."""
 
-DEFAULT_MARKINGS: Final = ("NOPD", "POLICE", "SHERIFF", "OPSO")
-"""Words on a marked unit in New Orleans: the city police and the Orleans sheriff."""
+DEFAULT_MARKINGS: Final = (
+    "NOPD",
+    "POLICE",
+    "SHERIFF",
+    "OPSO",
+    "LSP",
+    "STATE POLICE",
+    "STATE TROOPER",
+)
+"""Words on a marked unit in New Orleans: the city police, the Orleans sheriff, and the
+Louisiana State Police (LSP), whose units read STATE POLICE and whose officers are
+state troopers. A marking of several words matches only when they are read together."""
+DEFAULT_SIGNS: Final = ("UBER", "LYFT")
+"""Words on the lit sign of a ride-hail car. Read on a vehicle, they mean its flashing
+blue is that sign and not a light bar (``police.lights.unless``)."""
 MAX_MARKINGS: Final = 16
 """Most marking words a camera may list; the API keeps no more per event."""
 DEFAULT_PERSON_MARKINGS: Final = (
@@ -142,7 +159,7 @@ class ParkingConfig(BaseModel):
 
 
 class GovernmentPlatesConfig(BaseModel):
-    """Government plates: State Police and public plates, told by their legend.
+    """Government and police plates: State Police, public and officers' prestige plates.
 
     The edge reads what is printed on the plate crop of each finished plate
     track with the scene text reader and names the plate's kind
@@ -154,10 +171,19 @@ class GovernmentPlatesConfig(BaseModel):
 
     enabled: bool = True
     """False loads no text reader in the plate worker and names no plate."""
-    police: list[Literal["state_police", "public"]] = ["state_police", "public"]
+    police: list[PlateKind] = [
+        "state_police",
+        "public",
+        "fop",
+        "law_officer",
+        "retired_law_officer",
+    ]
     """The kinds that make a police vehicle sighting. A public plate is on every
     government vehicle, a city truck or a school bus as well as a patrol car: take
-    ``public`` out to have those plates named and tagged but not called police."""
+    ``public`` out to have those plates named and tagged but not called police.
+    ``fop``, ``law_officer`` and ``retired_law_officer`` are on officers' own
+    vehicles. ``fallen_officer`` (an officer's family) and ``k9s4cops`` (anyone
+    who gives to the charity) are named and tagged but left out by default."""
     public_serial_alone: bool = False
     """True names a six-digit read a public plate with none of ``PUBLIC`` read beside
     it. Other states' plates, and a read that lost its letters, are six digits too."""
@@ -305,8 +331,9 @@ class LightsConfig(BaseModel):
     min_blue_hue: int = Field(default=108, ge=0, le=179)
     """Lowest OpenCV hue (half of degrees) that is a lamp's blue; the sky, and its
     reflection in a windscreen, sits just below (around 100)."""
-    max_blue_hue: int = Field(default=135, ge=0, le=179)
-    """Highest OpenCV hue that is a lamp's blue; above it is violet."""
+    max_blue_hue: int = Field(default=122, ge=0, le=179)
+    """Highest OpenCV hue that is a lamp's blue; above it is violet, the colour of a
+    Lyft sign."""
     min_fraction: float = Field(default=0.004, gt=0, le=1)
     """Fraction of the band one solid blue patch must cover for the lights to count as on."""
     flash_ratio: float = Field(default=0.6, ge=0, le=1)
@@ -318,6 +345,23 @@ class LightsConfig(BaseModel):
     flash_window: int = Field(default=12, ge=2)
     """Consecutive analysed frames those changes must fall within: a strobe changes every
     few frames, a long pass through shade and past traffic a few times a minute."""
+    min_bar_fraction: float = Field(default=0.2, ge=0, le=1)
+    """Fraction of the band flashing blue must reach at its peak to make a police vehicle
+    by itself: a light bar and its glow. Below it the blue is as small as the lit Uber or
+    Lyft sign on a dashboard, and counts only with red beside it. 0 takes every strobe."""
+    min_red_fraction: float = Field(default=0.05, gt=0, le=1)
+    """Fraction of the band lit red must reach for a smaller flashing blue to count: the
+    red half of a marked unit's bar, which a ride-hail sign does not have. The red must
+    itself flash by the same test as blue; red that stays lit is paint."""
+    unless: list[str] = Field(default_factory=lambda: list(DEFAULT_SIGNS))
+    """Words that, read anywhere on a vehicle, mean its lights are a ride-hail sign's:
+    flashing blue never makes that vehicle police. Matched as markings are, and like them
+    must be read in ``min_marking_frames`` frames. May be empty."""
+
+    @field_validator("unless")
+    @classmethod
+    def _tidy_unless(cls, value: list[str]) -> list[str]:
+        return _tidy_words(value, "lights.unless", required=False)
 
     @model_validator(mode="after")
     def _limits_can_be_met(self) -> Self:
@@ -647,8 +691,42 @@ class EarthCamCameraConfig(_CameraBase):
         return data
 
 
+class YouTubeCameraConfig(_CameraBase):
+    """A public YouTube live stream, read as HLS.
+
+    The edge reads one rendition, so ``sub`` and ``main`` both read it and
+    ``main_stream`` has no effect. There are no credentials; the stream must
+    be public and live.
+
+    Face recognition is off unless ``analytics.face`` is set, as for EarthCam:
+    a public live stream usually watches a public place full of passers-by.
+    """
+
+    adapter: Literal["youtube"]
+    video_id: str = Field(pattern=r"^[A-Za-z0-9_-]{11}$")
+    """The ``v=`` part of the watch URL; public, not a secret."""
+    max_height: int = Field(default=1080, ge=144)
+    """Tallest rendition to read, in pixels. Lower it to save CPU and bandwidth."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _face_off_unless_asked(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        analytics = data.get("analytics")
+        if analytics is None:
+            return {**data, "analytics": {"face": False}}
+        if isinstance(analytics, dict) and "face" not in analytics:
+            return {**data, "analytics": {**analytics, "face": False}}
+        return data
+
+
 CameraConfig = Annotated[
-    DahuaCameraConfig | GenericCameraConfig | NestCameraConfig | EarthCamCameraConfig,
+    DahuaCameraConfig
+    | GenericCameraConfig
+    | NestCameraConfig
+    | EarthCamCameraConfig
+    | YouTubeCameraConfig,
     Field(discriminator="adapter"),
 ]
 
@@ -794,7 +872,9 @@ class EdgeConfig(BaseModel):
     api: ApiConfig | None = ApiConfig()
     hotlist: HotlistConfig = HotlistConfig()
     alerts: list[AlertConfig] = Field(default_factory=list)
-    cameras: list[CameraConfig] = Field(min_length=1)
+    cameras: list[CameraConfig] = Field(default_factory=list)
+    """Cameras defined on this host. May be empty when ``api`` is set: the
+    edge then runs the cameras onboarded for it in the UI."""
 
     @field_validator("cameras")
     @classmethod
@@ -806,6 +886,16 @@ class EdgeConfig(BaseModel):
                 raise ValueError(msg)
             seen.add(camera.id)
         return cameras
+
+    @model_validator(mode="after")
+    def _has_cameras_somewhere(self) -> Self:
+        if not self.cameras and self.api is None:
+            msg = (
+                "cameras: list at least one camera, "
+                "or set api to run the cameras onboarded in the UI"
+            )
+            raise ValueError(msg)
+        return self
 
 
 def load_config(path: Path) -> EdgeConfig:

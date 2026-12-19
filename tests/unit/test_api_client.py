@@ -7,11 +7,16 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
+from typing import get_args, get_type_hints
 
 import httpx
 import pytest
 
-from edge.api_client import ApiClient, ApiError, EventSpool, Uplink
+from api.routes.agent import IMAGE_NAMES
+from api.schemas import UploadRequest
+from api.storage import MORE_PICTURES as API_PICTURES
+from edge.api_client import MORE_IMAGES, ApiClient, ApiError, EventSpool, Uplink
+from edge.police import MORE_PICTURES as EDGE_PICTURES
 
 
 def _event_dir(root: Path, camera: str, event_id: str) -> Path:
@@ -41,6 +46,8 @@ class FakeApi:
         self.registry: list[dict[str, object]] = []
         self.heartbeat_status = 200
         self.fail = False
+        self.refuse_files: set[str] = set()
+        """File names ``/uploads`` answers 422 to, as an API that does not know them does."""
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if self.fail:
@@ -60,6 +67,8 @@ class FakeApi:
         if path == "/v1/agent/uploads":
             body = json.loads(request.content)
             files = body["files"]
+            if self.refuse_files & set(files):
+                return httpx.Response(422)
             return httpx.Response(
                 200,
                 json={
@@ -106,6 +115,45 @@ def test_send_event_uploads_images_then_posts_record(
         record["keys"]["plate.jpg"] == "crops/front/01a1a83b-512b-7635-a7f7-ff282a5c8a15/plate.jpg"
     )
     assert record["plate"]["text"] == "995GXB"
+
+
+def _police_dir(root: Path, event_id: str) -> Path:
+    """A police vehicle event with its best picture and two more."""
+    directory = _event_dir(root, "front", event_id)
+    (directory / "plate.jpg").rename(directory / "vehicle.jpg")
+    for name in ("vehicle-2.jpg", "vehicle-3.jpg"):
+        (directory / name).write_bytes(b"\xff\xd8" + name.encode() + b"\xff\xd9")
+    return directory
+
+
+def test_send_event_uploads_a_police_vehicles_other_pictures(
+    tmp_path: Path, api: tuple[FakeApi, ApiClient]
+) -> None:
+    fake, client = api
+    client.send_event(_police_dir(tmp_path, "01a1a83b-512b-7635-a7f7-ff282a5c8a17"))
+    assert len(fake.puts) == 5
+    assert set(fake.events[0]["keys"]) == {
+        "vehicle.jpg",
+        "frame.jpg",
+        "annotated.jpg",
+        "vehicle-2.jpg",
+        "vehicle-3.jpg",
+    }
+
+
+def test_an_api_that_refuses_the_other_pictures_still_gets_the_event(
+    tmp_path: Path, api: tuple[FakeApi, ApiClient]
+) -> None:
+    # An API deployed before the extra pictures answers 422 to their names.
+    fake, client = api
+    fake.refuse_files = {"vehicle-2.jpg", "vehicle-3.jpg", "vehicle-4.jpg"}
+    client.send_event(_police_dir(tmp_path, "01a1a83b-512b-7635-a7f7-ff282a5c8a18"))
+    assert len(fake.puts) == 3
+    assert set(fake.events[0]["keys"]) == {"vehicle.jpg", "frame.jpg", "annotated.jpg"}
+    # Any other refusal is still an error: nothing was left out to try again without.
+    fake.refuse_files = {"plate.jpg"}
+    with pytest.raises(ApiError, match="422"):
+        client.send_event(_event_dir(tmp_path, "front", "01a1a83b-512b-7635-a7f7-ff282a5c8a19"))
 
 
 def test_failures_raise_api_error(tmp_path: Path, api: tuple[FakeApi, ApiClient]) -> None:
@@ -246,3 +294,98 @@ def test_uplink_skips_registry_when_the_api_is_unreachable(
     uplink._heartbeat()  # pylint: disable=protected-access
     assert not received
     assert "ConnectError" in uplink.stats().last_error
+
+
+def test_a_cameras_response_without_a_list_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The edge stops UI cameras the list leaves out, so a body of the wrong shape
+    # must fail like an HTTP error rather than read as an empty list.
+    monkeypatch.setenv("LECHUZA_AGENT_KEY", "k")
+    bodies: list[object] = [{}, {"cameras": None}, [], {"cameras": "x"}]
+    for body in bodies:
+        client = ApiClient(
+            "http://api",
+            client=httpx.Client(
+                transport=httpx.MockTransport(lambda r, b=body: httpx.Response(200, json=b))
+            ),
+        )
+        with pytest.raises(ApiError, match="no cameras list"):
+            client.cameras()
+    client = ApiClient(
+        "http://api",
+        client=httpx.Client(
+            transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b"<html>"))
+        ),
+    )
+    with pytest.raises(ApiError, match="not JSON"):
+        client.cameras()
+    client = ApiClient(
+        "http://api",
+        client=httpx.Client(
+            transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"cameras": []}))
+        ),
+    )
+    assert client.cameras() == []
+
+
+def test_the_edge_and_the_api_name_a_vehicles_other_pictures_alike() -> None:
+    # A name only one side knows makes the API refuse the upload with 422, and the
+    # edge then drops every extra picture without saying more than a warning.
+    accepted = set(get_args(get_args(get_type_hints(UploadRequest)["files"])[0]))
+    assert MORE_IMAGES == EDGE_PICTURES == API_PICTURES
+    assert set(MORE_IMAGES) <= accepted
+    assert set(MORE_IMAGES) <= IMAGE_NAMES
+
+
+def test_heartbeat_carries_the_health_report(
+    tmp_path: Path, api: tuple[FakeApi, ApiClient]
+) -> None:
+    fake, client = api
+    uplink = Uplink(
+        client, EventSpool(tmp_path), {"name": "t"}, list, health=lambda: {"status": "ok"}
+    )
+    uplink._heartbeat()  # pylint: disable=protected-access
+    assert fake.heartbeats[-1]["health"] == {"status": "ok"}
+    # A report that could not be built leaves the field out.
+    uplink = Uplink(client, EventSpool(tmp_path), {"name": "t"}, list, health=lambda: None)
+    uplink._heartbeat()  # pylint: disable=protected-access
+    assert "health" not in fake.heartbeats[-1]
+
+
+def test_an_api_that_refuses_the_health_report_gets_heartbeats_without_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LECHUZA_AGENT_KEY", "k")
+    sent: list[dict[str, object]] = []
+
+    def old_api(request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/v1/agent/heartbeat":
+            return httpx.Response(404)
+        body = json.loads(request.content)
+        if "health" in body:
+            return httpx.Response(422)  # extra="forbid" before the report existed
+        sent.append(body)
+        return httpx.Response(200, json={"agent_id": "default", "cameras": 0})
+
+    client = ApiClient("http://api", client=httpx.Client(transport=httpx.MockTransport(old_api)))
+    now = [0.0]
+    built: list[int] = []
+
+    def report() -> dict[str, object]:
+        built.append(1)
+        return {"status": "ok"}
+
+    uplink = Uplink(
+        client, EventSpool(tmp_path), {"name": "t"}, list, health=report, clock=lambda: now[0]
+    )
+    uplink._heartbeat()  # pylint: disable=protected-access
+    assert len(sent) == 1
+    assert uplink.stats().heartbeats == 1
+    # For an hour the report is not even built; then it is tried again.
+    now[0] = 600.0
+    uplink._heartbeat()  # pylint: disable=protected-access
+    assert len(built) == 1
+    assert len(sent) == 2
+    now[0] = 3700.0
+    uplink._heartbeat()  # pylint: disable=protected-access
+    assert len(built) == 2
+    assert len(sent) == 3

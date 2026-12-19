@@ -1,0 +1,83 @@
+"""The admin health page: request timings, lanes, the database, and the edge.
+
+Admins only, reads included: it names agents and their versions, and shows
+how close the site is to its limits. A visitor is sent to the sign-in
+page; a signed-in account without the role gets a 403.
+
+The request log, the lanes and the process are read from memory. The
+database's numbers cost a handful of queries on each view, none of which
+scans the sightings; if they fail, the page says so and still shows the
+rest, since a database in trouble is when the page is wanted.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import HTMLResponse
+from sqlalchemy.orm import Session
+
+from api import health, users
+from api.auth import get_session
+from api.routes.ui import _page  # pyright: ignore[reportPrivateUsage]
+
+log = logging.getLogger(__name__)
+
+router = APIRouter(tags=["ui"], dependencies=[Depends(users.require_admin)])
+
+
+@router.get("/health", response_class=HTMLResponse)
+def health_page(
+    request: Request,
+    session: Session = Depends(get_session),  # noqa: B008
+) -> HTMLResponse:
+    """How the API, its database, the bucket and the edge are doing right now."""
+    state = request.app.state
+    # Read first: the queries below would otherwise count toward their own page.
+    requests: health.RequestLog = state.requests
+    timings, routes = requests.timings(), requests.routes()
+    loads = state.gate.loads()
+    database: health.Database | None = None
+    ingest: health.Ingest | None = None
+    try:
+        database = health.database(session)
+        ingest = health.ingest(session)
+    except Exception:  # pylint: disable=broad-exception-caught
+        # A statement timeout, most likely; the detail is in the log.
+        log.exception("could not read the database for the health page")
+        session.rollback()  # the failed statement's transaction takes no more queries
+    began = time.monotonic()
+    bucket_ready = state.storage.ready()
+    bucket_ms = (time.monotonic() - began) * 1000
+    budget = state.visitor_images.budget
+    now = datetime.now(tz=UTC)
+
+    def ago(at: datetime) -> str:
+        return health.duration((now - at).total_seconds())
+
+    return _page(
+        request,
+        session,
+        "health.html",
+        title="Health",
+        process=health.process(state.started_at),
+        timings=timings,
+        routes=routes,
+        requests=requests,
+        window_min=int(health.WINDOW_S // 60),
+        stale_min=int(health.STALE_S // 60),
+        kept=health.KEPT_REQUESTS,
+        ago=ago,
+        loads=loads,
+        pool=health.pool(state.engine),
+        database=database,
+        ingest=ingest,
+        bucket_ready=bucket_ready,
+        bucket_ms=bucket_ms,
+        images_spent_mb=budget.spent / 2**20,
+        images_allowed_mb=budget.bytes_per_day / 2**20,
+        duration=health.duration,
+    )

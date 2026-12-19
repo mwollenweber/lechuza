@@ -14,7 +14,8 @@ from edge.watchdog import HealthReport, write_health
 
 def test_bad_config_exits_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     path = tmp_path / "edge.yaml"
-    path.write_text("cameras: []\n")
+    # With an API the cameras can all come from the UI; without one, none is a bad config.
+    path.write_text("api: null\ncameras: []\n")
     assert cli.main(["run", "--config", str(path)]) == 2
     assert "bad config" in capsys.readouterr().err
 

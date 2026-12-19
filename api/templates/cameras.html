@@ -13,7 +13,7 @@
     <td>{{ cam.adapter }}</td>
     <td>{{ 'onboarded here' if cam.source == 'ui' else 'edge config' }}</td>
     {% if signed_in %}<td>{{ cam.agent_id or 'any' }}</td>{% endif %}
-    <td>{% if cam.analytics_alpr %}<span class="badge passing">alpr</span>{% endif %} {% if cam.analytics_face %}<span class="badge passing">face</span>{% endif %} {% if cam.analytics_police %}<span class="badge police">police</span>{% endif %}</td>
+    <td>{% if cam.analytics_alpr %}<span class="badge passing">alpr</span>{% endif %} {% if cam.analytics_face %}<span class="badge passing">face</span>{% endif %} {% if cam.police_runs %}<span class="badge police">police</span>{% endif %}</td>
     <td>{{ cam.retention_days }} d</td>
     <td>{% if cam.last_seen_at %}{{ cam.last_seen_at | local('%Y-%m-%d %H:%M %Z') }}{% else %}never{% endif %}</td>
     <td>{% if cam.enabled %}<span class="badge correct">enabled</span>{% else %}<span class="badge wrong">disabled</span>{% endif %}</td>

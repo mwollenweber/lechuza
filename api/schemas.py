@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -57,12 +57,155 @@ class AgentIn(BaseModel):
 
 
 class Heartbeat(BaseModel):
-    """Body of ``POST /v1/agent/heartbeat``."""
+    """Body of ``POST /v1/agent/heartbeat``.
+
+    ``health`` is read on its own with :class:`AgentHealthIn` once the
+    cameras are registered: a report of the wrong shape is dropped, never
+    the heartbeat.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     agent: AgentIn = AgentIn()
     cameras: list[CameraIn]
+    health: dict[str, Any] | None = None
+
+
+MAX_HEALTH_BYTES = 64 * 1024
+"""Largest health report stored; a larger one is dropped."""
+_HEALTH_TEXT = 300
+
+
+class _Report(BaseModel):
+    """Part of a health report.
+
+    Fields this API does not know are ignored, so a newer edge's report is still read.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+
+class HostHealthIn(_Report):
+    """The edge host and the agent's process."""
+
+    platform: str = Field(default="", max_length=128)
+    python: str = Field(default="", max_length=32)
+    cpus: int = Field(default=0, ge=0)
+    load: list[float] | None = Field(default=None, max_length=3)
+    memory_total_mb: float | None = None
+    memory_available_mb: float | None = None
+    process_memory_mb: float | None = None
+    process_cpu_percent: float | None = None
+    disk_total_gb: float | None = None
+    disk_free_gb: float | None = None
+
+
+class StreamHealthIn(_Report):
+    """One of a camera's streams."""
+
+    stream: str = Field(max_length=16)
+    connected: bool = False
+    fps: float = 0.0
+    last_frame_age_s: float | None = None
+    reconnects: int = 0
+    frames: int = 0
+
+
+class AnalysisHealthIn(_Report):
+    """One kind of analysis on a camera: detection, alpr, face, police, personnel."""
+
+    kind: str = Field(max_length=32)
+    ready: int | None = None
+    """1 loaded, 0 loading, -1 failed."""
+    inference_ms: float | None = None
+    frames_analysed: int | None = None
+    events: int | None = None
+
+
+class CameraHealthIn(_Report):
+    """How one camera on the edge is doing."""
+
+    id: str = Field(max_length=64)
+    enabled: bool | None = None
+    hung_restarts: int = 0
+    streams: list[StreamHealthIn] = Field(default_factory=list, max_length=4)
+    analysis: list[AnalysisHealthIn] = Field(default_factory=list, max_length=12)
+
+
+class CountsIn(_Report):
+    """Counters of the uplink or the alert dispatcher."""
+
+    pending: int = 0
+    sent: int = 0
+    queued: int = 0
+    delivered: int = 0
+    failed: int = 0
+
+
+class DetectorSettingsIn(_Report):
+    """How one kind of analysis is set on a camera."""
+
+    on: bool = False
+    stream: str = Field(default="", max_length=16)
+    every_nth_frame: int | None = None
+    model: str = Field(default="", max_length=128)
+
+
+class CameraSettingsIn(_Report):
+    """What a camera on the edge is set to do; no address, URL or secret."""
+
+    id: str = Field(max_length=64)
+    adapter: str = Field(default="", max_length=16)
+    source: str = Field(default="", max_length=16)
+    running: bool = False
+    main_stream: str = Field(default="", max_length=32)
+    analytics: list[str] = Field(default_factory=list, max_length=8)
+    retention_days: int | None = None
+    detectors: dict[str, DetectorSettingsIn] = Field(default_factory=dict, max_length=12)
+    fingerprint: str = Field(default="", max_length=64)
+
+
+class WatchdogSettingsIn(_Report):
+    """The edge watchdog's thresholds."""
+
+    on: bool = False
+    no_frames_s: float | None = None
+    error_limit: int | None = None
+    window_s: float | None = None
+
+
+class EdgeSettingsIn(_Report):
+    """The settings in force on an edge, with a fingerprint of its whole config."""
+
+    fingerprint: str = Field(default="", max_length=64)
+    heartbeat_s: float | None = None
+    thumbnails: str = Field(default="", max_length=32)
+    metrics: bool | None = None
+    log_level: str = Field(default="", max_length=16)
+    watchdog: WatchdogSettingsIn | None = None
+    alerts: list[str] = Field(default_factory=list, max_length=8)
+    hotlist_max_distance: int | None = None
+    cameras: list[CameraSettingsIn] = Field(default_factory=list, max_length=64)
+
+
+class AgentHealthIn(_Report):
+    """The health report an edge sends with each heartbeat (``edge.health_report``)."""
+
+    version: int = 1
+    status: Literal["ok", "failing", "unknown"] = "unknown"
+    problems: list[str] = Field(default_factory=list, max_length=20)
+    errors_recent: int = 0
+    uptime_s: float = 0.0
+    host: HostHealthIn = HostHealthIn()
+    uplink: CountsIn = CountsIn()
+    alerts: CountsIn = CountsIn()
+    cameras: list[CameraHealthIn] = Field(default_factory=list, max_length=64)
+    config: EdgeSettingsIn | None = None
+
+    @field_validator("problems")
+    @classmethod
+    def _cut_problems(cls, problems: list[str]) -> list[str]:
+        return [p[:_HEALTH_TEXT] for p in problems]
 
 
 class HeartbeatOut(BaseModel):
@@ -81,7 +224,17 @@ class UploadRequest(BaseModel):
     event_id: uuid.UUID
     started_at: datetime
     files: list[
-        Literal["plate.jpg", "face.jpg", "vehicle.jpg", "person.jpg", "frame.jpg", "annotated.jpg"]
+        Literal[
+            "plate.jpg",
+            "face.jpg",
+            "vehicle.jpg",
+            "person.jpg",
+            "frame.jpg",
+            "annotated.jpg",
+            "vehicle-2.jpg",
+            "vehicle-3.jpg",
+            "vehicle-4.jpg",
+        ]
     ]
 
 
@@ -153,7 +306,7 @@ class LetteringIn(BaseModel):
 
 
 class PlateClassIn(BaseModel):
-    """The edge's reading of the plate's legend: a State Police or a public plate.
+    """The edge's reading of the plate's legend: a State Police, a public or an officer's plate.
 
     ``police`` is the edge's setting for the kind (``alpr.government.police``):
     whether a plate of this kind makes a police vehicle sighting.
@@ -161,7 +314,15 @@ class PlateClassIn(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    kind: Literal["state_police", "public"]
+    kind: Literal[
+        "state_police",
+        "public",
+        "fop",
+        "law_officer",
+        "retired_law_officer",
+        "fallen_officer",
+        "k9s4cops",
+    ]
     evidence: Literal["legend", "letters", "serial"] = "legend"
     confidence: float = Field(default=0.0, ge=0, le=1)
     police: bool = False
@@ -353,6 +514,48 @@ class NestSessionOut(BaseModel):
     expires_at: datetime
 
 
+_YOUTUBE_LINK = re.compile(
+    r"^(?:https?://)?(?:www\.|m\.)?"
+    r"(?:youtube\.com/(?:watch\?(?:[^#]*&)?v=|live/|embed/)|youtu\.be/)"
+    r"(?P<id>[A-Za-z0-9_-]{11})(?:[?&#/].*)?$"
+)
+
+
+def youtube_video_id(value: str) -> str:
+    """The video ID in a YouTube watch, live, embed or short link.
+
+    Args:
+        value: What was typed into the form: a link or a bare video ID.
+
+    Returns:
+        The 11-character ID if ``value`` is a YouTube link, else ``value``
+        trimmed, for the form's own checks to accept or refuse.
+    """
+    match = _YOUTUBE_LINK.match(value.strip())
+    return match["id"] if match else value.strip()
+
+
+_EARTHCAM_LINK = re.compile(
+    r"^(?:https?://)?(?:www\.)?earthcam\.com/(?P<page>[a-z0-9_-]+(?:/[a-z0-9_-]+)*)/?"
+    r"\?(?:[^#]*&)?cam=(?P<cam>[A-Za-z0-9_-]{1,64})(?:[&#].*)?$"
+)
+
+
+def earthcam_camera(value: str) -> tuple[str, str] | None:
+    """The page path and camera name in an EarthCam camera link.
+
+    Args:
+        value: What was typed into the form, for example
+            ``https://www.earthcam.com/usa/louisiana/neworleans/bourbonstreet/?cam=bourbonstreet``.
+
+    Returns:
+        ``(page, cam)``, such as ``("usa/louisiana/neworleans/bourbonstreet",
+        "bourbonstreet")``, or ``None`` if ``value`` is not such a link.
+    """
+    match = _EARTHCAM_LINK.match(value.strip())
+    return (match["page"], match["cam"]) if match else None
+
+
 class CameraForm(BaseModel):
     """The onboarding form, validated before it becomes a camera row.
 
@@ -364,7 +567,7 @@ class CameraForm(BaseModel):
 
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
     name: str = Field(default="", max_length=128)
-    adapter: Literal["dahua", "generic", "nest"] = "dahua"
+    adapter: Literal["dahua", "generic", "nest", "earthcam", "youtube"] = "dahua"
     location: str = Field(default="", max_length=256)
     lat: float | None = Field(default=None, ge=-90, le=90)
     lon: float | None = Field(default=None, ge=-180, le=180)
@@ -376,12 +579,41 @@ class CameraForm(BaseModel):
     sub_url_env: str = Field(default="", pattern=r"^([A-Z][A-Z0-9_]{0,62})?$")
     main_url_env: str = Field(default="", pattern=r"^([A-Z][A-Z0-9_]{0,62})?$")
     device_id: str = Field(default="", pattern=r"^([A-Za-z0-9_-]{1,256})?$")
+    video_id: str = Field(default="", pattern=r"^([A-Za-z0-9_-]{11})?$")
+    max_height: int = Field(default=1080, ge=144, le=4320)
+    page: str = Field(default="", max_length=200, pattern=r"^([a-z0-9_-]+(/[a-z0-9_-]+)*)?$")
+    cam: str = Field(default="", pattern=r"^([A-Za-z0-9_-]{1,64})?$")
     main_stream: Literal["always", "on_demand"] = "always"
     retention_days: int = Field(default=30, ge=1, le=3650)
     analytics_alpr: bool = False
     analytics_face: bool = True
+    analytics_police: bool = True
     face_cluster_unknowns: bool = False
     agent_id: str | None = None
+
+    FLAGS: ClassVar[tuple[str, ...]] = (
+        "analytics_alpr",
+        "analytics_face",
+        "analytics_police",
+        "face_cluster_unknowns",
+    )
+    """The form's checkboxes. A browser sends nothing for an unticked one."""
+
+    @classmethod
+    def flags(cls, raw: dict[str, str]) -> dict[str, str]:
+        """Every checkbox as a submitted form left it, for showing that form again.
+
+        A flag missing from ``raw`` is a box the operator unticked. Filled from
+        the defaults or the stored row instead, it would come back ticked on
+        the page that reports an error, and be saved so on the next submit.
+
+        Args:
+            raw: The submitted form fields.
+
+        Returns:
+            Each flag with what was submitted for it, or ``""`` if nothing was.
+        """
+        return {flag: raw.get(flag, "") for flag in cls.FLAGS}
 
     @classmethod
     def blank(cls, **raw: str) -> dict[str, str]:
@@ -400,14 +632,23 @@ class CameraForm(BaseModel):
             "credentials_env": "DAHUA",
             "sub_url_env": "",
             "device_id": "",
+            "video_id": "",
+            "max_height": "1080",
+            "earthcam_link": "",
+            "page": "",
+            "cam": "",
             "main_url_env": "",
             "main_stream": "always",
             "retention_days": "30",
             "analytics_alpr": "",
             "analytics_face": "1",
+            "analytics_police": "1",
             "face_cluster_unknowns": "",
             "agent_id": "",
         }
+        if raw.get("adapter") in ("youtube", "earthcam"):
+            # A public stream watches passers-by; faces start off, as on the edge.
+            defaults["analytics_face"] = ""
         return {**defaults, **raw}
 
     @classmethod
@@ -417,6 +658,24 @@ class CameraForm(BaseModel):
         Raises:
             ValueError: If a URL or password-like value was typed into the form.
         """
+        link = raw.get("earthcam_link", "").strip()
+        raw = {k: v for k, v in raw.items() if k != "earthcam_link"}
+        if link:
+            # The camera's public EarthCam link holds no secret; keep its page and name.
+            found = earthcam_camera(link)
+            if found is None:
+                msg = (
+                    "earthcam_link: paste the camera's link from www.earthcam.com, "
+                    "with its ?cam= part"
+                )
+                raise ValueError(msg)
+            raw = {**raw, "page": found[0], "cam": found[1]}
+        if raw.get("video_id"):
+            # A pasted watch link is public and holds no secret; keep its ID.
+            raw = {**raw, "video_id": youtube_video_id(raw["video_id"])}
+            if not re.fullmatch(r"[A-Za-z0-9_-]{11}", raw["video_id"]):
+                msg = "video_id: paste the stream's YouTube link or its 11-character video ID"
+                raise ValueError(msg)
         for key, value in raw.items():
             if "://" in value or ("@" in value and key.endswith("_env")):
                 msg = (
@@ -424,7 +683,7 @@ class CameraForm(BaseModel):
                 )
                 raise ValueError(msg)
         cleaned: dict[str, object] = {k: v for k, v in raw.items() if v != ""}
-        for flag in ("analytics_alpr", "analytics_face", "face_cluster_unknowns"):
+        for flag in cls.FLAGS:
             cleaned[flag] = raw.get(flag, "") in ("1", "on", "true")
         adapter = cleaned.get("adapter") or "dahua"
         if adapter == "dahua" and not cleaned.get("host"):
@@ -432,6 +691,12 @@ class CameraForm(BaseModel):
             raise ValueError(msg)
         if adapter == "nest" and not cleaned.get("device_id"):
             msg = "device_id: pick the Nest camera (connect the account at /cameras/nest first)"
+            raise ValueError(msg)
+        if adapter == "youtube" and not cleaned.get("video_id"):
+            msg = "video_id: required for a YouTube live stream (the v= part of its link)"
+            raise ValueError(msg)
+        if adapter == "earthcam" and not (cleaned.get("page") and cleaned.get("cam")):
+            msg = "earthcam_link: required for an EarthCam camera (its link with ?cam=)"
             raise ValueError(msg)
         cleaned.setdefault("credentials_env", "DAHUA")
         if cleaned.get("adapter") == "generic" and not cleaned.get("sub_url_env"):

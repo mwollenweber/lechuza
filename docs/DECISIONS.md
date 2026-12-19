@@ -1394,6 +1394,42 @@ person and on their identities.
   set, each officer event, with its body crop, goes out before an admin
   can label it.
 
+## 2026-12-09 Police vehicles: the picture is ranked by the vehicle, and a pass keeps up to four
+
+- The owner reported that the picture on police vehicle alerts was
+  blurred. The tracker chose it with `vision.crops.crop_quality`: the
+  variance of the Laplacian over the whole padded crop, at the crop's own
+  size, times the square root of its area. Three things in that let a
+  blurred vehicle win. The padding (`vehicle_padding`, 10% a side) is
+  background, and a still background around a vehicle smeared by its own
+  motion scores as detail. Sensor grain and compression blocks score as
+  detail at full size. The area term favours the frames in which the
+  vehicle is nearest, where it also moves most pixels per frame.
+- `vision.crops.subject_quality` measures only the pixels inside the
+  detection's box, scaled so its longer side is 256 px, with a gain for
+  size capped at 2. A view whose box touches the frame's edge keeps half
+  its score: part of the vehicle is not in it. A frame the lettering was
+  read in still counts double. The officer tracker shares the code and is
+  ranked the same way.
+- This is reasoned from the code and checked on synthetic crops
+  (`tests/unit/test_vision_crops.py`), not measured on the site's
+  recordings. If pictures stay blurred after it, the stream itself is
+  the next thing to look at: the camera's shutter time and bitrate.
+- A pass now keeps up to four pictures, at least a second apart, the best
+  among them (`vision.police.MAX_SHOTS`, `SHOT_GAP_S`). The best is
+  `vehicle.jpg` as before and is what the alert attaches; the others are
+  `vehicle-2.jpg` to `vehicle-4.jpg`. The API stores their keys in
+  `event.more_s3_keys` (migration 0022), the event page shows them in a
+  strip under the crop, and deleting the event or its retention removes
+  them with it. Visitors are sent images through the API under a daily
+  byte limit, so a visitor's strip is numbered links that load a picture
+  only on a click; signed-in accounts see the pictures inline.
+- Retention: a police vehicle event stores up to three more crops than
+  before, for the same time. Officer events keep one picture.
+- An edge that runs this against an API from before migration 0022 has
+  the extra names refused (422) by `/v1/agent/uploads`; it then sends the
+  event with the best picture alone, so nothing waits in the spool.
+
 ## 2026-12-09 Government plates: the legend on a State Police or a public plate makes a police sighting
 
 The owner asked for Louisiana police and government plates to be
@@ -1605,3 +1641,512 @@ Not yet in place: the ECR edge repository and its pull user
 warns and changes nothing.
 The front gate builds its own image and does not update itself until it
 moves to `:stable`.
+
+## 2026-12-09 YouTube live streams: HLS through yt-dlp, one paced rendition
+
+The owner asked for an adapter that ingests live video from YouTube, with
+https://www.youtube.com/watch?v=xqdukYhcGEU as the example feed.
+
+- **Resolver.** A live stream has no fixed video URL: the watch page
+  leads to an HLS manifest whose URLs are signed, bound to the requesting
+  address and short-lived. The edge resolves it with yt-dlp, a new
+  dependency in the `edge` extra that the owner approved over a
+  hand-written parser of the watch page. YouTube changes its player and
+  bot checks often, and with yt-dlp the fix is a version bump.
+- **Own capture.** The adapter is a `CaptureSource` like Nest. Every
+  (re)connect resolves afresh, so an expired URL heals through the
+  reader's normal reconnect. `stream_url` returns `youtube://<video id>`,
+  a log label. The signed URL is never logged by lechuza; FFmpeg itself
+  prints it to stderr when a segment fails to load.
+- **One rendition.** YouTube offers 144p to 1080p, which would map onto
+  sub and main. Two HLS sessions are not frame-aligned, though, so a box
+  found on one could not be cropped from the other. The runner opens one
+  stream, picked by `max_height` (default 1080), H.264 preferred.
+- **Pacing.** HLS delivers a segment at a time. Measured against a local
+  30 fps HLS stream with 5 s segments, OpenCV returned each segment's
+  frames within milliseconds and then waited up to 4.9 s; the detector
+  samples the latest frame and would have seen a few frames per segment.
+  The EarthCam adapter, merged the same day, already paces HLS by frame
+  timestamps, so YouTube reuses its `PacedCapture`: the same stream then
+  read at a steady 30 fps.
+- **Faces off by default** in the config file, as for EarthCam: a public
+  stream usually watches passers-by. On the onboarding form, choosing
+  YouTube unticks the face checkbox unless the operator has already set
+  it. The server cannot tell an unticked box from an untouched one, so
+  this is done in the page script; without JavaScript the box keeps its
+  usual default, in plain view.
+- **Timeouts.** HLS reads get 20 s and opens 15 s (RTSP: 5 s each), and a
+  YouTube reader gets 90 s to open and deliver a first frame before the
+  supervisor calls it wedged.
+- **Live only.** A video that is not live now is refused; a finished
+  broadcast would replay old footage as current events.
+- **Bot check.** In testing from a data centre address, YouTube answered
+  three resolves and then refused every later one with "Sign in to
+  confirm you're not a bot". Health reports the last resolve's outcome
+  without a request of its own, and a refused resolve is not repeated for
+  30 s, doubling to 15 min. No cookies or account are used.
+- **Onboarding.** The camera form offers the adapter. It takes the
+  stream's link or its bare video ID and stores the ID, with the tallest
+  rendition to read, in two new `camera` columns (migration 0023). The
+  form refuses URLs everywhere else because they can carry a password; a
+  YouTube link is public, and only the 11-character ID is kept.
+- **Event times.** They are decode times, some tens of seconds after the
+  scene (HLS lag, not measured).
+- **Verified.** yt-dlp 2026.12.6 resolved the example feed (live, eight
+  renditions, 5 s segments) without a JavaScript runtime. Decoding the
+  feed's own video was not verified: the sandbox could not reach the
+  segment hosts before the bot check set in.
+
+## 2026-12-09 Cameras are configured in the UI and stored by the API; the edge pulls them
+
+The owner asked that camera configuration be made in the web UI, saved in
+AWS, and fetched and run by the edge, rather than written into each site's
+`edge.yaml`. The registry already carried UI-onboarded cameras to the edge
+(`GET /v1/agent/cameras`, polled after each heartbeat, rows in RDS). This
+change closes the gaps that still sent cameras to the config file:
+
+- **EarthCam in the form.** The onboarding form takes the camera's public
+  EarthCam link and stores its page path and `cam` name (`camera.page`,
+  `camera.cam`, migration 0024). The link is parsed only when its host is
+  `earthcam.com` or `www.earthcam.com` and it has a `?cam=` part; both
+  values are checked against the edge's own patterns before they are
+  stored. Face recognition starts unticked, as on the edge.
+- **Police detection set in the UI.** UI cameras sent no police setting,
+  so the edge ran it by default and the row's `analytics_police` stayed
+  false. The form now has the box, ticked by default. When ticked, the
+  registry leaves the setting out, so the edge's default applies (on, off
+  by itself on a camera that cannot run it). When unticked, it sends
+  `police: false`. Migration 0024 sets `analytics_police` on existing UI
+  rows, so they keep the detection they already ran.
+- **Edits apply live.** The edge used to read a UI camera's settings once
+  and keep them until it restarted. It now compares each registry entry
+  with what it runs, and restarts a camera whose settings changed. An
+  entry that fails validation is logged and the camera keeps its last
+  good settings. The same refused entry is an error in the log once and a
+  warning at each later poll: the watchdog restarts the agent on a burst
+  of errors, and a few standing bad edits must not add up to one. A new
+  name or location is handed to the running camera and to its workers,
+  which hold their own copy for alerts. The replacement runner starts
+  only once the old one and its workers have ended; if they have not
+  within the wait, the camera starts at a later poll, so two runners
+  never read one camera and write the same event directories.
+- **Reassignment stops the camera.** A UI camera the registry no longer
+  lists for this agent (moved to another agent in the UI) is stopped and
+  forgotten. Before, it kept running on both sites. A registry fetch that
+  fails changes nothing; only a successful, shorter list stops cameras.
+- **No cameras in the file.** `cameras` may be empty when `api` is set, so
+  a site's `edge.yaml` can hold only the agent and API settings. Without
+  `api` the list is still required.
+- **The edge keeps the registry it last read.** It is written to
+  `registry.json` in the data directory (settings and the names of
+  environment variables, never a secret) and applied at start, before the
+  first poll. An edge that restarts while the API is out of reach runs
+  the cameras it ran before, where it used to run only those in its file.
+  The file can be out of date by then (a camera moved or disabled since);
+  the first poll that succeeds corrects it. An edge with no cameras in
+  its file that has read no registry at all, from the API or the file, is
+  reported unhealthy by the watchdog once the startup grace has passed:
+  a wrong agent key otherwise left it idle with a health file that said
+  all was well.
+
+Cameras listed in `edge.yaml` still work as before, and a file entry wins
+over a UI camera of the same id on that edge. Not done: moving an existing
+config-file camera into the UI (its full settings are not in the
+heartbeat), and editing zones and per-camera thresholds in the form (the
+`settings` column carries them, but the form has no fields for them yet).
+
+## 2026-12-09 EarthCam faces get a sharpness limit of their own
+
+EarthCam faces were judged against the general sharpness limit, set for a
+local camera whose clear faces score over 200. EarthCam's compressed public
+streams are much softer: the faces kept from one EarthCam view measured a
+median of about 26, and nine in ten scored under 65. Under the general limit
+nearly every EarthCam face sighting was excluded as blurred, so it showed on
+the timeline and then vanished once the worker measured it.
+
+- `face_filter.earthcam_min_sharpness` (migration 0025, default 40) replaces
+  `min_sharpness` for faces from cameras whose adapter is `earthcam`, as
+  `nest_min_sharpness` does for Nest. The other limits are shared. It is
+  edited at `/faces/excluded`, where each row shows the limit that applied
+  to it (`facefilter.sharpness_limit`, now used by the page too).
+- 40 is the owner's choice, below the Nest limit of 60. Nine in ten of the
+  EarthCam faces kept so far scored under 65 and the median was about 26,
+  so 60 would still have hidden most of them; 40 lets the clearer ones
+  through and keeps the smears out. The owner can tune it on the page.
+- EarthCam faces already excluded as blurred are judged again under the new
+  limit by the worker's periodic rescreen; those that now pass are matched.
+- Face recognition still defaults to off on EarthCam cameras (see the
+  EarthCam entry above); this limit only matters where it is turned on.
+
+## 2026-12-10 Every page opens on a license banner
+
+The license bars law enforcement and anyone working for it (sections 1.8 to
+1.11 and 3), but until now nothing on the site said so: a visitor could read
+every page without being told the terms. Every page now opens on a banner,
+and shows nothing else until the reader ticks two boxes and agrees: that
+they accept the Lechuza Community License, and that they are not NOPD, LSP,
+OPSO, ICE or any other law enforcement agency, nor using the site for one.
+
+- **The banner is in the page, not in front of it.** `base.html` carries
+  the banner on every page and its stylesheet hides the header and the
+  page's content until `<html>` has the class `agreed`, which
+  `api/static/consent.js` adds. The proxy drops visitors' cookies and
+  refuses every request of theirs that is not a GET (`infra/aws/host/Caddyfile`),
+  so the server cannot remember a visitor's answer without opening a
+  write route and a cookie to the public. The agreement is kept in the
+  browser's `localStorage` instead and nothing is sent.
+- **What this does not do.** It is a notice and a declaration, not an
+  access control. The page's content is still in the HTML a browser is
+  sent, so a script, or a reader who edits the page, gets it without
+  agreeing, and the pictures a hidden page names are still fetched. Under
+  section 2.4 using the output accepts the license either way; the banner
+  makes sure a person reading the site has seen the terms and said who
+  they are not. Search engines and link previews read the pages as before.
+- **Asked once per browser and per license version.** The stored value is
+  the license's version (`api.terms.VERSION`, held to the `LICENSE` file by
+  a test), so a new version asks again. A browser that blocks storage is
+  asked on every page. Without JavaScript the banner stays and says why.
+- **Accounts are asked too**, the owner's included, on the same terms.
+- **The text is at `/license`**, served as plain text from the `LICENSE`
+  file in the image, so it can be read before agreeing and a copy of the
+  site run by someone else shows the license it was distributed with.
+- **The banner's one-line summary names news reporting** beside
+  noncommercial use, since section 1.7 lets a news organization that is
+  run for profit report with it, and a summary that said only
+  "noncommercial" would read as barring one.
+- After **I agree** the script moves keyboard focus to the page's content,
+  since the button that had it is hidden.
+- The script is loaded in `<head>` without `defer`: a reader who has
+  agreed would otherwise see the banner flash before each page.
+
+Not done: recording agreements on the server (who agreed, when, from which
+address), and refusing to send a page until its reader has agreed. Both
+need the proxy to let a visitor's answer through.
+
+## 2026-12-10 Police officers' prestige plates: FOP, commissioned, retired, fallen and K9
+
+The owner asked for the Louisiana Fraternal Order of Police plate to be
+researched and added to police detection, then for every other
+police-related plate as well.
+
+What the research found. The Office of Motor Vehicles'
+[special plates viewer](https://expresslane.dps.louisiana.gov/SpecialPlatesPublic/SpecialPlatesViewer.aspx)
+shows a sample of each plate and, in its list, the plate's two-letter
+prefix. It was read in a browser on 2026-12-10; its footer says 2011, so
+designs since then may differ. Five plates are about police:
+
+- Fraternal Order of Police (`FP`, four digits; motorcycle `FB`, three).
+  The FOP star at left, the prefix stacked F over P, FRATERNAL ORDER OF
+  POLICE along the bottom. R.S. 47:463.81 makes it available to members
+  who show a certificate of good standing, on passenger cars, pickups,
+  vans, recreational vehicles and motorcycles; $25 every two years goes to
+  the Louisiana FOP Foundation.
+- Commissioned Police Officer (`LO`): the Louisiana outline with a star,
+  LAW ENFORCEMENT OFFICER on a dark band.
+- Retired Law Officer (`RL`; motorcycle `RO`, three digits): RETIRED
+  stacked down the left edge, LAW OFFICER along the bottom, badges at right.
+- Family of Officer Killed (`PD`): GONE BUT NOT FORGOTTEN.
+- K9s4COPS (`CK`): SUPPORTING LAW ENFORCEMENT K9 UNITS. Open to anyone who
+  pays the fee.
+
+What was built on it.
+
+- `vision.govplates.OFFICER_PLATES` lists them; pairs of legend words name
+  a series (FRATERNAL with ORDER or POLICE, ENFORCEMENT with OFFICER, LAW
+  or RETIRED with OFFICER, GONE or NOT with FORGOTTEN, K9, UNITS or
+  SUPPORTING in pairs). One word never decides: POLICE, OFFICER or LAW
+  alone are on too many stickers. K9s4COPS is tried before the officer
+  plates because its legend says LAW ENFORCEMENT, and the commissioned
+  plate before the retired one because both say LAW and OFFICER.
+- The serial fits when it is the prefix and the series' digits. The two
+  prefix characters are compared in normalized form, because the plate OCR
+  may read O as 0; the digits are compared as read, since normalizing them
+  makes a vanity plate such as `BOB1` four digits. When the plate OCR drops
+  the stacked letters, the digits fit only if the text reader found the
+  prefix on the crop, as one line or as two letters one above the other:
+  four digits alone are every series' number. A read without its prefix is
+  still stored as the digits, so `FP1234` and `LO1234` read that way are
+  one plate to tags and search. LAW with OFFICER is on the commissioned
+  and the retired plate, so those words name the commissioned plate when
+  the serial is `LO` and the retired plate otherwise (review of PR 20).
+  Like a State Police plate, these make a
+  police sighting only when the serial fits: FOP and police plate frames
+  are common on ordinary plates. Such a plate is still named and tagged.
+- `alpr.government.police` now lists `fop`, `law_officer` and
+  `retired_law_officer` by default: an officer's own car, active or
+  retired. `fallen_officer` and `k9s4cops` are named and tagged only, since
+  the driver is a family member or a donor; a camera can add them. Reasons
+  are `fop_plate`, `officer_plate`, `retired_plate`, `fallen_plate` and
+  `k9_plate`; `not police` on a plate works as for public plates.
+- An edge with this change sends kinds an older API rejects, so the API
+  goes first.
+- Not done: tested on the viewer's sample images' legends as text, not on
+  camera footage or real plates. A motorcycle plate read without its
+  prefix is three digits, which `plate_rules` drops as too short before
+  the legend is read; only State Police serials get that second look.
+
+## 2026-12-10 Faces that look like children's are kept out
+
+The owner does not want children's faces in identities or on the timeline.
+The worker now runs the age model in the InsightFace pack it already ships
+(`genderage.onnx`, previously never loaded) on every face it embeds, and
+the face filter excludes a face whose estimated age is under a limit.
+
+- `face_filter.min_age` (migration 0026, default 18) is edited at
+  `/faces/excluded` as "Youngest age"; 0 turns it off. Excluded faces carry
+  `quality_reason = 'child'`, so the existing exclusion keeps them off the
+  timelines and the identities page, and the worker neither matches,
+  groups nor keeps their embeddings. Enrollment photos that look like a
+  child's are refused.
+- Unlike the quality limits, this check holds with the quality filter
+  switched off, and it reaches faces already attached to an identity: such
+  a face is detached, the exemplars made from its crop are deleted, and an
+  unnamed auto identity left with no sightings is deleted with it.
+- Faces seen before this change are read again from their crops by the
+  worker's periodic pass (`FaceJobs.screen_ages`, 200 a pass, newest
+  first), and uploaded enrollment photos likewise
+  (`FaceJobs.screen_enrollments`, `embedding.age_checked`), so no child's
+  exemplar stays behind. A face found without an age is not marked done.
+- The age check ignores `quality_override`, which attaching by hand also
+  sets: that choice was not made about age. It has its own override,
+  `face_match.age_override`, set when an admin puts back a face the age
+  check caught ("Show on timeline"); such a face stays, and can be used as
+  an exemplar. Excluding a child's face clears `quality_override`, so a
+  lower limit can bring it back.
+- A refused enrollment (a child's face, or none found) is explained on the
+  identity's page (`identity.enroll_note`) until more photos are sent. An
+  uploaded photo refused or dropped as a child's is deleted from storage
+  too: no exemplar points at it, so nothing else would ever remove it.
+- A face excluded as a child's cannot be attached to an identity by hand
+  (a 400 that says so). Attaching says who it is, not that the age check
+  was wrong, and the next rescreen would detach it again without a word;
+  "Show on timeline" comes first.
+- The worker refuses to start if `genderage.onnx` did not load: insightface
+  skips a missing model file silently, which would turn this check off.
+- The estimate is rough (several years either way, worse in poor light),
+  so a teenager may pass and a young adult may be caught. 18 errs on the
+  side of keeping children out; an admin can put a wrongly caught adult
+  back from the review page. The excluded crops stay in storage until
+  their camera's retention runs out. A child's sighting and its pictures
+  open for admins only (`/faces/excluded`, `/event/<id>`); any excluded
+  face is a 404 for signed-out visitors, as a hidden one is.
+
+## 2026-12-10 Louisiana State Police markings on vehicles; markings may be phrases
+
+The owner asked for the vehicle lettering check to look for LSP, State
+trooper and State police. The default `police.markings` now adds `LSP`,
+`STATE POLICE` and `STATE TROOPER` to NOPD, POLICE, SHERIFF and OPSO.
+
+- A marking used to be one word, so `STATE POLICE` could never match.
+  `find_markings` now takes a marking of several words to mean those words
+  read in order, next to each other, on one text line; each word matches as
+  a one-word marking does (whole word, or the start of a longer word from
+  five letters, so STATE TROOPERS matches). A phrase split across two lines
+  of the reader's output does not match: lines are what the reader returns,
+  and joining them would let STATE on one sign and POLICE on another make a
+  phrase.
+- POLICE alone already caught a car lettered STATE POLICE. The phrase
+  names it more precisely, and STATE TROOPER and LSP catch units and
+  vehicles that do not say POLICE.
+- LSP is three letters and matches only as a whole word.
+- The personnel check uses the same matcher, so its markings may be phrases
+  too; its defaults are unchanged (TROOPER is already one).
+
+## 2026-12-11 License 1.1 bars Project NOLA, Flock, LA-SAFE and DHS by name
+
+The owner asked for Project NOLA, LA-SAFE, DHS and Flock to be banned
+explicitly, together with all of their employees, agents and contractors.
+People who act for Project NOLA are barred as its agents, so they are not
+named one by one.
+
+- **A new class, "Named Party" (section 1.10).** LA-SAFE and DHS were
+  already Law Enforcement Agencies (section 1.9), but Project NOLA and
+  Flock Safety are not, so the 1.0 text did not reach them.
+  Each is now a Named Party, whether or not it is also law enforcement, so
+  the oversight carve-out in section 3.4 can never be read to let one in.
+  Successors and renamed forms are covered, as for agencies.
+- **Their people are barred outright.** For law enforcement, a person is a
+  Prohibited Party only while Acting For the agency. For a Named Party,
+  every individual employee, agent and contractor is a Prohibited Party
+  at all times (section 1.12), as asked. Acting For (now 1.11) also
+  covers anyone working for, or passing Output to, a Named Party.
+- **Contractor companies only while they act for one.** DHS contracts
+  with nearly every large technology company, including AWS, Microsoft
+  (GitHub) and Google, which host, publish and measure this project. Had
+  every contractor organization been barred at all times, section 3.2
+  would forbid running Lechuza on AWS or publishing it on GitHub. An
+  organization that contracts with a Named Party is therefore barred only
+  while Acting For it (section 1.11(b)); individual contractors are barred
+  at all times.
+- **The banner asks again.** `api.terms.VERSION` is now 1.1, so every
+  reader who agreed to 1.0 sees the banner once more. Its second box now
+  names the four Named Parties and their employees, contractors and agents.
+- Sections 1.11 and 1.12 of 1.0 are now 1.12 and 1.13.
+- **The license is now revocable.** The owner wants to be able to revoke it
+  at any time. Section 2.1 no longer calls it perpetual or says it cannot
+  be revoked, and the new section 6.6 lets the Licensor revoke it, for any
+  reason or none, as to one licensee, a group, or everyone, by notice or
+  by publishing the revocation at the repository's address. Section 6.5
+  no longer keeps a downstream recipient's license alive if the
+  revocation covers them too. Copies taken under 1.0, which said the
+  license could not be revoked, carry 1.0's terms; 1.1 governs copies
+  taken from now on.
+
+## 2026-12-14 Police lights: a light bar, not the Uber or Lyft sign on a dashboard
+
+Three changes, the first from the labels and the other two asked for by
+the owner by name: a size test, a narrower lamp colour, and a list of
+words.
+
+The owner reported too many false police vehicles, notably the lit signs of
+Uber and Lyft cars, and asked for the rule to be tuned on the sightings
+labeled "police" and "not police". From 2026-12-08 to 2026-12-14 the two
+cameras made 281 police vehicle sightings: 107 by lettering and 174 by
+"lights only, flashing blue". Of the 40 labeled, all 13 by lettering were
+police. The 27 by lights were 9 police and 18 not, and every "not police"
+label was on a lights-only sighting. The lights rule is what was wrong.
+
+What the recorded figures and the saved pictures of the 174 show:
+
+- **The false ones are small.** A ride-hail sign behind the windscreen
+  (Uber's blue, Lyft's violet) is a lamp's colour, so the colour limits of
+  2026-12-07 pass it. On a compressed night stream it flickers, and it is
+  hidden each time someone walks in front of the car, so it goes on and
+  off within a few frames. Its largest patch peaked at 0.009 to 0.043 of
+  the roof band in the 16 such sightings labeled "not police", and up to
+  about 0.09 in the unlabeled ones looked at by eye. Blue paint in direct
+  sun (three passes) and wet paint mirroring neon sit in the same range.
+- **A light bar is large.** With the glow it throws over its own roof at
+  night, 7 of the 9 labeled police sightings peaked at 0.24 to 0.71.
+- **A marked unit with little blue has red.** NOPD units seen small or
+  from the side peaked at 0.03 to 0.17 blue, inside the signs' range, but
+  with 0.06 to 0.34 of the band lit red in the same pass. No sign had
+  more than 0.02, and nothing else under 0.2 blue had more than 0.024
+  (a taxi's roof lamp).
+- **How often it flashed says nothing.** Swings ran 3 to 11 on the signs
+  and 3 to 12 on the police; the most within twelve frames, 3 to 7 against
+  3 to 6.
+
+So flashing blue now makes a police vehicle only when it is a light bar's:
+the blue reached `police.lights.min_bar_fraction` (0.2) of the band at its
+peak, or red reached `min_red_fraction` (0.05). Otherwise the summary says
+`beacon`, the vehicle is not police, and the worker logs one line at info,
+"small blue went on and off on a vehicle, with no red: a beacon, not
+lights", with the figures. Both limits are in each event's `thresholds`.
+Lettering decides as before, whatever the lights. `min_bar_fraction: 0`
+takes every strobe, as before this change.
+
+Applied to the 174 recorded sightings, the rule keeps 62 and drops 112:
+
+| Label | Kept | Dropped |
+|---|---|---|
+| not police (18) | 2 | 16 |
+| police (9) | 7 | 2 |
+| unlabeled (147) | 53 | 94 |
+
+- **The two "not police" kept** peaked at 0.61 and 0.70: cars beside a
+  unit with its lights on, washed in its blue. That glow is as large and
+  as blue as the unit's own, and the figures kept per pass cannot tell
+  whose lamp it is. Still a false positive.
+- **The two police dropped** had one small lamp and no red: a utility cart
+  with a lamp on a pole (0.039) and a car passing the front gate at night
+  (0.035). Of the unlabeled dropped, the pictures show about six more
+  units like them (motorcycles, a cart, an SUV with dash lights) among
+  some ninety ride-hail cars and reflections. A unit is missed when its
+  lamp is as small as a sign, it shows no red, and its lettering is not
+  read; a miss is the side the owner chose on 2026-12-07.
+- The limits were set and checked on the same week of sightings, nearly
+  all from one camera at night. Between the largest sign seen (0.09) and
+  the smallest labeled light bar (0.24) lie a dozen unlabeled sightings
+  of both kinds; 0.2 drops the four of them that show no lamp at all.
+  The red limit sits between 0.024 and 0.06. More labels, and the info
+  line on another camera, are the means to move either.
+- The saved pictures are the sharpest frames of a pass, not the frames
+  the blue was counted in, so where the patch sits (behind the glass or
+  on the roof) could not be measured and is not part of the rule.
+
+**Lyft's colour is not a lamp's.** The owner asked that the colour of a
+Lyft sign never count as police lights. In the saved pictures of the 174
+sightings, the lit, saturated pixels of the roof band were pooled by hue
+(OpenCV scale, of those at hue 100 and above):
+
+| Sightings | 100 to 117 | 118 to 122 | 123 to 135 | 136 to 165 |
+|---|---|---|---|---|
+| labeled police (9) | 97% | 1.5% | 0.6% | 0.3% |
+| unlabeled, blue peak 0.3 and above (33) | 93% | 2% | 0.4% | 0.5% |
+| labeled not police (18) | 62% | 26% | 5% | 6% |
+| unlabeled, blue peak under 0.09 (95) | 58% | 19% | 14% | 2% |
+
+A light bar's blue ends at about hue 122. The signs that glow violet sit
+at 123 and above: in some thirty of the small sightings more than a third
+of the lamp-coloured pixels were there, in none of the police ones that
+had more than a trace of pixels to count. `police.lights.max_blue_hue` is
+now 122 (244 degrees; was 135), in code, in the config default and in
+`edge.example.yaml`.
+
+- Uber's sign is a lamp's blue (hue 113 to 122) and is not touched by
+  this; the size test is what turns it away.
+- The figures the table above them rests on (kept 62, dropped 112) were
+  recorded with the limit at 135. The new limit can only lower a pass's
+  blue, so it drops nothing less; how many more it drops needs the
+  frames, which are not kept.
+- A site whose `edge.yaml` sets `max_blue_hue: 135` keeps it, as with
+  `min_saturation` on 2026-12-07: that is every site set up from the
+  example before this change. The worker's start-up warning now names
+  `max_blue_hue` too when it is above the default. Take the line out, or
+  set 122.
+- Violet that strobes is still measured by `any_blue` (hue up to 135) and
+  logged as "outside a lamp's colour: not lights".
+
+**A vehicle that reads UBER or LYFT.** The owner asked that such vehicles
+never be police. `police.lights.unless` (UBER and LYFT by default) is
+matched as markings are against every line read on the vehicle; with a
+match, flashing blue does not make it police however large, and the
+worker logs "blue went on and off on a vehicle that names a ride-hail
+service: not lights". Lettering still decides, since no vehicle carries
+both. It is a backstop, not the main defence: the text reader made out
+"Uber" on 2 of the 174 sightings and "Lyft" on none, because the sign is
+a few pixels of glare at night. Both of those two were also small. The
+words are looked for among the first 40 distinct lines kept of a pass.
+
+**After review, three tightenings.**
+
+- **Red must strobe.** Red counted beside a small blue by its peak alone,
+  so a red car in the sun behind a flickering ride-hail sign would pass.
+  Red now counts only when it passes blue's own on and off test: at least
+  `min_swings` changes within `flash_window` frames (`red_flashing`).
+  Steady red changes never, red leaving shade changes once, and red that a
+  pedestrian or a pole dims once changes twice: none of them is a strobe.
+  A first version of this fix asked for two changes anywhere in the pass,
+  which that one pedestrian passed. Only the red peak was recorded for the
+  week's sightings, so this could not be replayed on them; a marked unit's
+  bar strobes its red with its blue, so it should keep the units the red
+  limit kept. Each event's lights now carry `red_swings` and `red_flashing`.
+- **UBER and LYFT need two frames, as lettering does.** One read was enough
+  to turn away a light bar, while lettering needs `min_marking_frames` (2).
+  A single misread, or a ride-hail car passing in front of a unit, could
+  clear a real unit's lights. The words are now counted per frame and held
+  to the same number; the info line carries `sign_frames`. They are kept
+  apart from the vehicle's other reads, as lettering is, so a sign read
+  after the first 40 lines of a long pass still counts.
+- **A refresh does not undo a label.** A timeline refresh asked for just
+  before a label was posted could answer after it with the page as it was,
+  putting a card just labeled out of the view back for five seconds. The
+  script drops a refresh while a post is in flight and one asked for before
+  the last post was answered.
+
+## 2026-12-14 Police sightings tagged `vehicle` or `human`
+
+The owner asked for a tag that tells police vehicles from police people,
+named `vehicle` and `human`. A police verdict now puts one of them beside
+`police`, from its subject: `vehicle` for a vehicle, `human` for an officer
+sighting or a face found on one (`api.police.SUBJECT_TAGS`). They come and
+go with the `police` tag: on arrival for vehicles and officers, when an
+admin confirms a face, and off again with the verdict's other tags. A
+plate's police sighting (a plate tagged `police`, or a government plate)
+is tagged `vehicle` as the verdict's own (`auto`), and loses it when the
+plate's verdict comes off; a `vehicle` tag an admin added stays.
+
+Migration 0028 tags the stored police sightings that carry `police`, so an
+unconfirmed face, which carries none, gets none. Its downgrade takes off
+only the tags a verdict put on.

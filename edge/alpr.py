@@ -28,7 +28,13 @@ from edge.hotlist import HotlistHit, HotlistWatcher
 from edge.parking_store import ParkedCarStore
 from vision.alpr import FastAlprBackend, PlateBackend, PlateRead, PlateRecognizer
 from vision.crops import crop, draw_box
-from vision.govplates import PlateClass, classify_plate, legend_image, state_police_serial
+from vision.govplates import (
+    SERIAL_CHECKED,
+    PlateClass,
+    classify_plate,
+    legend_image,
+    state_police_serial,
+)
 from vision.image import Frame, encode_jpeg
 from vision.parking import Motion, ParkedRegistry
 from vision.text import RapidOcrBackend, TextBackend, TextRead
@@ -431,10 +437,11 @@ class AlprWorker(threading.Thread):
         )
         if plate_class is None:
             return None
-        # A frame or a sticker can read STATE POLICE beside an ordinary plate:
-        # the kind is recorded, and it is police only when the serial agrees.
+        # A frame or a sticker can read STATE POLICE or FRATERNAL ORDER OF POLICE
+        # beside an ordinary plate: the kind is recorded, and it is police only
+        # when the serial agrees.
         police = plate_class.kind in government.police and (
-            plate_class.kind != "state_police" or plate_class.serial_fits
+            plate_class.kind not in SERIAL_CHECKED or plate_class.serial_fits
         )
         return Legend(plate_class, police=police)
 

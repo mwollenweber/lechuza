@@ -61,8 +61,14 @@ signed-in account gets the navigation page, with the timeline, search,
 per-plate and per-camera pages, hot list hits and the camera registry
 one click away. Cameras can be onboarded at `/cameras/new` (secrets are
 named by environment variable on the edge host, never typed in) and
-enabled or disabled at `/cameras`; the edge polls the registry with each
-heartbeat and starts or stops streams accordingly. On a plate's page you
+enabled or disabled at `/cameras`. Their settings are stored in the API's
+database (RDS on AWS); the edge polls the registry with each heartbeat,
+starts or stops streams accordingly, and restarts a camera whose settings
+were edited at `/camera/<id>/config`. A camera assigned to another agent
+stops on the old one. An edge with `api` set needs no cameras in its own
+config file: `cameras: []` runs only what the UI assigns it. It keeps the
+registry it last read in its data directory and starts from that when the
+API is out of reach. On a plate's page you
 can hide it, add it to a hot list, or mark it as an OCR error; the edge
 picks those rules up with the next heartbeat too, and `/plates` lists
 them with undo. Cameras listed in
@@ -139,7 +145,14 @@ current playlist URL from it, and opens that URL with the page as Referer.
 Nothing secret is involved and nothing goes in `.env`. EarthCam owns these
 feeds; use them only as its terms or its permission allow.
 
-Add the camera to `edge.local.yaml` with the path of its page under
+Onboard it at `/cameras/new`: choose **EarthCam public webcam**, paste
+the camera's link (with its `?cam=` part, for example
+`https://www.earthcam.com/usa/louisiana/neworleans/bourbonstreet/?cam=bourbonstreet`),
+and pick the agent that should run it. The edge starts it within one
+heartbeat; nothing changes on the edge box. Face recognition starts
+unticked, police detection ticked.
+
+It can also be listed in `edge.local.yaml` with the path of its page under
 `www.earthcam.com` and its `cam` name (the `?cam=` in its link). EarthCam's
 own Louisiana listing has four New Orleans cameras, all at the Cat's Meow,
 Bourbon St and St Peter St:
@@ -199,6 +212,49 @@ Things to know:
   EarthCam's listing places it in New Orleans; check its view before
   relying on its location.
 
+### Reading a YouTube live stream
+
+A public YouTube live stream can be a camera. Onboard it at
+`/cameras/new`: choose **YouTube live stream** and paste the stream's
+link, or its video ID. It can also be listed in the edge config file
+(`edge.local.yaml`):
+
+```yaml
+cameras:
+  - id: street-view
+    name: Street view (YouTube live)
+    adapter: youtube
+    video_id: xqdukYhcGEU   # the v= part of the watch URL
+    max_height: 1080        # tallest rendition to read
+```
+
+Things to know:
+
+- There are no credentials. The stream must be public and live; a
+  finished broadcast or an ordinary video is refused.
+- The edge asks `www.youtube.com` for the stream with
+  [yt-dlp](https://github.com/yt-dlp/yt-dlp) and reads HLS video from
+  `*.googlevideo.com`, so it needs outbound HTTPS and Google sees the
+  edge's address.
+- Face recognition is off unless asked for: set `analytics.face: true`
+  in the config file, or tick the box on the form, which starts unticked
+  for a YouTube stream.
+- One rendition is read, so detection, plates and faces all use it.
+- Face recognition is off unless `analytics.face: true` is set in the
+  config file, as for EarthCam. The onboarding form has its own
+  checkbox, which is ticked by default.
+- Frames trail the scene by tens of seconds (not measured), as HLS
+  does, and event times are the time a
+  frame was decoded.
+- YouTube refuses addresses it takes for a bot ("Sign in to confirm
+  you're not a bot"), data centre addresses above all. The camera's
+  health then reports the refusal and the edge asks again after 30 s,
+  doubling up to 15 min.
+- YouTube changes its player often. If streams stop resolving, raise the
+  `yt-dlp` version in `pyproject.toml` and rebuild the edge image.
+
+### Metrics, hot lists and ports
+
 Metrics are at http://127.0.0.1:9100/metrics. Logs are JSON lines on
 stderr; `--text-logs` gives a readable format and `--run-for 60` exits
 after a test run.
@@ -230,8 +286,11 @@ are not kept unless a camera's configuration page has "group unknown
 faces" on; see docs/DESIGN.md for what that means.
 
 Face pictures too small, too blurred or too obstructed to identify are
-kept off the timeline and are never matched. An admin sees what was
-excluded, with the measurements, and sets the limits at `/faces/excluded`.
+kept off the timeline and are never matched. Faces that look like a
+child's (estimated under 18 by default) are kept out too: off the
+timeline, out of every identity, and never matched or enrolled. An admin
+sees what was excluded, with the measurements, and sets the limits at
+`/faces/excluded`.
 
 ## Police vehicles
 
@@ -241,7 +300,9 @@ a camera without them leaves it off unless the config asks for it, which
 is then refused. For every vehicle the detector finds, the
 edge cuts the vehicle out of the main stream, reads the lettering on it
 with RapidOCR's PP-OCRv6 models and compares the words with
-`police.markings` (NOPD, POLICE, SHERIFF and OPSO by default), and
+`police.markings` (NOPD, POLICE, SHERIFF, OPSO, LSP, STATE POLICE and
+STATE TROOPER by default; a phrase matches its words read together on one
+line), and
 measures the largest solid patch of bright blue in a lamp's colour along
 the roof of the crop: deep, saturated blue, not the paler blue of the sky
 mirrored in a windscreen or in silver paint. (Blue of any shade is measured
@@ -250,10 +311,20 @@ beside it as evidence: a pass whose paler blue went on and off is logged,
 vehicle leaves frame the pass is judged: lettering
 on the vehicle read in at least two frames decides, and without it only a
 blue patch that went on and off at least three times within twelve
-analysed frames (a strobe, not paint or a reflection) does. Nothing else
+analysed frames (a strobe, not paint or a reflection) does, and only when
+it is a light bar's: at its peak the blue covered a fifth of the roof band
+(`police.lights.min_bar_fraction`), or red flashing by the same test
+covered a twentieth of it beside a smaller blue (`min_red_fraction`); red
+that stays lit, or is dimmed once by someone walking past, is paint. A small blue dot going on and
+off with no red is the lit Uber or Lyft sign on a dashboard; it is logged,
+"a beacon, not lights", and is not an event. Two more things keep those
+signs out: a lamp's blue stops at hue 122 (`police.lights.max_blue_hue`),
+below the violet of a Lyft sign, and flashing blue never makes police a
+vehicle that UBER or LYFT (`police.lights.unless`) was read on in as many
+frames as lettering needs (`police.min_marking_frames`). Nothing else
 makes a police vehicle. A police vehicle becomes a vehicle
-event with the crop, tagged `police` and with each word read, shown with
-its evidence on the timeline's "police" view and found by searching for
+event with the crop, tagged `police`, `vehicle` and with each word read,
+shown with its evidence on the timeline's "police" view and found by searching for
 `police` or `nopd`. Other vehicles leave no record. Make and model are not
 recognised: the card shows the detector's label (car, truck) as context.
 Admins mark a card Police or Not police, so the view's accuracy figure
@@ -289,6 +360,26 @@ for the text reader, which finds lines: three of its letters read in order
 beside six digits count. `public_serial_alone: true` lets six digits
 decide with nothing read; other states' plates are six digits too. This
 was tested on drawn plates, not yet on camera footage.
+
+The same reading names Louisiana's prestige plates for police officers and
+their supporters. Each has a two-letter prefix stacked beside the number
+and a legend along the bottom:
+
+| Plate | Prefix | Legend | Tag | Police by default |
+| --- | --- | --- | --- | --- |
+| Fraternal Order of Police | `FP` (`FB` motorcycle) | FRATERNAL ORDER OF POLICE | `fop plate` | yes |
+| Commissioned Police Officer | `LO` | LAW ENFORCEMENT OFFICER | `law officer plate` | yes |
+| Retired Law Officer | `RL` (`RO` motorcycle) | RETIRED / LAW OFFICER | `retired officer plate` | yes |
+| Family of Officer Killed | `PD` | GONE BUT NOT FORGOTTEN | `fallen officer plate` | no |
+| K9s4COPS | `CK` | SUPPORTING LAW ENFORCEMENT K9 UNITS | `k9s4cops plate` | no |
+
+These are on officers' own vehicles, not marked units. The family and K9
+plates are not an officer's, so they are tagged but not police unless the
+camera lists `fallen_officer` or `k9s4cops` under `alpr.government.police`.
+Members' plate frames carry the same words, so like STATE POLICE a legend
+makes a police sighting only when the serial is the prefix and the series'
+four digits, three on a motorcycle. When the plate reader drops the stacked
+prefix, the digits count only if the prefix was read on the plate crop.
 
 Nothing is sent about a police vehicle unless the camera has
 `police: {alert: true}`. Then each police vehicle event goes to the
@@ -342,14 +433,15 @@ A word under `unless_before` (NO, NOT, ANTI) cancels only the marking it
 stands right before: "NO ICE".
 
 A person judged police becomes an `officer` event with the body crop,
-tagged `police` and with each word read, shown on the timeline's "police"
-view beside police vehicles. The crop is not matched to anyone. People who
+tagged `police`, `human` and with each word read, shown on the timeline's
+"police" view beside police vehicles; `/tag/vehicle` and `/tag/human` list
+each kind. The crop is not matched to anyone. People who
 are not judged police leave no record from this worker. A face seen on
 that person is stored as the face sighting it would have been anyway, now
 carrying the verdict and linking to the officer event as its evidence.
 Admins see the verdict at once. Nothing else changes until an admin
 labels the face, or the officer event, Police: then the face is tagged
-`police` and the words read, visitors see its badge, and the person the
+`police`, `human` and the words read, visitors see its badge, and the person the
 face worker matches it to is tagged `police` for as long as one confirmed
 sighting of theirs is kept. The verdict is on the clothing, not the face. To carry it, a face
 event waits until its person leaves frame, at most
@@ -425,12 +517,22 @@ the api, worker and edge images. Only the live camera tests are left out.
 Lechuza is under the [Lechuza Community License 1.1](LICENSE). It is
 source-available, not open source: you may use, change and share it for
 free for noncommercial purposes, as long as you credit it and keep the
-same terms. No law enforcement agency may use it (including police
+same terms. The author may revoke the license at any time, for anyone
+or for everyone (section 6.6). No law enforcement agency may use it (including police
 departments, sheriff's offices, fusion centers such as LA-SAFE, DHS and
 ICE), nor anyone working for one or knowingly passing it or its output
-to one. Running it as a site open to the general public is allowed, and
-so is news reporting by any news organization. For commercial use, ask
+to one. Project NOLA, Flock Safety, LA-SAFE and DHS are barred by
+name (section 1.10), and so is every person who is one of their
+employees, agents or contractors (section 1.12). Running it as a site
+open to the general public is allowed, and so is news reporting by any
+news organization. For commercial use, ask
 the author.
+
+The site asks for the same: every page opens on a banner, and shows
+nothing else until its reader accepts the license and confirms they are
+not law enforcement, nor working for it or for any of the parties named
+above (`docs/DECISIONS.md`, 2026-12-10 and 2026-12-11).
+The full text is served at `/license`.
 
 The models it downloads at run time keep their own licenses, listed in
 `docs/MODELS.md`; some are for non-commercial use only.

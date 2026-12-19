@@ -10,10 +10,16 @@ gallery carries the ``police`` tag while an admin-confirmed face sighting
 of theirs is kept.
 
 A fourth rests on the plate itself: the edge reads the legend printed on a
-plate, and a sighting of a State Police plate, or of a public plate, is a
-police vehicle sighting (:func:`mark_government_plate`). A public plate is
+plate, and a sighting of a State Police plate, a public plate, or a prestige
+plate sold only to police officers (Fraternal Order of Police, Commissioned
+Police Officer, Retired Law Officer) is a police vehicle sighting
+(:func:`mark_government_plate`). A public plate is
 on every government vehicle, so a plate an admin tagged ``not police``
 makes none.
+
+Beside ``police``, each police sighting is tagged ``vehicle`` or ``human`` for
+what was judged (:data:`SUBJECT_TAGS`), so the two can be told apart and listed
+on their own; a plate's police sighting is a vehicle's.
 
 A face's verdict is about the clothes of the person it was found on, and
 lettering misfires on slogans and costumes, so it is never published on
@@ -41,6 +47,11 @@ NOT_POLICE_TAG = "not police"
 GOVERNMENT_PLATES: dict[str, tuple[str, str, str]] = {
     "state_police": ("lsp_plate", "STATE POLICE", "state police plate"),
     "public": ("public_plate", "PUBLIC", "public plate"),
+    "fop": ("fop_plate", "FRATERNAL ORDER OF POLICE", "fop plate"),
+    "law_officer": ("officer_plate", "LAW ENFORCEMENT OFFICER", "law officer plate"),
+    "retired_law_officer": ("retired_plate", "RETIRED LAW OFFICER", "retired officer plate"),
+    "fallen_officer": ("fallen_plate", "GONE BUT NOT FORGOTTEN", "fallen officer plate"),
+    "k9s4cops": ("k9_plate", "SUPPORTING LAW ENFORCEMENT K9 UNITS", "k9s4cops plate"),
 }
 """Per kind of government plate (``vision.govplates``): the verdict's reason, the legend
 shown as its marking, and the tag every sighting of such a plate carries."""
@@ -53,6 +64,12 @@ _PLATE_LOCKS = 0x504C4954
 
 SUBJECT_KINDS = {"vehicle": "vehicle", "person": "officer", "face": "person"}
 """The event kind each police verdict subject comes on."""
+
+VEHICLE_TAG = "vehicle"
+HUMAN_TAG = "human"
+SUBJECT_TAGS = {"vehicle": VEHICLE_TAG, "person": HUMAN_TAG, "face": HUMAN_TAG}
+"""The tag a police sighting carries beside ``police`` for what was judged police: a
+vehicle, or a person (an officer sighting, or the face found on one)."""
 
 
 def _latest_label() -> ColumnElement[str]:
@@ -100,8 +117,14 @@ def unconfirmed_face() -> ColumnElement[bool]:
 
 
 def verdict_tags(police: PoliceMatch) -> list[str]:
-    """The tag names a verdict puts on its sighting: ``police`` and each marking read."""
-    names = (" ".join(m.lower().split())[:48] for m in [POLICE_TAG, *police.markings])
+    """The tag names a verdict puts on its sighting.
+
+    ``police``, ``vehicle`` or ``human`` for what was judged (:data:`SUBJECT_TAGS`),
+    and each marking read.
+    """
+    subject = SUBJECT_TAGS.get(police.subject or "vehicle", VEHICLE_TAG)
+    marks = [POLICE_TAG, subject, *police.markings]
+    names = (" ".join(m.lower().split())[:48] for m in marks)
     return list(dict.fromkeys(n for n in names if n))
 
 
@@ -284,6 +307,19 @@ def mark_police_plate(event: Event) -> None:
     if all(tag.name != POLICE_TAG for tag in event.tags):
         event.tags.append(Tag(name=POLICE_TAG))
         event.police.tag_added = True
+    _tag_vehicle(event)
+
+
+def _tag_vehicle(event: Event) -> None:
+    """Tag a plate's police sighting ``vehicle``, as the verdict's own (``auto``)."""
+    if all(tag.name != VEHICLE_TAG for tag in event.tags):
+        event.tags.append(Tag(name=VEHICLE_TAG, auto=True))
+
+
+def _untag_vehicle(event: Event) -> None:
+    """Take off the ``vehicle`` tag :func:`_tag_vehicle` put on; one an admin added stays."""
+    for tag in [t for t in event.tags if t.name == VEHICLE_TAG and t.auto]:
+        event.tags.remove(tag)
 
 
 def plate_is_not_police(session: Session, normalized: str) -> bool:
@@ -330,6 +366,7 @@ def mark_government_plate(
     )
     if event.police.tag_added:
         event.tags.append(Tag(name=POLICE_TAG))
+    _tag_vehicle(event)
 
 
 def plate_not_police(session: Session, normalized: str) -> None:
@@ -351,6 +388,7 @@ def plate_not_police(session: Session, normalized: str) -> None:
         if verdict.tag_added:
             for tag in [t for t in event.tags if t.name == POLICE_TAG]:
                 event.tags.remove(tag)
+        _untag_vehicle(event)
         if tagged:
             # Flushed first: the verdict taken off and the one put on share a primary key.
             session.flush()
@@ -384,3 +422,4 @@ def plate_untagged(session: Session, normalized: str) -> None:
         if police.tag_added:
             for tag in [t for t in event.tags if t.name == POLICE_TAG]:
                 event.tags.remove(tag)
+        _untag_vehicle(event)

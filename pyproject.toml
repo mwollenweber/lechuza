@@ -24,6 +24,7 @@ edge = [
     "boto3>=1.35",
     "aiortc>=1.15",  # Google Nest cameras stream only over WebRTC
     "rapidocr>=3.10",
+    "yt-dlp>=2026.12.6",  # resolves a YouTube live stream to its HLS playlist
 ]
 api = [
     "alembic>=1.13",
@@ -146,7 +147,7 @@ show_error_codes = true
 exclude = ["^\\.probe/", "^var/"]
 
 [[tool.mypy.overrides]]
-module = ["norfair.*", "onnxruntime.*", "rapidocr.*", "onvif.*", "zeep.*", "fast_alpr.*", "fast_plate_ocr.*", "open_image_models.*", "boto3.*", "botocore.*", "aiortc.*", "av.*", "moto.*", "testcontainers.*", "insightface.*"]
+module = ["norfair.*", "onnxruntime.*", "rapidocr.*", "onvif.*", "zeep.*", "fast_alpr.*", "fast_plate_ocr.*", "open_image_models.*", "boto3.*", "botocore.*", "aiortc.*", "av.*", "moto.*", "testcontainers.*", "insightface.*", "yt_dlp.*"]
 ignore_missing_imports = true
 
 # ---------------------------------------------------------------------------

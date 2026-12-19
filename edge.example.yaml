@@ -62,6 +62,10 @@ alerts:
   #   username_env: SMTP_USER
   #   password_env: SMTP_PASS
 
+# Cameras onboarded in the UI (/cameras/new) are stored by the API and run
+# here once assigned to this agent; they need no entry below. With `api` set,
+# this list may be empty (`cameras: []`). A camera listed here keeps its
+# settings in this file, and the UI can only enable or disable it.
 cameras:
   - id: front-gate
     name: Front gate (Dahua SD3C405DB)
@@ -120,10 +124,12 @@ cameras:
         max_chars: 8
         require_digit: true    # set false if you expect all-letter vanity plates
         require_letter: false
-      government:              # State Police and public plates, told by the legend printed on the plate
+      government:              # State Police, public and officers' prestige plates, told by the legend on the plate
         enabled: true          # false loads no text reader in the plate worker
-        police: [state_police, public]   # kinds that make a police vehicle sighting; a public plate is on
-                               # every government vehicle, so drop `public` to tag those without calling them police
+        police: [state_police, public, fop, law_officer, retired_law_officer]
+                               # kinds that make a police vehicle sighting; a public plate is on every government
+                               # vehicle, so drop `public` to tag those without calling them police. Also named:
+                               # fallen_officer (an officer's family) and k9s4cops (a donor); add them to count them
         public_serial_alone: false   # true: six digits are a public plate with none of PUBLIC read beside them
         min_text_confidence: 0.5
         crop_width: 480        # narrower plate crops are enlarged before the legend is read
@@ -141,7 +147,9 @@ cameras:
       stream: main             # vehicles are cut from this stream; door lettering needs the resolution
       every_nth_frame: 5
       onnx_threads: 2
-      markings: [NOPD, POLICE, SHERIFF, OPSO]   # a read matches a whole word, case and 0/O folded; at most 16
+      markings: [NOPD, POLICE, SHERIFF, OPSO, LSP, STATE POLICE, STATE TROOPER]
+                               # a read matches a whole word, case and 0/O folded; a phrase matches its words
+                               # read together on one line; at most 16
       min_text_confidence: 0.5
       min_marking_frames: 2    # a marking must be read in this many frames of the pass to decide
       vehicle_padding: 0.1     # context around the vehicle box; only lines centred on the vehicle count
@@ -152,12 +160,16 @@ cameras:
         min_value: 200         # HSV brightness a pixel needs to count as lit; a lamp, not paint
         min_saturation: 150    # a lamp is near a pure colour; the sky mirrored in glass or paint is washed out
         min_blue_hue: 108      # OpenCV hue (half of degrees): a blue lamp is 112 to 120, the sky and its reflections about 100
-        max_blue_hue: 135      # above this is violet
+        max_blue_hue: 122      # above this is violet, the colour of a Lyft sign
         min_fraction: 0.004    # share of the band one solid blue patch must cover to count as on
         flash_ratio: 0.6       # how far below its peak the share must drop to count as off
         min_samples: 4         # frames of the vehicle needed before lights can count as flashing
         min_swings: 3          # changes between on and off that mean strobing (shade to sun is one)
         flash_window: 12       # consecutive analysed frames those changes must fall within
+        min_bar_fraction: 0.2  # peak share of the band flashing blue needs to count by itself: a light bar,
+                               # not the lit Uber or Lyft sign on a dashboard. 0 takes every strobe
+        min_red_fraction: 0.05 # or this share of red, itself flashing as blue must, beside a smaller flashing blue
+        unless: [UBER, LYFT]   # read on the vehicle in min_marking_frames frames: a ride-hail sign, never police
       appearance:              # evidence only: recorded on a police vehicle, never makes one; see vision/appearance.py
         enabled: false         # needs the encoder on disk first: `edge fetch-models --config edge.yaml`
         model: tinyclip-vit-39m-16   # pinned in vision/appearance.py and docs/MODELS.md (MIT, 155 MB)
@@ -227,4 +239,17 @@ cameras:
   #   analytics:
   #     alpr: true
   #     police: true
+
+  # A public YouTube live stream. video_id is the v= part of the watch URL;
+  # there are no credentials. The edge asks www.youtube.com for the stream
+  # and reads HLS video from googlevideo.com, so it needs outbound HTTPS.
+  # One rendition is read for both sub and main; max_height picks it.
+  # Frames trail the scene by tens of seconds (not measured).
+  # - id: street-view
+  #   name: Street view (YouTube live)
+  #   adapter: youtube
+  #   video_id: xqdukYhcGEU
+  #   max_height: 1080
+  #   analytics:
+  #     alpr: false
   #     face: false

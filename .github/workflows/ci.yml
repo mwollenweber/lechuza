@@ -78,6 +78,7 @@ jobs:
           shellcheck -S warning -x
           infra/aws/*.sh infra/aws/host/*.sh infra/edge/*.sh infra/localstack/init.sh
           infra/aws/terraform/user_data.sh run-lechuza.sh purge-lechuza.sh
+          .claude/skills/*/*.sh
       - name: Caddyfile, internal CA on the bare IP and Let's Encrypt on the domain
         run: |
           docker build -q -t lechuza-caddy infra/aws/host/caddy

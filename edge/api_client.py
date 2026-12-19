@@ -1,6 +1,6 @@
-"""Edge to cloud: heartbeat, presigned uploads, event posts, and a disk spool.
+"""Edge to cloud: heartbeat and health report, presigned uploads, event posts, a disk spool.
 
-Everything the edge sends is small: JSON and three JPEGs per event. If the
+Everything the edge sends is small: JSON and a few JPEGs per event. If the
 API is unreachable the event stays in the spool and is retried with
 backoff, so a Wi-Fi outage delays sightings rather than losing them. The
 API key is read from an environment variable named in the config.
@@ -22,7 +22,12 @@ import httpx
 log = logging.getLogger(__name__)
 
 EVENT_IMAGES = ("plate.jpg", "face.jpg", "vehicle.jpg", "person.jpg", "frame.jpg", "annotated.jpg")
+MORE_IMAGES = ("vehicle-2.jpg", "vehicle-3.jpg", "vehicle-4.jpg")
+"""Further pictures a police vehicle event may carry (``edge.police.MORE_PICTURES``)."""
+UNPROCESSABLE = 422
 SENT_MARKER = ".sent"
+HEALTH_RETRY_S = 3600.0
+"""How long heartbeats go without a health report after the API refused one."""
 
 
 NEST_TIMEOUT_S = 90.0
@@ -140,9 +145,17 @@ class ApiClient:
         data = response.json()
         return data if isinstance(data, dict) else {}
 
-    def heartbeat(self, agent: dict[str, str], cameras: list[dict[str, object]]) -> None:
-        """Register cameras and mark the agent seen."""
-        self._post("/v1/agent/heartbeat", {"agent": agent, "cameras": cameras})
+    def heartbeat(
+        self,
+        agent: dict[str, str],
+        cameras: list[dict[str, object]],
+        health: dict[str, object] | None = None,
+    ) -> None:
+        """Register cameras, mark the agent seen, and report its health when given."""
+        body: dict[str, object] = {"agent": agent, "cameras": cameras}
+        if health is not None:
+            body["health"] = health
+        self._post("/v1/agent/heartbeat", body)
 
     def plates(self) -> dict[str, object]:
         """Hot lists and ignore entries decided in the UI."""
@@ -158,7 +171,11 @@ class ApiClient:
         return data if isinstance(data, dict) else {}
 
     def cameras(self) -> list[dict[str, object]]:
-        """The registry's view of this agent's cameras: id, enabled, source, config."""
+        """The registry's view of this agent's cameras: id, enabled, source, config.
+
+        Raises:
+            ApiError: If the request fails or the body holds no ``cameras`` list.
+        """
         try:
             response = self._client.get(f"{self.base_url}/v1/agent/cameras", headers=self._headers)
         except httpx.HTTPError as exc:
@@ -167,15 +184,24 @@ class ApiClient:
         if response.status_code >= 300:
             msg = f"/v1/agent/cameras: HTTP {response.status_code}"
             raise ApiError(msg)
-        data = response.json()
-        rows = data.get("cameras", []) if isinstance(data, dict) else []
+        try:
+            data = response.json()
+        except ValueError as exc:
+            msg = "/v1/agent/cameras: body is not JSON"
+            raise ApiError(msg) from exc
+        rows = data.get("cameras") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            # The edge stops cameras the list leaves out, so a body of the wrong
+            # shape must not read as "nothing is assigned here".
+            msg = "/v1/agent/cameras: no cameras list in the response"
+            raise ApiError(msg)
         return [row for row in rows if isinstance(row, dict)]
 
     def send_event(self, directory: Path) -> str:
         """Upload an event directory's images, then post its record.
 
         Args:
-            directory: Holds ``event.json`` and the three JPEGs.
+            directory: Holds ``event.json`` and its JPEGs.
 
         Returns:
             The event id.
@@ -185,15 +211,27 @@ class ApiClient:
         """
         record = json.loads((directory / "event.json").read_text(encoding="utf-8"))
         present = [name for name in EVENT_IMAGES if (directory / name).is_file()]
-        upload = self._post(
-            "/v1/agent/uploads",
-            {
-                "camera_id": record["camera_id"],
-                "event_id": record["event_id"],
-                "started_at": record["started_at"],
-                "files": present,
-            },
-        )
+        more = [name for name in MORE_IMAGES if (directory / name).is_file()]
+        request: dict[str, object] = {
+            "camera_id": record["camera_id"],
+            "event_id": record["event_id"],
+            "started_at": record["started_at"],
+            "files": present + more,
+        }
+        try:
+            upload = self._post("/v1/agent/uploads", request)
+        except ApiRejectedError as exc:
+            if exc.status != UNPROCESSABLE or not more:
+                raise
+            # An API older than the extra pictures refuses their names. The event
+            # goes with its best picture rather than waiting in the spool for good.
+            log.warning(
+                "the API refused the event's extra pictures; sending it without them",
+                extra={"event_id": record["event_id"], "pictures": more},
+            )
+            upload = self._post("/v1/agent/uploads", {**request, "files": present})
+            more = []
+        present += more
         urls = upload["urls"]
         assert isinstance(urls, dict)  # noqa: S101 - shape is set by the API contract
         for name in present:
@@ -306,6 +344,8 @@ class Uplink(threading.Thread):
             list so the agent can start, stop or add cameras.
         on_plates: Called after each heartbeat with the UI's hot lists and
             ignore entries.
+        health: Returns the health report each heartbeat carries
+            (``edge.health_report``), or ``None`` to send none that time.
         heartbeat_s: Seconds between heartbeats.
         backoff_max_s: Longest wait after repeated failures.
     """
@@ -319,8 +359,10 @@ class Uplink(threading.Thread):
         *,
         on_registry: Callable[[list[dict[str, object]]], None] | None = None,
         on_plates: Callable[[dict[str, object]], None] | None = None,
+        health: Callable[[], dict[str, object] | None] | None = None,
         heartbeat_s: float = 60.0,
         backoff_max_s: float = 60.0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__(name="uplink", daemon=True)
         self.client = client
@@ -329,6 +371,10 @@ class Uplink(threading.Thread):
         self._cameras = cameras
         self._on_registry = on_registry
         self._on_plates = on_plates
+        self._health = health
+        self._health_refused_at: float | None = None
+        """When an API that predates health reports last refused one."""
+        self._clock = clock
         self._heartbeat_s = heartbeat_s
         self._backoff_max = backoff_max_s
         self._stop = threading.Event()
@@ -382,9 +428,39 @@ class Uplink(threading.Thread):
                 self._sent += 1
             log.info("event sent", extra={"event_id": event_id, "pending": self.spool.pending()})
 
+    def _health_report(self) -> dict[str, object] | None:
+        """This heartbeat's health report, unless the API lately refused one."""
+        if self._health is None:
+            return None
+        refused = self._health_refused_at
+        if refused is not None and self._clock() - refused < HEALTH_RETRY_S:
+            return None
+        return self._health()
+
+    def _send_heartbeat(self) -> None:
+        """Send a heartbeat; if the API refuses its health report, send it again without.
+
+        An API older than the health report refuses the field it does not
+        know. The heartbeat then goes without one, and the report is tried
+        again after ``HEALTH_RETRY_S``, by when the API may have been updated.
+        """
+        cameras = self._cameras()
+        health = self._health_report()
+        try:
+            self.client.heartbeat(self._agent, cameras, health)
+        except ApiRejectedError as exc:
+            if health is None or exc.status != UNPROCESSABLE:
+                raise
+            self.client.heartbeat(self._agent, cameras)
+            self._health_refused_at = self._clock()
+            log.warning(
+                "the API refused the health report; heartbeats go without it for a while",
+                extra={"retry_in_s": HEALTH_RETRY_S},
+            )
+
     def _heartbeat(self) -> None:
         try:
-            self.client.heartbeat(self._agent, self._cameras())
+            self._send_heartbeat()
         except ApiRejectedError as exc:
             # The API is up but refused the heartbeat, perhaps over one camera
             # onboarded in the UI. Still read the registry: disabling that

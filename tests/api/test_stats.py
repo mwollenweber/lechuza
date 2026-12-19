@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
@@ -13,8 +14,64 @@ from fastapi import FastAPI
 from sqlalchemy.orm import Session
 
 from api import kept, localtime, stats
+from api.storage import event_key
 from tests.api.helpers import new_identity, seen
 from tests.api.test_agent_api import CAMERAS
+
+TWO_CAMERAS = [*CAMERAS, {**CAMERAS[0], "id": "side-alley", "name": "Side alley"}]
+
+
+def _police(  # pylint: disable=too-many-arguments
+    client: httpx.Client,
+    headers: dict[str, str],
+    days_ago: int,
+    *,
+    camera: str = "front-gate",
+    reason: str = "markings",
+    markings: tuple[str, ...] = ("NOPD",),
+    officer: bool = False,
+) -> str:
+    """Report a police vehicle with no plate, or an officer, at noon; returns its event id."""
+    at = datetime.now(tz=localtime.zone()).replace(hour=12, minute=0, second=0) - timedelta(
+        days=days_ago
+    )
+    event_id = str(uuid.uuid7())
+    subject = {"label": "person" if officer else "car", "confidence": 0.9, "box": {}}
+    verdict: dict[str, object] = {
+        "subject": "person" if officer else "vehicle",
+        "score": 0.9,
+        "reason": reason,
+        "markings": list(markings),
+        "reads": [{"text": word, "confidence": 0.9} for word in markings],
+        "person" if officer else "vehicle": subject,
+    }
+    if not officer:
+        verdict["lights"] = {"blue_peak": 0.01, "red_peak": 0.0, "samples": 6, "lit": True}
+    body = {
+        "event_id": event_id,
+        "camera_id": camera,
+        "kind": "officer" if officer else "vehicle",
+        "motion": "passing",
+        "track_id": 7,
+        "started_at": at.isoformat(),
+        "ended_at": (at + timedelta(seconds=4)).isoformat(),
+        "stream": "main",
+        "frame_seq": 88,
+        "hits": 6,
+        "plate": None,
+        "reads": [],
+        "police": verdict,
+        "model_versions": {"text_reader": "PP-OCRv6-small"},
+        "thresholds": {"min_text_confidence": 0.5},
+        "hotlist_hits": [],
+        "keys": {
+            name: event_key(camera, at, event_id, name)
+            for name in ("person.jpg" if officer else "vehicle.jpg", "frame.jpg", "annotated.jpg")
+        },
+    }
+    response = client.post("/v1/agent/events", json=body, headers=headers)
+    assert response.status_code == 201, response.text
+    return event_id
 
 
 def _number(page: str, key: str) -> int:
@@ -288,3 +345,74 @@ def test_a_failed_count_is_logged_and_the_page_says_to_try_again_until_it_is_due
     assert served.status_code == 200
     assert _number(served.text, "unique license plates") == 1
     assert counted == [7, 7]
+
+
+def test_stats_count_police_sightings_as_the_police_timeline_shows_them(
+    app: FastAPI, client: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": TWO_CAMERAS}, headers=agent_headers)
+    assert "No police vehicle or officer was logged" not in anon.get("/stats?days=7").text
+    seen(client, agent_headers, 0, plate="ABC123")
+    app.state.stats.clear()  # a sighting from the edge shows only at the next count
+    assert (
+        "No police vehicle or officer was logged in this range." in anon.get("/stats?days=7").text
+    )
+    app.state.stats.clear()
+
+    # Two marked cars and one with only its lights on, an officer, and a car from before the range.
+    _police(client, agent_headers, 0)
+    wrong = _police(client, agent_headers, 0, markings=("SHERIFF",))
+    _police(client, agent_headers, 1, camera="side-alley", reason="lights", markings=())
+    _police(client, agent_headers, 0, officer=True, markings=("POLICE", "NOPD"))
+    _police(client, agent_headers, 20)
+
+    text = anon.get("/stats?days=7").text
+    assert _number(text, "police sightings") == 4
+    assert _number(text, "sightings logged") == 1  # none of them has a plate or a face
+    assert "<b>4</b> police sightings on 2 cameras:" in text
+    assert "<b>3</b> vehicles and <b>1</b> officer." in text
+    assert '<tr><td>lettering read on it</td><td class="num">3</td></tr>' in text
+    assert '<tr><td>flashing blue lights</td><td class="num">1</td></tr>' in text
+    # A word counts once for each sighting it was read on.
+    assert '<tr><td class="mono">NOPD</td><td class="num">2</td></tr>' in text
+    assert '<tr><td class="mono">SHERIFF</td><td class="num">1</td></tr>' in text
+    assert 'href="/timeline?kind=police"' in text
+    assert _number(anon.get("/stats?days=30").text, "police sightings") == 5
+
+    # Labeled "not police", a sighting leaves the police timeline and, at the next count, the page.
+    client.post("/label", data={"event_id": wrong, "verdict": "not_police"}, follow_redirects=False)
+    app.state.stats.clear()
+    text = anon.get("/stats?days=7").text
+    assert _number(text, "police sightings") == 3
+    assert "SHERIFF" not in text
+    assert "<b>2</b> vehicles and <b>1</b> officer." in text
+
+
+def test_stats_list_each_cameras_share(
+    client: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": TWO_CAMERAS}, headers=agent_headers)
+    # One plate passes both cameras; the alley also sees a face and a police car.
+    for camera in ("front-gate", "front-gate", "side-alley"):
+        seen(client, agent_headers, 0, plate="ABC123", camera=camera)
+    seen(client, agent_headers, 1, plate="XYZ789")
+    seen(client, agent_headers, 0, face=True, camera="side-alley")
+    _police(client, agent_headers, 0, camera="side-alley")
+    noon = datetime.now(tz=localtime.zone()).strftime("%Y-%m-%d 12:00")
+
+    text = anon.get("/stats?days=7").text
+    rows = text.split("<h2>By camera</h2>")[1].split("</table>")[0]
+    cells = [
+        " ".join(row.split()).replace("> <", "><")
+        for row in rows.split("<tr>")[2:]  # after the header row
+    ]
+    num = '<td class="num">{}</td>'
+    gate = "".join(num.format(n) for n in (3, 0, 2, 0))
+    alley = "".join(num.format(n) for n in (2, 1, 1, 1))
+    # The busiest camera first; ABC123 counts once for each camera it passed.
+    assert cells[0].startswith(f'<td><a href="/camera/front-gate">Front gate</a></td>{gate}')
+    assert cells[1].startswith(f'<td><a href="/camera/side-alley">Side alley</a></td>{alley}')
+    assert f"<td>{noon}</td>" in cells[1]
+    assert _number(text, "unique license plates") == 2
+    # A visitor is told a camera's name and no more: not where it is.
+    assert "Eleonore at Camp" not in text

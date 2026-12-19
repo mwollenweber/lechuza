@@ -24,6 +24,9 @@ class Agent(Base):
     api_key_hash: Mapped[str] = mapped_column(String(64))
     version: Mapped[str] = mapped_column(String(64), default="")
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    health: Mapped[dict[str, object] | None] = mapped_column(JSON)
+    """The health report of the agent's last heartbeat that carried one (``AgentHealthIn``)."""
+    health_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -42,7 +45,8 @@ class Camera(Base):
     analytics_alpr: Mapped[bool] = mapped_column(Boolean, default=False)
     analytics_face: Mapped[bool] = mapped_column(Boolean, default=True)
     analytics_police: Mapped[bool] = mapped_column(Boolean, default=False)
-    """The edge reads lettering and lights on vehicles; set in the edge config file only."""
+    """The edge reads lettering and lights on vehicles. Set in the edge config file for
+    an edge camera, and in the UI for one onboarded there."""
     retention_days: Mapped[int] = mapped_column(Integer, default=30)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     """A disabled camera's streams are closed on the edge at the next heartbeat."""
@@ -59,6 +63,14 @@ class Camera(Base):
     main_stream: Mapped[str] = mapped_column(String(16), default="always")
     device_id: Mapped[str] = mapped_column(String(256), default="")
     """SDM device ID of a Nest camera; not a secret."""
+    video_id: Mapped[str] = mapped_column(String(16), default="")
+    """Video ID of a YouTube live stream, the ``v=`` part of its watch URL; public."""
+    max_height: Mapped[int] = mapped_column(Integer, default=1080)
+    """Tallest YouTube rendition the edge reads, in pixels."""
+    page: Mapped[str] = mapped_column(String(200), default="")
+    """Path of an EarthCam camera's page under www.earthcam.com; public."""
+    cam: Mapped[str] = mapped_column(String(64), default="")
+    """An EarthCam camera's name on its page, the ``?cam=`` of its link; public."""
     settings: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
     """Extra per-camera edge settings (zones, alpr, detection) as the edge config holds them."""
     face_cluster_unknowns: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -74,8 +86,34 @@ class Camera(Base):
     """Set once an admin deleted the camera: not listed or run, kept for its sightings."""
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
+    @property
+    def police_runs(self) -> bool:
+        """Whether the edge runs police detection on this camera, not only whether it is asked.
+
+        An edge camera's heartbeat reports what runs. A UI camera's row holds
+        the checkbox, and the edge turns a ticked box off by itself on a camera
+        that cannot run it (see ``CameraConfig`` in ``edge/config.py``): one
+        with detection off, or one whose police stream is the main stream while
+        the main stream is opened only on demand.
+        """
+        if not self.analytics_police or self.source != "ui":
+            return self.analytics_police
+        settings = dict(self.settings or {})
+        detection = settings.get("detection")
+        police = settings.get("police")
+        detection_on = (
+            not isinstance(detection, dict) or detection.get("enabled", True) is not False
+        )
+        stream = police.get("stream", "main") if isinstance(police, dict) else "main"
+        return detection_on and not (stream == "main" and self.main_stream != "always")
+
     def edge_config(self) -> dict[str, object]:
         """The camera as an entry of the edge config file, secrets by variable name only."""
+        analytics: dict[str, bool] = {"alpr": self.analytics_alpr, "face": self.analytics_face}
+        if not self.analytics_police:
+            # Left out when on, so the edge's own default applies: on, but off by itself
+            # on a camera that cannot run it rather than refusing the camera.
+            analytics["police"] = False
         base: dict[str, object] = {
             "id": self.id,
             "name": self.name,
@@ -83,7 +121,7 @@ class Camera(Base):
             "location": {"description": self.location, "lat": self.lat, "lon": self.lon},
             "retention_days": self.retention_days,
             "main_stream": self.main_stream,
-            "analytics": {"alpr": self.analytics_alpr, "face": self.analytics_face},
+            "analytics": analytics,
             **dict(self.settings or {}),
         }
         adapter = self.adapter or "dahua"
@@ -97,6 +135,10 @@ class Camera(Base):
             )
         elif adapter == "nest":
             base.update(device_id=self.device_id)
+        elif adapter == "youtube":
+            base.update(video_id=self.video_id, max_height=self.max_height)
+        elif adapter == "earthcam":
+            base.update(page=self.page, cam=self.cam)
         else:
             base.update(sub_url_env=self.sub_url_env, main_url_env=self.main_url_env or None)
         return base
@@ -135,6 +177,9 @@ class Event(Base):
     crop_s3_key: Mapped[str | None] = mapped_column(String(256))
     frame_s3_key: Mapped[str | None] = mapped_column(String(256))
     annotated_s3_key: Mapped[str | None] = mapped_column(String(256))
+    more_s3_keys: Mapped[dict[str, str]] = mapped_column(JSON, default=dict, server_default="{}")
+    """Further pictures of the same pass, by file name (``vehicle-2.jpg``): the other
+    views the edge kept of a police vehicle, best first by name."""
     model_versions: Mapped[dict[str, str]] = mapped_column(JSON)
     thresholds: Mapped[dict[str, float]] = mapped_column(JSON)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -167,6 +212,12 @@ class Event(Base):
     def label(self) -> Label | None:
         """The latest verdict, if any."""
         return self.labels[0] if self.labels else None
+
+    @property
+    def s3_keys(self) -> list[str]:
+        """Every object stored for the event; what deleting it must remove."""
+        own = (self.crop_s3_key, self.frame_s3_key, self.annotated_s3_key)
+        return [k for k in own if k] + list((self.more_s3_keys or {}).values())
 
 
 class PlateRead(Base):
@@ -219,7 +270,10 @@ class PoliceMatch(Base):
     lights, and ``plate`` when neither was seen but the sighting's plate is
     one an admin tagged ``police`` (set here, not by the edge; see
     ``api.police``). ``lsp_plate`` and ``public_plate`` are a plate the edge
-    read as a State Police or a public plate, with the legend as the
+    read as a State Police or a public plate, and ``fop_plate``,
+    ``officer_plate``, ``retired_plate``, ``fallen_plate`` and ``k9_plate``
+    one of the prestige plates for police officers and their supporters
+    (``vision.govplates.OFFICER_PLATES``), with the legend as the
     marking and the lines read on the plate in ``reads``. Nothing else
     makes one. ``appearance`` is on sightings
     from edges older than 2026-12-07, which let the appearance encoder's
@@ -313,6 +367,9 @@ class Identity(Base):
     """Every sighting of this person, now and later, is kept off the timelines."""
     notes: Mapped[str] = mapped_column(Text, default="")
     consent_note: Mapped[str] = mapped_column(String(256), default="")
+    enroll_note: Mapped[str] = mapped_column(String(256), default="")
+    """Why the worker last refused a photo for this identity (a child's face, or none
+    found); shown on its page, cleared when more photos are sent."""
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     """Auto identities expire with their embeddings; enrolled ones have no expiry."""
@@ -350,6 +407,9 @@ class Embedding(Base):
     model_version: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    age_checked: Mapped[bool] = mapped_column(Boolean, default=False)
+    """The face it was made from was checked for a child's (``api.facefilter``). Uploaded
+    photos from before that check are read again by the worker."""
 
     identity: Mapped[Identity] = relationship(back_populates="embeddings")
 
@@ -375,14 +435,19 @@ class FaceMatch(Base):
     hidden: Mapped[bool] = mapped_column(Boolean, default=False)
     """This one sighting is kept off the timelines (the person may still be shown)."""
     quality_reason: Mapped[str | None] = mapped_column(String(16))
-    """Why the picture is excluded for quality (``small``, ``blurry``, ``unclear`` or
-    ``no_face``); ``None`` when it is not. An excluded face is kept off the timelines
+    """Why the picture is excluded (``small``, ``blurry``, ``unclear``, ``no_face``, or
+    ``child`` when the face looks younger than ``FaceFilter.min_age``); ``None`` when
+    it is not. An excluded face is kept off the timelines
     and the identities page, and is listed for review at ``/faces/excluded``."""
-    quality: Mapped[dict[str, float]] = mapped_column(JSON, default=dict)
+    quality: Mapped[dict[str, float | None]] = mapped_column(JSON, default=dict)
     """What the quality filter measured: ``side``, ``sharpness`` and, once embedded,
-    ``embedding``. Empty for faces handled before the filter existed."""
+    ``embedding`` and ``age`` (estimated years; ``None`` if no face was found to
+    estimate it from). Empty for faces handled before the filter existed."""
     quality_override: Mapped[bool] = mapped_column(Boolean, default=False)
-    """An admin put this face back on the timeline; the filter leaves it alone."""
+    """An admin put this face back on the timeline; the quality limits leave it alone."""
+    age_override: Mapped[bool] = mapped_column(Boolean, default=False)
+    """An admin put back a face excluded as a child's: the age check leaves it alone.
+    Kept apart from ``quality_override``, which attaching by hand also sets."""
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     event: Mapped[Event] = relationship(back_populates="face")
@@ -410,11 +475,24 @@ class FaceFilter(Base):
     Daylight faces from the Backyard Nest measured 34 to 65 where the Dahua's
     clear faces score over 200, so the general limit hid every Nest sighting.
     """
+    earthcam_min_sharpness: Mapped[float] = mapped_column(Float, default=40.0)
+    """``min_sharpness`` for EarthCam cameras, whose compressed public streams are softer.
+
+    Faces kept from an EarthCam camera measured a median of about 26, and nine
+    in ten scored under 65, so the general limit hid nearly every one.
+    """
     min_embedding: Mapped[float] = mapped_column(Float, default=16.0)
     """Embedding length (see ``FaceEmbedder.embed_scored``) below which a face is too
     unclear, usually turned away or covered, to match or group."""
     exclude_no_face: Mapped[bool] = mapped_column(Boolean, default=True)
     """Also exclude crops in which the worker finds no face at all."""
+    min_age: Mapped[int] = mapped_column(Integer, default=18)
+    """Youngest estimated age a face may have; a younger one is taken to be a child's.
+
+    Applies even with the quality filter off, and to faces attached to an
+    identity: a child's face is detached and its exemplar dropped. 0 turns
+    it off. The estimate (``vision.faces``) is good to some years.
+    """
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )

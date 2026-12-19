@@ -84,9 +84,14 @@ def test_bad_id_is_rejected(tmp_path: Path) -> None:
         load_config(_write(tmp_path, text))
 
 
-def test_at_least_one_camera(tmp_path: Path) -> None:
+def test_at_least_one_camera_without_an_api(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="cameras"):
-        load_config(_write(tmp_path, "cameras: []\n"))
+        load_config(_write(tmp_path, "api: null\ncameras: []\n"))
+
+
+def test_with_an_api_the_cameras_may_all_come_from_the_ui(tmp_path: Path) -> None:
+    assert load_config(_write(tmp_path, "cameras: []\n")).cameras == []
+    assert load_config(_write(tmp_path, "agent: {name: site}\n")).cameras == []
 
 
 def test_top_level_must_be_mapping(tmp_path: Path) -> None:
@@ -203,13 +208,19 @@ def test_police_lights_are_strict_by_default_and_the_window_must_hold_the_swings
     assert lights.min_value == 200
     # The colour of a lamp, not of the sky in a windscreen; the same as vision.police.
     assert lights.min_saturation == LAMP_SATURATION == 150
-    assert (lights.min_blue_hue, lights.max_blue_hue) == LAMP_BLUE_HUE == (108, 135)
+    assert (lights.min_blue_hue, lights.max_blue_hue) == LAMP_BLUE_HUE == (108, 122)
     with pytest.raises(ValueError, match="max_blue_hue must be at least min_blue_hue"):
         LightsConfig(min_blue_hue=120, max_blue_hue=110)
     with pytest.raises(ValueError, match="min_blue_hue"):
         LightsConfig(min_blue_hue=180)
     assert lights.min_swings == 3
     assert lights.flash_window == 12
+    assert lights.min_bar_fraction == 0.2
+    assert lights.min_red_fraction == 0.05
+    assert LightsConfig(min_bar_fraction=0).min_bar_fraction == 0
+    assert lights.unless == ["UBER", "LYFT"]
+    assert LightsConfig(unless=[" uber ", "Uber", ""]).unless == ["uber"]
+    assert not LightsConfig(unless=[]).unless
     assert LightsConfig(min_swings=5, flash_window=6).flash_window == 6
     # Changes on consecutive frames fit a window as long as their count.
     assert LightsConfig(min_swings=12).flash_window == 12

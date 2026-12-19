@@ -13,12 +13,17 @@ out. That makes the plate counts a floor, like the face counts.
 Days and hours are those of the display timezone (``api.localtime``), so
 a day is a day on the camera's street. A UTC day turns over in the middle
 of the local evening and would split one evening's traffic in two.
+
+Police sightings are counted apart (``Police``), as the police timeline
+shows them to a visitor: a vehicle or an officer the edge judged police,
+and a face once an admin confirmed it. Many have no plate and no face, so
+they are in no other number on the page.
 """
 
 from __future__ import annotations
 
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, tzinfo
@@ -37,12 +42,19 @@ from sqlalchemy import (
     select,
     true,
 )
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from api import localtime
+from api import police as police_rules
+from api.facefilter import face_excluded
 from api.kept import Kept
-from api.models import Event, FaceMatch, Identity, PlateRead
-from api.queries import _face_hidden, _plate_hidden  # pyright: ignore[reportPrivateUsage]
+from api.models import Camera, Event, FaceMatch, Identity, PlateRead, PoliceMatch
+from api.queries import (
+    _face_hidden,  # pyright: ignore[reportPrivateUsage]
+    _hidden,  # pyright: ignore[reportPrivateUsage]
+    _not_a_plate,  # pyright: ignore[reportPrivateUsage]
+    _plate_hidden,  # pyright: ignore[reportPrivateUsage]
+)
 
 WINDOWS = (7, 30, 90, 365)
 """Day ranges offered on the page."""
@@ -52,6 +64,27 @@ FRESH_S = 60.0
 
 BUCKETS = ((1, 1), (2, 4), (5, 9), (10, 24), (25, None))
 """Sighting-count ranges for the "how often is each one seen" distribution."""
+
+POLICE_REASONS = {
+    "markings": "lettering read on it",
+    "lights": "flashing blue lights",
+    "plate": "a plate tagged police",
+    "lsp_plate": "a State Police plate",
+    "public_plate": "a public plate",
+    "fop_plate": "a Fraternal Order of Police plate",
+    "officer_plate": "a law enforcement officer plate",
+    "retired_plate": "a retired law officer plate",
+    "fallen_plate": "a fallen officer plate",
+    "k9_plate": "a K9 units supporter plate",
+    "uniform": "a uniform",
+    "tactical": "tactical gear",
+    "badge": "a badge",
+    "appearance": "looking like a police vehicle",
+}
+"""What each police verdict's reason (``api.models.PoliceMatch``) is called on the page."""
+
+TOP_MARKINGS = 10
+"""How many of the words read most often on police sightings are listed."""
 
 
 @dataclass(frozen=True)
@@ -93,6 +126,47 @@ class Tracked:
 
 
 @dataclass(frozen=True)
+class CameraCount:
+    """One camera's share of the range: what it logged, and when it last did."""
+
+    camera_id: str
+    name: str
+    deleted: bool
+    """An admin deleted the camera; its sightings are kept until they expire."""
+    sightings: int
+    faces: int
+    plates: int
+    police: int
+    last_seen: datetime | None
+
+
+@dataclass(frozen=True)
+class Police:
+    """The range's police sightings, as a visitor's police timeline lists them.
+
+    Left out, as there: a sighting an admin labeled "not police", a face no
+    admin has confirmed, and anything hidden. A face sighting repeats the
+    verdict on the officer it was found on, so one officer may be counted
+    as an officer and again as a face.
+    """
+
+    sightings: int = 0
+    vehicles: int = 0
+    officers: int = 0
+    faces: int = 0
+    """Faces an admin confirmed as police."""
+    cameras: int = 0
+    per_day: tuple[int, ...] = ()
+    """Sightings on each day of the range, oldest first."""
+    hours: tuple[int, ...] = (0,) * 24
+    """Sightings by hour of day in the display timezone, 0 to 23."""
+    reasons: tuple[tuple[str, int], ...] = ()
+    """What each verdict rested on, most common first."""
+    markings: tuple[tuple[str, int], ...] = ()
+    """The words read most often, each with the sightings it was read on."""
+
+
+@dataclass(frozen=True)
 class Stats:
     """Everything the stats page shows for one range of days."""
 
@@ -129,6 +203,9 @@ class Stats:
     """Reads of parked cars in the range, which no other number here includes."""
     zone: str = "UTC"
     """Short name of the timezone the days and hours are in, such as ``CST``."""
+    police: Police = Police()
+    per_camera: tuple[CameraCount, ...] = ()
+    """Every camera with a sighting in the range, the busiest first."""
 
     @property
     def recorded_days(self) -> int:
@@ -298,6 +375,94 @@ def _faces(session: Session, base: Select[tuple[()]]) -> tuple[Rows, Labels]:
     }
 
 
+def _police_shown() -> ColumnElement[bool]:
+    """True for a police sighting a visitor's police timeline lists (``api.queries.timeline``)."""
+    return (
+        not_(police_rules.labeled_not_police(faces=True))
+        & not_(police_rules.unconfirmed_face())
+        & not_(_hidden())
+        & not_(_not_a_plate())
+        & not_(face_excluded())
+    )
+
+
+def _police(  # pylint: disable=too-many-locals
+    session: Session, opens: datetime, closes: datetime, span: list[date], zone: tzinfo
+) -> tuple[Police, dict[str, tuple[int, datetime]]]:
+    """The range's police sightings, and each camera's count of them and its latest."""
+    # Under another name: the checks below ask about ``PoliceMatch`` in subqueries of
+    # their own, which would otherwise take this query's for theirs.
+    verdict = aliased(PoliceMatch)
+    rows = session.execute(
+        select(Event.started_at, Event.camera_id, verdict.subject, verdict.reason, verdict.markings)
+        .select_from(Event)
+        .join(verdict, verdict.event_id == Event.id)
+        .outerjoin(PlateRead, PlateRead.event_id == Event.id)
+        .where(Event.started_at >= opens, Event.started_at < closes, _police_shown())
+    ).all()
+    days: Counter[date] = Counter()
+    hours: Counter[int] = Counter()
+    subjects: Counter[str] = Counter()
+    reasons: Counter[str] = Counter()
+    markings: Counter[str] = Counter()
+    cameras: dict[str, tuple[int, datetime]] = {}
+    for at, camera, subject, reason, words in rows:
+        local = at.astimezone(zone)
+        days[local.date()] += 1
+        hours[local.hour] += 1
+        subjects[subject] += 1
+        reasons[POLICE_REASONS.get(reason, reason.replace("_", " "))] += 1
+        markings.update({" ".join(str(w).upper().split()) for w in words or []} - {""})
+        count, latest = cameras.get(camera, (0, at))
+        cameras[camera] = (count + 1, max(latest, at))
+    found = Police(
+        sightings=len(rows),
+        vehicles=subjects["vehicle"],
+        officers=subjects["person"],
+        faces=subjects["face"],
+        cameras=len(cameras),
+        per_day=tuple(days[d] for d in span),
+        hours=tuple(hours[h] for h in range(24)),
+        reasons=tuple(sorted(reasons.items(), key=lambda r: (-r[1], r[0]))),
+        markings=tuple(sorted(markings.items(), key=lambda m: (-m[1], m[0]))[:TOP_MARKINGS]),
+    )
+    return found, cameras
+
+
+def _per_camera(
+    session: Session,
+    counted: dict[str, tuple[int, int, int, datetime]],
+    police: dict[str, tuple[int, datetime]],
+) -> tuple[CameraCount, ...]:
+    """One row per camera with a counted sighting or a police sighting, the busiest first."""
+    ids = counted.keys() | police.keys()
+    known = {
+        cam_id: (name, deleted_at is not None)
+        for cam_id, name, deleted_at in session.execute(
+            select(Camera.id, Camera.name, Camera.deleted_at).where(Camera.id.in_(ids))
+        )
+    }
+    rows: list[CameraCount] = []
+    for cam_id in ids:
+        sightings, faces, plates, last = counted.get(cam_id, (0, 0, 0, None))
+        cars, last_police = police.get(cam_id, (0, None))
+        name, deleted = known.get(cam_id, ("", False))
+        rows.append(
+            CameraCount(
+                camera_id=cam_id,
+                name=name or cam_id,
+                deleted=deleted,
+                sightings=sightings,
+                faces=faces,
+                plates=plates,
+                police=cars,
+                last_seen=max((at for at in (last, last_police) if at is not None), default=None),
+            )
+        )
+    rows.sort(key=lambda c: (-c.sightings, -c.police, c.name))
+    return tuple(rows)
+
+
 def stats(  # pylint: disable=too-many-locals
     session: Session, days: int = 30, *, today: date | None = None, top: int = 15
 ) -> Stats:
@@ -323,9 +488,8 @@ def stats(  # pylint: disable=too-many-locals
         .join(_PLATE, true())
     )
     opens = datetime.combine(start, time(), tzinfo=zone)
-    in_range = on_file.where(Event.started_at >= opens).where(
-        Event.started_at < datetime.combine(end + timedelta(days=1), time(), tzinfo=zone)
-    )
+    closes = datetime.combine(end + timedelta(days=1), time(), tzinfo=zone)
+    in_range = on_file.where(Event.started_at >= opens).where(Event.started_at < closes)
     base = in_range.where(_counted_face() | _counted_plate())
     # Parked reads count toward the oldest sighting: see Stats.first_day.
     visible = _counted_face() | _visible_plate()
@@ -355,10 +519,20 @@ def stats(  # pylint: disable=too-many-locals
     ).one()
     top_plates, plate_counts, repeat_plates = _tracked(*_plates(session, base), top, zone)
     top_faces, face_counts, repeat_faces = _tracked(*_faces(session, base), top, zone)
+    span = [start + timedelta(n) for n in range(days)]
+    police, police_by_camera = _police(session, opens, closes, span, zone)
+    by_camera = {
+        str(cam): (int(n), int(f), int(p), last)
+        for cam, n, f, p, last in session.execute(
+            base.add_columns(
+                Event.camera_id, func.count(), face, plate, func.max(Event.started_at)
+            ).group_by(Event.camera_id)
+        )
+    }
     return Stats(
         start=start,
         end=end,
-        days=[per_day.get(d, Day(d, 0, 0, 0)) for d in (start + timedelta(n) for n in range(days))],
+        days=[per_day.get(d, Day(d, 0, 0, 0)) for d in span],
         sightings=int(total),
         faces=int(faces),
         plates=int(plates),
@@ -377,6 +551,8 @@ def stats(  # pylint: disable=too-many-locals
         first_day=start if full else oldest.astimezone(zone).date() if oldest else None,
         parked=int(parked or 0),
         zone=localtime.abbreviation(),
+        police=police,
+        per_camera=_per_camera(session, by_camera, police_by_camera),
     )
 
 
@@ -400,6 +576,8 @@ class StatsCache:
     administrator hides leaves the page at once. A change the face worker
     makes (attaching a face, merging two people) is not one of those: until
     the next count, the page may still link to a person merged away.
+    Nor is a verdict (``api.routes.ui._keeps_counts``): a sighting labeled
+    "not police" stays in the police counts until the next count.
 
     Args:
         fresh_s: Seconds a range's counts are served before they are counted again.

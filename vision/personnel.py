@@ -33,7 +33,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
-from typing import Final, Protocol
+from typing import ClassVar, Final, Protocol
 
 import numpy as np
 
@@ -251,6 +251,9 @@ def _path() -> deque[tuple[float, float, float, float, float]]:
 class TrackedPerson(TrackedVehicle):
     """One person across the frames they were visible in, with everything read on them."""
 
+    shots_kept: ClassVar[int] = 1
+    """An officer event carries one picture of the person."""
+
     looks: dict[str, deque[float]] = field(default_factory=_looks, repr=False)
     path: deque[tuple[float, float, float, float, float]] = field(default_factory=_path, repr=False)
     """``(captured_at, x1, y1, x2, y2)`` per observation, the box as fractions of the frame."""
@@ -277,6 +280,7 @@ class TrackedPerson(TrackedVehicle):
     def forget_pixels(self) -> None:
         """Drop the best crop and its frame; the path is all a finished track is kept for."""
         self._best = None
+        self._shots.clear()
 
     def covers(self, at: float, x: float, y: float) -> float | None:
         """How far a face at ``(x, y)`` at time ``at`` is from this person's head, if theirs.

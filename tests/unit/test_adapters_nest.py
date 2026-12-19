@@ -321,6 +321,11 @@ def test_capture_delivers_bgr_frames_and_stops_the_session() -> None:
         assert ok
         assert image.shape == (480, 640, 3)
         assert str(image.dtype) == "uint8"
+        # Release with a frame already queued: read() must still fail afterwards.
+        deadline = time.monotonic() + 10
+        while capture._frames.empty() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not capture._frames.empty()
         capture.release()
         assert not capture.isOpened()
         ok, _ = capture.read()

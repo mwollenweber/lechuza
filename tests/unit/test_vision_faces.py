@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 from numpy.typing import NDArray
 
 from vision.alpr import Box
@@ -10,6 +11,7 @@ from vision.faces import (
     FaceDetection,
     FaceDetector,
     FaceEmbedder,
+    InsightFaceBackend,
     RawFace,
     cosine_similarity,
     pad_crop,
@@ -178,3 +180,23 @@ def test_a_new_face_never_joins_the_track_of_one_that_just_left() -> None:
     assert len(finished) == 30
     assert all(t.hits == 3 for t in finished)
     assert all(t.first_box == t.last_box for t in finished)  # one face each, never two
+
+
+class _PackWithoutAgeModel:
+    """Stands in for insightface's FaceAnalysis when genderage.onnx is missing."""
+
+    def __init__(self, **_: object) -> None:
+        self.models = {"detection": object(), "recognition": object()}
+
+    def prepare(self, **_: object) -> None:
+        pass
+
+
+def test_the_worker_refuses_to_start_without_the_age_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    insightface_app = pytest.importorskip("insightface.app")
+    monkeypatch.setattr(insightface_app, "FaceAnalysis", _PackWithoutAgeModel)
+    with pytest.raises(RuntimeError, match="genderage"):
+        InsightFaceBackend(with_embedding=True)
+    InsightFaceBackend(with_embedding=False)  # the edge needs only the detector

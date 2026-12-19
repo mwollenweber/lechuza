@@ -308,3 +308,58 @@ def test_nest_cameras_have_a_sharpness_limit_of_their_own(
     # A Nest limit out of range is refused like the others.
     page = client.post("/faces/excluded/limits", data={**form, "nest_min_sharpness": "-5"})
     assert "Nest sharpness must be" in page.text
+
+
+def test_earthcam_cameras_have_a_sharpness_limit_of_their_own(
+    client: httpx.Client,
+    agent_headers: dict[str, str],
+    sessions: sessionmaker[Session],
+    jobs: FaceJobs,
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    blurred, status = _seen(client, agent_headers, jobs, _picture(100, smear=31))
+    assert status == "low_quality"
+    sharpness = _face(sessions, blurred).quality["sharpness"]
+    with sessions() as session:
+        limits = facefilter.face_filter(session)
+        assert limits.earthcam_min_sharpness == 40
+        assert facefilter.sharpness_limit(limits, "earthcam") == 40
+        assert facefilter.sharpness_limit(limits, "nest") == limits.nest_min_sharpness
+        assert facefilter.sharpness_limit(limits, "dahua") == limits.min_sharpness
+        limits.earthcam_min_sharpness = sharpness + 1
+        q = {"sharpness": sharpness}
+        assert facefilter.quality_verdict(limits, "pending", q, adapter="earthcam") == "blurry"
+        session.commit()
+
+    # Saving without the EarthCam field leaves it alone.
+    form = {"enabled": "true", "min_side": "64", "min_sharpness": "140", "min_embedding": "0.8"}
+
+    def save(**extra: str) -> int:
+        data = {**form, **extra}
+        return client.post("/faces/excluded/limits", data=data, follow_redirects=False).status_code
+
+    assert save() == 303
+    with sessions() as session:
+        assert facefilter.face_filter(session).earthcam_min_sharpness == sharpness + 1
+        session.execute(update(Camera).where(Camera.id == "front-gate").values(adapter="earthcam"))
+        session.commit()
+
+    # The page offers the field, and each row shows the limit that applied to it.
+    page = client.get("/faces/excluded").text
+    assert "Least sharpness, EarthCam" in page
+    assert f"(limit {sharpness + 1:g})" in page
+
+    # Lowered to half the picture's sharpness, the picture goes back to be matched.
+    assert save(earthcam_min_sharpness=f"{sharpness / 2:g}") == 303
+    with sessions() as session:
+        assert facefilter.face_filter(session).earthcam_min_sharpness == pytest.approx(
+            sharpness / 2, rel=1e-5
+        )
+    assert _face(sessions, blurred).status == "pending"
+    jobs.consolidate()
+    assert _face(sessions, blurred).quality_reason is None
+    assert _on(client, "/timeline", blurred)
+
+    # An EarthCam limit out of range is refused like the others.
+    page = client.post("/faces/excluded/limits", data={**form, "earthcam_min_sharpness": "-5"})
+    assert "EarthCam sharpness must be" in page.text

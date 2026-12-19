@@ -298,6 +298,30 @@ def test_errors_age_out() -> None:
     assert counter.count(600) == 0
 
 
+def test_a_standing_problem_counts_once_the_startup_grace_has_passed(tmp_path: Path) -> None:
+    # An agent with no cameras in its file and no registry read yet has no runner to check.
+    clock = Clock()
+    failures: list[str] = []
+    dog = Watchdog(
+        WD,
+        runners=list,
+        services=list,
+        standing=lambda: ["no cameras"],
+        health_path=tmp_path / HEALTH_FILE,
+        on_fail=failures.append,
+        errors=ErrorCounter(clock),
+        clock=clock,
+    )
+    dog.started_at = clock.now
+    assert not dog.check_once()
+    clock.now += WD.startup_grace_s + 1
+    assert dog.check_once()
+    assert failures == ["no cameras"]
+    report = read_health(tmp_path / HEALTH_FILE)
+    assert report is not None
+    assert (report.ok, report.problems) == (False, ["no cameras"])
+
+
 def test_agent_fails_and_wakes_wait_when_frames_never_arrive(tmp_path: Path) -> None:
     """End to end: a stream that never opens makes the running agent ask to exit."""
     cfg = EdgeConfig(

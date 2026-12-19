@@ -69,6 +69,7 @@ class NestCapture:
         self._frames: queue.Queue[Frame] = queue.Queue(maxsize=1)
         self._opened = threading.Event()
         self._done = threading.Event()
+        self._released = threading.Event()
         self._loop = asyncio.new_event_loop()
         self._task: asyncio.Task[None] | None = None
         self._thread = threading.Thread(
@@ -99,6 +100,8 @@ class NestCapture:
         timeout = self._read_timeout if self._got_frame else self._first_frame_timeout
         waited = 0.0
         while waited < timeout:
+            if self._released.is_set():
+                return False, None
             try:
                 image = self._frames.get(timeout=_POLL_S)
             except queue.Empty:
@@ -106,17 +109,27 @@ class NestCapture:
                     return False, None
                 waited += _POLL_S
                 continue
+            if self._released.is_set():
+                # The pump may queue one last frame while release() cancels it.
+                return False, None
             self._got_frame = True
             return True, image
         log.warning("no nest frame in %.0fs", timeout)
         return False, None
 
     def release(self) -> None:
-        """Stop the session and wait for the background thread to finish."""
+        """Stop the session and wait for the background thread to finish.
+
+        ``read()`` fails from here on, even for a frame queued before the
+        session stopped.
+        """
+        self._released.set()
         if not self._done.is_set():
             with contextlib.suppress(RuntimeError):  # the loop already closed
                 self._loop.call_soon_threadsafe(self._cancel)
         self._thread.join(timeout=15.0)
+        with contextlib.suppress(queue.Empty):
+            self._frames.get_nowait()
 
     # -- background thread ----------------------------------------------------
 

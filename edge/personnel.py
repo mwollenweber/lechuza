@@ -461,8 +461,19 @@ class PersonnelWorker(threading.Thread):
             unless=settings.unless,
             unless_before=settings.unless_before,
         )
+        height, width = image.shape[:2]
+        padding = settings.person_padding
+        region = person.box.expand(padding, width, height) if padding else person.box
+        b = person.box
         return PersonObservation(
-            detection=person, crop=cut, reads=reads, markings=markings, light=None, looks=looks
+            detection=person,
+            crop=cut,
+            reads=reads,
+            markings=markings,
+            light=None,
+            looks=looks,
+            # The picture is ranked by the person, not by the padding around them.
+            subject=Box(b.x1 - region.x1, b.y1 - region.y1, b.x2 - region.x1, b.y2 - region.y1),
         )
 
     def _read(

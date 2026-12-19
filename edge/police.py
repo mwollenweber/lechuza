@@ -7,7 +7,10 @@ on the roof, scores how much the crop looks like a police unit when the
 appearance signal is on (``vision.appearance``), and tracks the vehicle
 across frames. When a track ends the evidence is judged
 (``vision.police.judge``) and, for a police vehicle, one event is written
-with the best crop. Only a configured word read on the vehicle or flashing
+with the best crop and up to three more pictures of the pass. The best is
+the view in which the vehicle itself is sharpest, whole and largest
+(``vision.crops.subject_quality``), a frame the lettering was read in
+first. Only a configured word read on the vehicle or flashing
 blue lights make one; the appearance score is recorded on such an event as
 evidence and never makes one. A vehicle that is not police leaves no record.
 Everything stays local until the uplink sends it; with ``police.alert``
@@ -69,6 +72,8 @@ log = logging.getLogger(__name__)
 TextBackendFactory = Callable[[PoliceConfig], TextBackend]
 AppearanceBackendFactory = Callable[[PoliceConfig], AppearanceBackend | None]
 EVENT_FILES = ("vehicle.jpg", "frame.jpg", "annotated.jpg", "event.json")
+MORE_PICTURES = ("vehicle-2.jpg", "vehicle-3.jpg", "vehicle-4.jpg")
+"""File names of the other pictures kept of a pass, best first; ``vehicle.jpg`` is the best."""
 REASON_LABELS = {"lights": "POLICE lights"}
 """What the annotated frame says for a verdict without a read word."""
 
@@ -131,7 +136,11 @@ class PoliceEventStore:
         model_versions: dict[str, str],
         thresholds: dict[str, float],
     ) -> PoliceEvent:
-        """Persist a finished track as one vehicle event carrying the police verdict."""
+        """Persist a finished track as one vehicle event carrying the police verdict.
+
+        ``vehicle.jpg`` is the best view of the pass; up to three more, taken
+        at other moments of it, are written beside it (:data:`MORE_PICTURES`).
+        """
         best = track.best
         event_id = str(uuid.uuid7())
         directory = self.directory / event_id
@@ -145,6 +154,7 @@ class PoliceEventStore:
         )
         annotated = draw_box(best.frame, best.detection.box, label)
         (directory / "annotated.jpg").write_bytes(encode_jpeg(annotated, quality=85))
+        pictures = self._write_pictures(directory, track)
         record: dict[str, object] = {
             "event_id": event_id,
             "camera_id": self.camera_id,
@@ -156,6 +166,7 @@ class PoliceEventStore:
             "stream": stream,
             "frame_seq": best.seq,
             "hits": track.hits,
+            "pictures": pictures,
             "police": {
                 **verdict.to_dict(),
                 "reads": [
@@ -174,12 +185,34 @@ class PoliceEventStore:
                 track.ended_at + timedelta(days=self.retention_days).total_seconds()
             ),
             "hotlist_hits": [],
-            "files": {name: name for name in EVENT_FILES if name != "event.json"},
+            "files": {
+                name: name
+                for name in (*EVENT_FILES, *(str(p["file"]) for p in pictures[1:]))
+                if name != "event.json"
+            },
         }
         (directory / "event.json").write_text(json.dumps(record, indent=2))
         with self.events_file.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record) + "\n")
         return PoliceEvent(event_id=event_id, directory=directory, record=record)
+
+    @staticmethod
+    def _write_pictures(directory: Path, track: TrackedVehicle) -> list[dict[str, object]]:
+        """Write the other pictures kept of the pass; describe them all, the best first."""
+        best = track.best
+        shots = [("vehicle.jpg", best.seq, best.captured_at, best.quality)]
+        for name, shot in zip(MORE_PICTURES, track.alternates, strict=False):
+            (directory / name).write_bytes(encode_jpeg(shot.crop, quality=92))
+            shots.append((name, shot.seq, shot.captured_at, shot.quality))
+        return [
+            {
+                "file": name,
+                "frame_seq": seq,
+                "captured_at": _iso(captured_at),
+                "quality": round(quality, 2),
+            }
+            for name, seq, captured_at, quality in shots
+        ]
 
 
 class AlertCooldown:
@@ -391,6 +424,8 @@ class PoliceWorker(threading.Thread):
             "lights_min_samples": float(lights.min_samples),
             "lights_min_swings": float(lights.min_swings),
             "lights_flash_window": float(lights.flash_window),
+            "lights_min_bar_fraction": lights.min_bar_fraction,
+            "lights_min_red_fraction": lights.min_red_fraction,
         }
         if self._appearance is not None:
             limits["appearance_threshold"] = self.config.appearance.threshold
@@ -476,7 +511,9 @@ class PoliceWorker(threading.Thread):
         """Say so when the site's colour limits let through more than a lamp's blue.
 
         A site file copied from ``edge.example.yaml`` before 2026-12-07 sets
-        ``min_saturation: 110``, and a value in the file wins over the default.
+        ``min_saturation: 110``, and one copied before 2026-12-14 sets
+        ``max_blue_hue: 135``, which takes in the violet of a Lyft sign. A value
+        in the file wins over the default.
         """
         lights = self.config.lights
         floors = (
@@ -488,11 +525,13 @@ class PoliceWorker(threading.Thread):
             for name, value, default in floors
             if value < default
         }
+        if lights.max_blue_hue > LAMP_BLUE_HUE[1]:
+            loose["max_blue_hue"] = {"set": lights.max_blue_hue, "default": LAMP_BLUE_HUE[1]}
         if loose:
             log.warning(
                 "police.lights colour limits are looser than a lamp's blue: the sky mirrored "
-                "in glass can count as lights; take the settings out of the site's edge.yaml "
-                "to get the defaults",
+                "in glass or the violet of a Lyft sign can count as lights; take the settings "
+                "out of the site's edge.yaml to get the defaults",
                 extra={"camera": self.camera_id, "limits": loose},
             )
 
@@ -530,7 +569,12 @@ class PoliceWorker(threading.Thread):
         the vehicle itself count: a sign or a parked unit beside it is not
         its lettering.
         """
-        cut = crop(image, vehicle.box, self.config.vehicle_padding)
+        padding = self.config.vehicle_padding
+        height, width = image.shape[:2]
+        cut = crop(image, vehicle.box, padding)
+        region = vehicle.box.expand(padding, width, height) if padding else vehicle.box
+        b = vehicle.box
+        on_vehicle = Box(b.x1 - region.x1, b.y1 - region.y1, b.x2 - region.x1, b.y2 - region.y1)
         large_enough = min(vehicle.box.width, vehicle.box.height) >= self.config.min_vehicle_px
         # The roof band is measured on the box itself: the padding above it is
         # sky or background, and its share of the band changes as the box moves.
@@ -540,7 +584,7 @@ class PoliceWorker(threading.Thread):
         appearance: float | None = None
         reader = self._reader_backend
         if reader is not None and large_enough:
-            reads = self._read(reader, cut, vehicle.box, image.shape[1], image.shape[0])
+            reads = self._read(reader, cut, on_vehicle)
             with self._lock:
                 self._crops += 1
             if self._appearance is not None:
@@ -554,18 +598,13 @@ class PoliceWorker(threading.Thread):
             markings=find_markings(reads, self.config.markings),
             light=light,
             appearance=appearance,
+            subject=on_vehicle,
+            signs=find_markings(reads, self.config.lights.unless),
         )
 
-    def _read(
-        self, reader: TextBackend, cut: Frame, box: Box, width: int, height: int
-    ) -> list[TextRead]:
-        """Read the padded crop ``cut`` of ``box`` and keep the lines centred on the vehicle."""
-        padding = self.config.vehicle_padding
-        region = box.expand(padding, width, height) if padding else box.clamp(width, height)
+    def _read(self, reader: TextBackend, cut: Frame, on_vehicle: Box) -> list[TextRead]:
+        """Read the padded crop ``cut`` and keep the lines centred on ``on_vehicle`` in it."""
         shrunk = resize_to_width(cut, self.config.max_crop_width)
-        on_vehicle = Box(
-            box.x1 - region.x1, box.y1 - region.y1, box.x2 - region.x1, box.y2 - region.y1
-        )
         return reads_inside(reader.read(shrunk), on_vehicle, shrunk.shape[1] / max(1, cut.shape[1]))
 
     def light(self, body: Frame) -> LightSample:
@@ -643,6 +682,8 @@ class PoliceWorker(threading.Thread):
                 min_samples=lights.min_samples,
                 min_swings=lights.min_swings,
                 window=lights.flash_window,
+                min_bar_fraction=lights.min_bar_fraction,
+                min_red_fraction=lights.min_red_fraction,
             ),
             summarize_appearance(
                 track.appearance, threshold=looks.threshold, min_samples=looks.min_samples
@@ -651,6 +692,8 @@ class PoliceWorker(threading.Thread):
             else None,
             marked_frames=track.marked_frames,
             min_marked_frames=self.config.min_marking_frames,
+            signs=track.signs,
+            sign_frames=track.sign_frames,
         )
 
     def _write(self, finished: list[TrackedVehicle]) -> list[PoliceEvent]:
@@ -670,6 +713,33 @@ class PoliceWorker(threading.Thread):
                         "track_id": track.track_id,
                         "hits": track.hits,
                         "police": verdict.police,
+                        "lights": verdict.lights.to_dict(),
+                    },
+                )
+            if verdict.lights.flashing and not verdict.lights.beacon and not verdict.police:
+                # Flashing blue large enough to count, on a vehicle that read UBER or LYFT
+                # in at least min_marking_frames frames.
+                log.info(
+                    "blue went on and off on a vehicle that names a ride-hail service: not lights",
+                    extra={
+                        "camera": self.camera_id,
+                        "track_id": track.track_id,
+                        "hits": track.hits,
+                        "signs": [m.to_dict() for m in track.signs],
+                        "sign_frames": track.sign_frames,
+                        "lights": verdict.lights.to_dict(),
+                    },
+                )
+            if verdict.lights.beacon and not verdict.police:
+                # Blue strobed but stayed small with no red: the lit sign of a ride-hail
+                # car. A unit whose only lamp is small (a cart, a motorcycle) and whose
+                # lettering was not read lands here too, and this line is where to find it.
+                log.info(
+                    "small blue went on and off on a vehicle, with no red: a beacon, not lights",
+                    extra={
+                        "camera": self.camera_id,
+                        "track_id": track.track_id,
+                        "hits": track.hits,
                         "lights": verdict.lights.to_dict(),
                     },
                 )

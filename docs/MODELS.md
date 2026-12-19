@@ -30,10 +30,14 @@ detection plus OCR.
 | `det_10g.onnx` (SCRFD-10GF face detector, from the pack) | edge | insightface 2.1 | in the zip above | `5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91` | 16,923,827 B | non-commercial research only |
 | `w600k_r50.onnx` (ArcFace ResNet-50 embedder, from the pack) | worker | insightface 2.1 | in the zip above | `4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43` | 174,383,860 B | non-commercial research only |
 
-The pack also contains `1k3d68.onnx` (3D landmarks, `df5c06b8a0c12e422b2ed8947b8869faa4105387f199c477af038aa01f9a45cc`),
-`2d106det.onnx` (2D landmarks, `f001b856447c413801ef5c42091ed0cd516fcd21f2d6b79635b1e733a7109dbf`) and
-`genderage.onnx` (`4fde69b1c810857b88c64a335084f1c3fe8f01246c9a191b48c7bb756d6652fb`). The
-pipeline never loads them: no gender, age or landmark attributes are computed.
+The worker also loads `genderage.onnx` from the pack
+(`4fde69b1c810857b88c64a335084f1c3fe8f01246c9a191b48c7bb756d6652fb`) to
+estimate each face's age, so faces that look like children's are kept off
+the timeline and out of identities (`api.facefilter`, the "Youngest age"
+limit at `/faces/excluded`). The gender half of its output is never read.
+The pack also contains `1k3d68.onnx` (3D landmarks, `df5c06b8a0c12e422b2ed8947b8869faa4105387f199c477af038aa01f9a45cc`)
+and `2d106det.onnx` (2D landmarks, `f001b856447c413801ef5c42091ed0cd516fcd21f2d6b79635b1e733a7109dbf`);
+the pipeline never loads them.
 Cache: `~/.insightface/models/buffalo_l/`. Measured: SCRFD 35 ms on a
 600x1000 person crop, detection plus embedding 72 ms on a face crop, CPU.
 

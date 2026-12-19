@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
+from time import monotonic
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
@@ -16,9 +18,10 @@ from sqlalchemy.orm import Session, sessionmaker
 from api import about, admission, csrf, images, localtime
 from api.auth import bootstrap_agent
 from api.db import STATEMENT_TIMEOUT_MS, lane_sizes, make_engine, make_session_factory
+from api.health import RequestLog
 from api.jobs import JobQueue, NullQueue
 from api.nest import NestStore
-from api.routes import account, agent, stats, ui
+from api.routes import account, agent, health, stats, ui
 from api.settings import Settings
 from api.stats import StatsCache
 from api.storage import Storage
@@ -133,6 +136,25 @@ async def _admit(request: Request, handle: Callable[[Request], Awaitable[Respons
     return await visitor_images.send(request, image, gate)
 
 
+async def _timed(request: Request, handle: Callable[[Request], Awaitable[Response]]) -> Response:
+    """Run ``handle`` and file how long it took under the request's route (``api.health``).
+
+    The time runs from the request's arrival to its response's headers, any
+    wait for a slot included. The route is its template (``/plate/{raw}``),
+    so the log names no plate or person.
+    """
+    requests: RequestLog = request.app.state.requests
+    began = monotonic()
+    status = 500  # what an exception that escapes becomes
+    try:
+        response = await handle(request)
+        status = response.status_code
+        return response
+    finally:
+        route: str | None = getattr(request.scope.get("route"), "path", None)
+        requests.record(route, status, monotonic() - began)
+
+
 async def _with_session(
     request: Request, call_next: Callable[[Request], Awaitable[Response]]
 ) -> Response:
@@ -196,6 +218,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.login_throttle = LoginThrottle()
     application.state.about = about.FiguresCache()
     application.state.stats = StatsCache()
+    application.state.requests = RequestLog()
+    application.state.started_at = datetime.now(tz=UTC)
     application.state.nest = NestStore(settings.nest_secret_id, settings.aws_endpoint_url)
     application.state.jobs = (
         JobQueue(settings.face_queue, settings.aws_endpoint_url)
@@ -213,7 +237,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> Response:
         if request.url.path == "/healthz" or request.url.path.startswith("/static/"):
             return await call_next(request)  # no database; must answer while others queue
-        return await _admit(request, lambda req: _with_session(req, call_next))
+        return await _timed(
+            request, lambda req: _admit(req, lambda inner: _with_session(inner, call_next))
+        )
 
     _serve_browsers(application, storage, settings)
 
@@ -239,6 +265,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(account.admin_router)
     application.include_router(ui.router)
     application.include_router(stats.router)
+    application.include_router(health.router)
     return application
 
 
