@@ -33,7 +33,8 @@ if args[:1] == ["compose"]:
     rest = args[1:]
     if rest[:1] == ["ps"]:
         if "--status" in rest:
-            print(state["container"] if state["running"] else "")
+            status = rest[rest.index("--status") + 1]
+            print(state["container"] if state.get(status) else "")
         else:
             print(state["container"])
     elif rest[:1] == ["up"]:
@@ -273,6 +274,31 @@ def test_a_rollback_stopped_halfway_is_finished(site: Site) -> None:
     assert not (site.dir / ".pending").exists()
 
 
+def test_an_interrupted_check_of_an_image_that_keeps_restarting_rolls_back(site: Site) -> None:
+    # Docker reports a crash-looping container as restarting, not running.
+    (site.dir / ".pending").write_text(NEW + "\n")
+    site.state(running=False, restarting=True, running_image=NEW, pulled=NEW)
+    assert site.run("update.sh", "--auto").returncode == 1
+    assert "keeps restarting" in site.log()
+    assert site.ups() == [site.previous()]
+    assert (site.dir / ".hold").read_text().strip() == NEW
+    assert not (site.dir / ".pending").exists()
+
+
+def test_a_restarting_edge_that_no_run_started_is_left_alone(site: Site) -> None:
+    site.state(running=False, restarting=True, pulled=NEW)
+    assert site.run("update.sh", "--auto").returncode == 0
+    assert "not running" in site.log()
+    assert site.ups() == []
+
+    # Nor one that restarts on an image other than the one a run was checking.
+    (site.dir / ".pending").write_text(NEW + "\n")
+    assert site.run("update.sh", "--auto").returncode == 0
+    assert "dropping .pending" in site.log()
+    assert site.ups() == []
+    assert not any(c["args"][:2] == ["compose", "pull"] for c in site.calls())
+
+
 def test_a_stale_pending_mark_is_dropped(site: Site) -> None:
     # Someone put another image on the box since: the mark no longer applies.
     (site.dir / ".pending").write_text(NEW + "\n")
@@ -313,6 +339,44 @@ def test_a_second_run_waits_for_the_first(site: Site) -> None:
     assert site.calls() == []
     assert "another update is running" in site.log()
     assert (site.dir / ".autoupdate.lock").is_dir()  # not ours to remove
+
+
+def test_a_lock_left_by_a_run_that_is_gone_is_removed(site: Site) -> None:
+    # A reboot or a kill skips the trap: the lock stays, naming a run that is gone.
+    with subprocess.Popen(["/usr/bin/true"]) as gone:
+        gone.wait()
+    lock = site.dir / ".autoupdate.lock"
+    lock.mkdir()
+    (lock / "pid").write_text(f"{gone.pid}\n")
+    site.state(pulled=NEW, health=["healthy 0"])
+    assert site.run("update.sh", "--auto").returncode == 0, site.log()
+    assert "removing a stale lock" in site.log()
+    assert site.ups() == [None]
+    assert not lock.exists()
+
+
+def test_a_lock_held_by_a_running_update_is_kept(site: Site, tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "update.sh").write_text("#!/bin/sh\n/bin/sleep 30\n")
+    (other / "update.sh").chmod(0o755)
+    with subprocess.Popen([str(other / "update.sh")]) as holder:  # noqa: S603 - our own script
+        try:
+            lock = site.dir / ".autoupdate.lock"
+            lock.mkdir()
+            (lock / "pid").write_text(f"{holder.pid}\n")
+            site.state(pulled=NEW)
+            assert site.run("update.sh", "--auto").returncode == 0
+            assert site.calls() == []
+            assert "another update is running" in site.log()
+            assert (lock / "pid").exists()
+        finally:
+            holder.kill()
+
+
+def test_a_finished_run_leaves_no_lock(site: Site) -> None:
+    assert site.run("update.sh", "--auto").returncode == 0
+    assert not (site.dir / ".autoupdate.lock").exists()
 
 
 def test_autoupdate_on_and_off_edit_only_this_sites_cron_line(site: Site) -> None:

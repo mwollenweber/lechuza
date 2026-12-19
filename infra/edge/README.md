@@ -190,7 +190,8 @@ the run puts the previous image back and writes the new one's ID to
 run writes the new image's ID to `.pending` before it starts it, so a run
 stopped during the watch (a reboot, a power cut) does not leave an
 unchecked image in place: the next run watches it again for the full 9
-minutes, or finishes the rollback if it had already failed. A new
+minutes, or puts the previous image back if it had already failed or
+keeps restarting. A new
 image reaches every site within an hour of its release, while the box is
 awake.
 

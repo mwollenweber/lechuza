@@ -16,7 +16,8 @@
 # watchdog restart, and report healthy at the end. One that does not is
 # recorded in .hold and skipped until a newer one is published. A run that
 # is stopped while it watches (a reboot, a power cut) leaves .pending behind,
-# and the next run finishes the check. Each run appends to autoupdate.log.
+# and the next run finishes the check, or puts the previous image back if the
+# new one keeps restarting. Each run appends to autoupdate.log.
 set -eu
 cd "$(dirname "$0")"
 
@@ -86,11 +87,32 @@ if [ -f "$LOG" ] && [ "$(wc -l <"$LOG")" -gt "$LOG_KEEP" ]; then
 fi
 exec >>"$LOG" 2>&1
 
-# mkdir is atomic everywhere, flock is not on macOS. A lock older than two
-# hours is left over from a run that was killed.
+# mkdir is atomic everywhere, flock is not on macOS. The lock names the run
+# that holds it. A reboot or a kill skips the trap below and leaves the lock
+# behind: it is stale once that run is gone, so the next hourly run goes on to
+# check a .pending image, or, where ps cannot say, once it is two hours old.
+lock_stale() {
+  [ -n "$(find "$LOCK" -maxdepth 0 -mmin +120 2>/dev/null)" ] && return 0
+  holder="$(cat "$LOCK/pid" 2>/dev/null)" || return 1
+  case "$holder" in
+    "" | *[!0-9]*) return 1 ;;
+  esac
+  # Believe ps only if it finds this run. After a reboot another process can
+  # have the holder's number, so the holder counts only if it is an update.sh.
+  case "$(ps -p "$$" -o args= 2>/dev/null)" in
+    *update.sh*) ;;
+    *) return 1 ;;
+  esac
+  case "$(ps -p "$holder" -o args= 2>/dev/null)" in
+    *update.sh*) return 1 ;;
+  esac
+  return 0
+}
+
 if ! mkdir "$LOCK" 2>/dev/null; then
-  if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +120 2>/dev/null)" ]; then
+  if lock_stale; then
     say "removing a stale lock"
+    rm -f "$LOCK/pid"
     rmdir "$LOCK" 2>/dev/null || true
     mkdir "$LOCK" 2>/dev/null || { say "skip: another update holds the lock"; exit 0; }
   else
@@ -98,7 +120,8 @@ if ! mkdir "$LOCK" 2>/dev/null; then
     exit 0
   fi
 fi
-trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
+echo "$$" >"$LOCK/pid"
+trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null || true' EXIT
 
 if [ "$(val AUTOUPDATE .env)" = off ]; then
   say "skip: AUTOUPDATE=off in .env"
@@ -110,6 +133,15 @@ case "$image" in
 esac
 
 container="$(docker compose ps --status running --quiet edge)"
+# An image that exits as it starts is restarted by Docker over and over, and
+# is "restarting", not running, nearly all the time. If a run stopped while it
+# checked such an image, find it here so the check below can put the previous
+# image back. Without .pending a restarting edge is left alone, like a stopped one.
+looping=0
+if [ -z "$container" ] && [ -f "$PENDING" ]; then
+  container="$(docker compose ps --status restarting --quiet edge)"
+  looping=1
+fi
 if [ -z "$container" ]; then
   say "skip: the edge is not running; an automatic update never starts it"
   exit 0
@@ -162,11 +194,19 @@ if [ -f "$PENDING" ]; then
       say "rolling back: an earlier run failed $pending and stopped before the previous image was back"
       roll_back "$pending"
     fi
+    if [ "$looping" -eq 1 ]; then
+      say "rolling back: an earlier run stopped while it checked $pending, and it keeps restarting; it is held until a newer image is published"
+      roll_back "$pending"
+    fi
     say "an earlier run stopped while it checked $pending; checking it again"
     watch_new "$container" "$pending"
   fi
   say "dropping $PENDING: the edge runs $running, not $pending"
   rm -f "$PENDING"
+fi
+if [ "$looping" -eq 1 ]; then
+  say "skip: the edge is not running; an automatic update never starts it"
+  exit 0
 fi
 
 login
