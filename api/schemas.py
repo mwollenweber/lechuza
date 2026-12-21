@@ -731,6 +731,159 @@ class CameraDetailsForm(BaseModel):
         )
 
 
+MAX_ZONE_POINTS = 64
+"""Most vertices one zone polygon may have on the settings form."""
+
+MAX_EXCLUDE_ZONES = 16
+"""Most exclusion polygons a camera may have on the settings form."""
+
+
+def parse_polygon(text: str, what: str) -> list[list[float]]:
+    """A zone polygon typed as ``x,y`` pairs separated by spaces.
+
+    The rules are those of ``vision.zones.Zone``, which the API image does
+    not carry: at least three points, each a fraction of the frame.
+
+    Args:
+        text: For example ``0.1,0.2 0.9,0.2 0.9,0.8``.
+        what: The form field, to name in an error.
+
+    Returns:
+        The points in the order typed.
+
+    Raises:
+        ValueError: If the text is not such a polygon.
+    """
+    points: list[list[float]] = []
+    for pair in text.split():
+        try:
+            x, y = (float(part) for part in pair.split(","))
+        except ValueError:
+            msg = f"{what}: write each point as x,y with points separated by spaces"
+            raise ValueError(msg) from None
+        if not (0 <= x <= 1 and 0 <= y <= 1):
+            msg = f"{what}: points are fractions of the frame, between 0 and 1"
+            raise ValueError(msg)
+        points.append([x, y])
+    if len(points) < 3:
+        msg = f"{what}: a zone needs at least three points"
+        raise ValueError(msg)
+    if len(points) > MAX_ZONE_POINTS:
+        msg = f"{what}: a zone has at most {MAX_ZONE_POINTS} points"
+        raise ValueError(msg)
+    return points
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def show_polygon(points: object) -> str:
+    """A stored polygon as ``parse_polygon`` reads it; ``""`` for anything else."""
+    if not isinstance(points, list):
+        return ""
+    pairs: list[str] = []
+    for point in points:
+        if not (isinstance(point, list) and len(point) == 2 and all(map(_is_number, point))):
+            return ""
+        pairs.append(f"{point[0]:g},{point[1]:g}")
+    return " ".join(pairs)
+
+
+class CameraSettingsForm(BaseModel):
+    """Zones and detection settings of a camera onboarded in the UI.
+
+    They are kept in the camera's ``settings`` under ``zones`` and
+    ``detection``, as an entry of the edge config file holds them, and reach
+    the edge with the rest of the camera (``Camera.edge_config``). The limits
+    are those of ``ZonesConfig`` and ``DetectionConfig`` in ``edge/config.py``
+    or tighter, so the edge does not refuse what this form accepts.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    zones_include: list[list[float]] | None = None
+    zones_exclude: list[list[list[float]]] = Field(default_factory=list)
+    detection_enabled: bool = True
+    detection_stream: Literal["main", "sub"] = "sub"
+    detection_every_nth_frame: int = Field(default=5, ge=1, le=1000)
+    detection_min_confidence: float = Field(default=0.5, ge=0, le=1)
+    detection_presence_s: float = Field(default=2.0, gt=0, le=3600)
+    detection_parked_after_s: float = Field(default=20.0, gt=0, le=86400)
+
+    @classmethod
+    def blank(cls, settings: dict[str, object] | None = None) -> dict[str, str]:
+        """Form values to render: the stored settings, with the edge's defaults for the rest.
+
+        A stored value the form could not have written (a row edited by hand)
+        is shown as its default rather than failing the page.
+        """
+        stored = dict(settings or {})
+        zones = stored.get("zones")
+        zones = zones if isinstance(zones, dict) else {}
+        detection = stored.get("detection")
+        detection = detection if isinstance(detection, dict) else {}
+        exclude = zones.get("exclude")
+        lines = [show_polygon(p) for p in exclude] if isinstance(exclude, list) else []
+
+        def number(key: str, default: float) -> str:
+            value = detection.get(key, default)
+            return f"{value if _is_number(value) else default:g}"
+
+        return {
+            "zones_include": show_polygon(zones.get("include")),
+            "zones_exclude": "\n".join(line for line in lines if line),
+            "detection_enabled": "" if detection.get("enabled", True) is False else "1",
+            "detection_stream": "main" if detection.get("stream") == "main" else "sub",
+            "detection_every_nth_frame": number("every_nth_frame", 5),
+            "detection_min_confidence": number("min_confidence", 0.5),
+            "detection_presence_s": number("presence_s", 2.0),
+            "detection_parked_after_s": number("parked_after_s", 20.0),
+        }
+
+    @classmethod
+    def from_form(cls, raw: dict[str, str]) -> CameraSettingsForm:
+        """Parse urlencoded form fields; an empty zone means "none".
+
+        Raises:
+            ValueError: If a zone is not a polygon of fractions, or there are too many.
+        """
+        cleaned: dict[str, object] = {
+            k: v.strip() for k, v in raw.items() if k.startswith("detection_") and v.strip()
+        }
+        # A browser sends nothing for an unticked box.
+        cleaned["detection_enabled"] = raw.get("detection_enabled", "") in ("1", "on", "true")
+        include = raw.get("zones_include", "").strip()
+        if include:
+            cleaned["zones_include"] = parse_polygon(include, "zones_include")
+        lines = [line for line in raw.get("zones_exclude", "").splitlines() if line.strip()]
+        if len(lines) > MAX_EXCLUDE_ZONES:
+            msg = f"zones_exclude: at most {MAX_EXCLUDE_ZONES} zones"
+            raise ValueError(msg)
+        cleaned["zones_exclude"] = [parse_polygon(line, "zones_exclude") for line in lines]
+        return cls.model_validate(cleaned)
+
+    def zones(self) -> dict[str, object]:
+        """The ``zones`` entry of the edge config; empty when no zone is set."""
+        out: dict[str, object] = {}
+        if self.zones_include is not None:
+            out["include"] = self.zones_include
+        if self.zones_exclude:
+            out["exclude"] = self.zones_exclude
+        return out
+
+    def detection(self) -> dict[str, object]:
+        """The keys of the edge config's ``detection`` entry that this form sets."""
+        return {
+            "enabled": self.detection_enabled,
+            "stream": self.detection_stream,
+            "every_nth_frame": self.detection_every_nth_frame,
+            "min_confidence": self.detection_min_confidence,
+            "presence_s": self.detection_presence_s,
+            "parked_after_s": self.detection_parked_after_s,
+        }
+
+
 class HotlistOut(BaseModel):
     """A hot list assembled from plate rules."""
 

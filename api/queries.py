@@ -576,9 +576,109 @@ def update_camera(session: Session, camera_id: str, fields: dict[str, object]) -
     if camera.source != "ui":
         msg = "this camera is defined in its edge config file; edit it there"
         raise ValueError(msg)
+    detection = _detection(camera)
+    _check_detection(
+        enabled=detection.get("enabled", True) is not False,
+        stream=str(detection.get("stream", "sub")),
+        face=bool(fields.get("analytics_face", camera.analytics_face)),
+        main_stream=str(fields.get("main_stream", camera.main_stream)),
+        adapter=str(fields.get("adapter", camera.adapter) or "dahua"),
+    )
     for key, value in fields.items():
         if key != "id":
             setattr(camera, key, value)
+    return camera
+
+
+def _detection(camera: Camera) -> dict[str, object]:
+    """The ``detection`` entry of a camera's extra edge settings; empty if it has none."""
+    detection = dict(camera.settings or {}).get("detection")
+    return dict(detection) if isinstance(detection, dict) else {}
+
+
+SINGLE_STREAM_ADAPTERS = frozenset({"nest", "earthcam", "youtube"})
+"""Adapters whose cameras have one stream, read for main and sub alike (``CameraRunner.reader``)."""
+
+
+def _check_detection(
+    *, enabled: bool, stream: str, face: bool, main_stream: str, adapter: str
+) -> None:
+    """Refuse detection settings the edge would refuse, or could not run.
+
+    Face recognition with detection off: the edge refuses the camera
+    (``_CameraBase`` in ``edge/config.py``) and keeps it on its last good
+    settings, so the save would change nothing there and say nothing.
+
+    Detection on the main stream while the main stream opens only on
+    demand: the edge takes the camera, but its detector has frames only while
+    something else holds the main stream open (``CameraRunner.reader``), so
+    detection would mostly not run. A camera with a single stream reads it
+    for main and sub alike, so this does not apply to it.
+
+    Raises:
+        ValueError: Naming what to change first.
+    """
+    if face and not enabled:
+        msg = (
+            "detection: face recognition needs detection (faces are found in "
+            "person boxes); turn one on or the other off"
+        )
+        raise ValueError(msg)
+    if (
+        enabled
+        and stream == "main"
+        and main_stream != "always"
+        and adapter not in SINGLE_STREAM_ADAPTERS
+    ):
+        msg = "detection: its stream is main, so the main stream must be always open"
+        raise ValueError(msg)
+
+
+def update_camera_settings(
+    session: Session, camera_id: str, zones: dict[str, object], detection: dict[str, object]
+) -> Camera:
+    """Set the zones and detection settings of a camera onboarded in the UI.
+
+    The camera's other extra settings are kept, as are the keys of its
+    ``detection`` entry that ``detection`` does not name.
+
+    Args:
+        session: The request's session.
+        camera_id: The camera.
+        zones: The edge config's ``zones`` entry; empty removes it.
+        detection: Keys of the edge config's ``detection`` entry to set.
+
+    Returns:
+        The camera, changed.
+
+    Raises:
+        ValueError: If the camera does not exist, came from an edge config
+            file, or the edge would refuse or could not run these settings.
+    """
+    camera = session.scalar(
+        select(Camera).where(Camera.id == camera_id, Camera.deleted_at.is_(None)).with_for_update()
+    )
+    if camera is None:
+        msg = "unknown camera"
+        raise ValueError(msg)
+    if camera.source != "ui":
+        msg = "this camera is defined in its edge config file; edit it there"
+        raise ValueError(msg)
+    merged = {**_detection(camera), **detection}
+    _check_detection(
+        enabled=merged.get("enabled", True) is not False,
+        stream=str(merged.get("stream", "sub")),
+        face=camera.analytics_face,
+        main_stream=camera.main_stream,
+        adapter=camera.adapter or "dahua",
+    )
+    # A new mapping: a JSON column does not see a change made in place.
+    settings = {k: v for k, v in dict(camera.settings or {}).items() if k != "zones"}
+    if zones:
+        settings["zones"] = zones
+    settings["detection"] = merged
+    camera.settings = settings
+    camera.updated_at = datetime.now(tz=UTC)
     return camera
 
 

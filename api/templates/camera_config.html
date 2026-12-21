@@ -57,6 +57,37 @@
   {% if is_admin %}<div class="row"><button class="ok" type="submit">Save</button></div>{% endif %}
   <p class="stat">Changes reach the edge with its next heartbeat, and a running camera restarts with them; a new name or location alone does not restart it.</p>
 </form>
+{# Zones and detection settings are an admin's: nobody else is shown them, and the route refuses anyone else. #}
+{% if is_admin %}
+<form class="card onboard" method="post" action="/camera/{{ camera_obj.id }}/settings" id="settings">
+  <fieldset>
+    <legend>Zones</legend>
+    <label>Include zone <input type="text" name="zones_include" value="{{ settings_form.zones_include }}" placeholder="0.1,0.2 0.9,0.2 0.9,0.9 0.1,0.9"><small>One polygon; anything centred outside it is ignored. Empty means the whole frame.</small></label>
+    <label>Exclude zones <textarea name="zones_exclude" rows="3" placeholder="0,0 0.3,0 0.3,0.4 0,0.4">{{ settings_form.zones_exclude }}</textarea><small>One polygon a line; anything centred inside any is ignored.</small></label>
+    <small>A polygon is three or more points, each written x,y and separated by spaces. x and y are fractions of the frame: 0,0 is the top left and 1,1 the bottom right. The zones apply to plate reading, face recognition and police detection as well as to vehicle and person detection.</small>
+  </fieldset>
+  <fieldset>
+    <legend>Detection</legend>
+    <label class="check"><input type="checkbox" name="detection_enabled" value="1" {{ 'checked' if settings_form.detection_enabled in ('1', 'on', 'true') else '' }}> Detect vehicles and people (face recognition and police detection need it)</label>
+    <div class="row">
+      <label>Stream
+        <select name="detection_stream">
+          <option value="sub" {{ 'selected' if settings_form.detection_stream != 'main' else '' }}>sub</option>
+          <option value="main" {{ 'selected' if settings_form.detection_stream == 'main' else '' }}>main</option>
+        </select>
+      </label>
+      <label>Analyse one frame in <input type="text" name="detection_every_nth_frame" value="{{ settings_form.detection_every_nth_frame }}"></label>
+      <label>Minimum confidence, 0 to 1 <input type="text" name="detection_min_confidence" value="{{ settings_form.detection_min_confidence }}"></label>
+    </div>
+    <div class="row">
+      <label>Present for, seconds <input type="text" name="detection_presence_s" value="{{ settings_form.detection_presence_s }}"><small>after the last sighting</small></label>
+      <label>Parked after, seconds <input type="text" name="detection_parked_after_s" value="{{ settings_form.detection_parked_after_s }}"><small>standing still</small></label>
+    </div>
+  </fieldset>
+  <div class="row"><button class="ok" type="submit">Save zones and detection</button></div>
+  <p class="stat">These reach the edge with its next heartbeat, and a running camera restarts with them.</p>
+</form>
+{% endif %}
 {% else %}
 {% if is_admin and camera_obj.source != 'ui' %}
 <form class="card onboard" method="post" action="/camera/{{ camera_obj.id }}/config">
