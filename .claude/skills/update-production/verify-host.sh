@@ -8,7 +8,9 @@
 #   verify-host.sh PROD_CHECKOUT [IMAGE_TAG]
 #
 # PROD_CHECKOUT is a lechuza-prod checkout (for infra/aws/lib.sh and the
-# Terraform outputs). With IMAGE_TAG, the running digests must be the ones
+# Terraform outputs). A fresh clone has no Terraform state to read, so there
+# the outputs come from the copy infra/aws/github-vars.sh stored in the
+# repository (needs gh). With IMAGE_TAG, the running digests must be the ones
 # ECR holds for that tag. Prints PASS, WARN and FAIL lines and exits 1 if
 # any check failed.
 set -euo pipefail
@@ -17,6 +19,11 @@ set -euo pipefail
 # shellcheck source=/dev/null
 source "$1/infra/aws/lib.sh"
 tag="${2:-}"
+if [ -z "${LECHUZA_TF_OUTPUTS:-}" ] && [ ! -d "$1/infra/aws/terraform/.terraform" ]; then
+  LECHUZA_TF_OUTPUTS="$(cd "$1" && gh variable get LECHUZA_TF_OUTPUTS)" ||
+    die "$1 has no Terraform state and its repository's LECHUZA_TF_OUTPUTS variable could not be read"
+  export LECHUZA_TF_OUTPUTS
+fi
 tf_load region instance_id ecr_api ecr_worker ecr_caddy
 region="$(tf_out region)"
 
