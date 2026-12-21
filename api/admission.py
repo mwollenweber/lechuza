@@ -13,9 +13,11 @@ a queue that only grows.
 
 Per-address rates sit in front of the lanes and cost no database work:
 one on page requests, and one on agent requests that were refused for a
-bad key, so guessing keys cannot fill the edge's lane either. Two paths
+bad key, so guessing keys cannot fill the edge's lane either. Three paths
 spend from a tighter bucket as well. ``/search`` is the plate lookup, and
-nobody reading the site needs more than a search every few seconds. The
+nobody reading the site needs more than a search every few seconds.
+``/map/sightings`` is the map's lookup: it counts a period's sightings at
+every camera, and anyone may ask it, so it has a bucket of its own. The
 full-size frames (``frame.jpg``, ``annotated.jpg``, 2560x1440 from the
 front gate) are the bytes that cost money: anyone may view the site, so
 without a limit anyone could pull every frame out of S3 at the owner's
@@ -93,6 +95,11 @@ account may choose), and it re-fetches itself every five seconds."""
 SEARCH_BURST = 20
 SEARCH_PER_SECOND = 1 / 3
 """Searches per address: 20 at once, then one every three seconds."""
+
+MAP_BURST = 30
+MAP_PER_SECOND = 0.5
+"""Map lookups per address: 30 at once, then one every two seconds. The page
+asks once when it opens and once for each change of subject or period."""
 
 FRAME_BURST = 150
 FRAME_PER_SECOND = 1.0
@@ -258,6 +265,7 @@ class Gate:
         self._image_reads: dict[str, int] = {}
         self.ui_rate = RateLimiter(UI_BURST, UI_PER_SECOND)
         self.search_rate = RateLimiter(SEARCH_BURST, SEARCH_PER_SECOND)
+        self.map_rate = RateLimiter(MAP_BURST, MAP_PER_SECOND)
         self.frame_rate = RateLimiter(FRAME_BURST, FRAME_PER_SECOND)
         self.frames_everyone = RateLimiter(FRAMES_EVERYONE_BURST, FRAMES_EVERYONE_PER_SECOND)
         self.agent_denied = RateLimiter(AGENT_DENIED_BURST, AGENT_DENIED_PER_SECOND)
@@ -275,6 +283,8 @@ class Gate:
         """The tighter buckets a page request also spends from, with their keys."""
         if path == "/search":
             return [(self.search_rate, address)]
+        if path == "/map/sightings":
+            return [(self.map_rate, address)]
         if path.startswith("/img/") and path.rsplit("/", 1)[-1] in FULL_FRAMES:
             return self._frame_rates(address)
         return []

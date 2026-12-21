@@ -57,7 +57,11 @@ class Settings:
     """GA4 measurement ID (``G-...``) for visitors' pages; unset sends Google nothing."""
     map_style: str = "https://tiles.openfreemap.org/styles/dark"
     """MapLibre style of the map page's basemap. The default is OpenFreeMap's, which
-    needs no key; its host learns which area a signed-in account looked at."""
+    needs no key; its host learns which area whoever opened the map looked at."""
+    map_center: tuple[float, float] = (29.9511, -90.0715)
+    """Latitude and longitude the map page opens on: New Orleans. The map shows
+    this place until there are cameras to frame, and for good when none has
+    coordinates, so it never opens on an empty box."""
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -94,6 +98,7 @@ class Settings:
             timezone=os.environ.get("LECHUZA_TIMEZONE") or DEFAULT_ZONE,
             ga_measurement_id=ga_measurement_id(os.environ.get("LECHUZA_GA_ID", "")),
             map_style=map_style(os.environ.get("LECHUZA_MAP_STYLE", "")),
+            map_center=map_center(os.environ.get("LECHUZA_MAP_CENTER", "")),
         )
 
 
@@ -133,3 +138,22 @@ def map_style(value: str) -> str:
     if parts.scheme != "https" or not re.fullmatch(r"[A-Za-z0-9.-]+(:\d+)?", parts.netloc):
         raise ValueError(f"LECHUZA_MAP_STYLE must be an https:// URL, not {value!r}")
     return value
+
+
+def map_center(value: str) -> tuple[float, float]:
+    """Where the map page opens, or the default when unset: ``latitude,longitude`` in degrees.
+
+    Raises:
+        ValueError: If the value is not two numbers a map can be centred on.
+    """
+    value = value.strip()
+    if not value:
+        return Settings.map_center
+    try:
+        lat, lon = (float(part) for part in value.split(","))
+    except ValueError:
+        lat = lon = float("nan")
+    # A NaN fails both comparisons, so it is refused with the rest.
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise ValueError(f"LECHUZA_MAP_CENTER must be latitude,longitude in degrees, not {value!r}")
+    return lat, lon

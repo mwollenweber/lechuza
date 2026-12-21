@@ -2150,3 +2150,55 @@ plate's verdict comes off; a `vehicle` tag an admin added stays.
 Migration 0028 tags the stored police sightings that carry `police`, so an
 unconfirmed face, which carries none, gets none. Its downgrade takes off
 only the tags a verdict put on.
+
+## 2026-12-21 The map is always drawn, and visitors get it with approximate places
+
+The owner reported that the map did not work. In production it was an
+empty box: the page started MapLibre only once a camera with coordinates
+came back, and no camera had any, so nothing was ever drawn and the only
+explanation was a line under the form. The map now starts with the page
+and opens on `Settings.map_center` (`LECHUZA_MAP_CENTER`, New Orleans by
+default, as the owner asked), and says across its top when no camera has
+coordinates. Cameras still need a latitude and longitude to get a pin;
+that is set in the UI and is not something a deploy can do.
+
+The owner also asked for the map to be open to visitors. Until now a
+visitor was never told where a camera is, and a map does little else, so
+the owner was asked how: exact pins, a choice for each camera, or
+approximate ones. The owner chose approximate.
+
+- **A grid, not jitter.** A visitor's camera is drawn at the nearest point
+  of a grid 0.01 degrees apart (`api.mapview.grid_point`), about 1.1 km by
+  1 km at New Orleans, and the page draws that square. The point depends
+  on the camera's coordinates alone, so no number of requests narrows it;
+  random offsets would average out. The server does the rounding and
+  leaves the location text out: the exact place never reaches a visitor's
+  browser. Cameras in one square share a pin, since their points are the
+  same.
+- **What a visitor now learns.** Which square of about a kilometre each
+  camera with coordinates is in, and which cameras have none. That is
+  more than the city, which was all `HIDDEN_LOCATION` gave away, and the
+  published frames show the street: someone who compares them with street
+  imagery has a square to search where they had a city. A larger
+  `VISITOR_GRID` widens the square.
+- **As far back as a search.** The map answers where a plate was seen, as
+  the search does, so a visitor's reaches back `VISITOR_SEARCH_DAYS` and
+  is offered no longer preset. A longer period is cut, not refused.
+- **A bucket of its own.** `/map/sightings` counts a period's sightings at
+  every camera for anyone who asks, so it spends from a per-address bucket
+  apart from the page rate, as `/search` does (`api.admission`).
+- **No analytics on the map.** Its URL carries the plate in `q`, which
+  Google's site-search measurement reads on its own, so the page loads no
+  tag, like the search page.
+- **Two more hosts see visitors.** MapLibre comes from cdnjs and the
+  basemap from OpenFreeMap. Only accounts' browsers asked them before;
+  now any visitor's does when it opens the map. The about page names both
+  and says what each learns.
+
+Accounts see what they saw before, except that cameras at one point now
+share a pin there too. The page's script is tested under Node against a
+stand-in for MapLibre (`tests/unit/test_map_js.py`), the empty-box case
+first. A real browser drawing a real basemap is not part of CI; that was
+checked by hand in headless Chromium, as an admin and as a visitor, with
+MapLibre 5.6.0 from npm and a stand-in basemap, since the sandbox could
+reach neither cdnjs nor OpenFreeMap.

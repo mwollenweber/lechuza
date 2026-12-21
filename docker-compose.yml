@@ -90,6 +90,8 @@ services:
       LECHUZA_GA_ID: ${LECHUZA_GA_ID:-}
       # The map page's basemap (a MapLibre style URL); empty is OpenFreeMap's.
       LECHUZA_MAP_STYLE: ${LECHUZA_MAP_STYLE:-}
+      # Where the map opens, as latitude,longitude; empty is New Orleans.
+      LECHUZA_MAP_CENTER: ${LECHUZA_MAP_CENTER:-}
       # Secrets come from Secrets Manager (LocalStack here, AWS in production).
       LECHUZA_SECRETS_ID: lechuza/api
       LECHUZA_ADMIN_USER: ${LECHUZA_ADMIN_USER:-admin}

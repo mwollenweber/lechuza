@@ -35,7 +35,12 @@
   .seen p { margin:0 0 6px; color:var(--muted); font-size:13px; } .seen p b { color:var(--fg); }
   .seen ol { list-style:none; margin:0; padding:0; max-height:230px; overflow:auto; display:grid; gap:2px; font-size:13px; }
   .seen li { display:flex; justify-content:space-between; gap:12px; } .seen li span { color:var(--muted); white-space:nowrap; }
+  .seen section + section { margin-top:10px; padding-top:10px; border-top:1px solid var(--line); }
+  .seen.many { max-height:420px; overflow:auto; } .seen.many ol { max-height:110px; }
+  .seen .approx { margin:8px 0 0; }
   .map-notice { position:absolute; inset:0; display:grid; place-items:center; padding:24px; text-align:center; color:var(--muted); z-index:2; background:#0f1216; border-radius:10px; }
+  .map-banners { position:absolute; top:10px; left:10px; right:54px; display:grid; gap:6px; justify-items:start; z-index:2; pointer-events:none; }
+  .map-banner { background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:6px 10px; font-size:13px; }
   @media (max-width: 900px) { .mapview { grid-template-columns:1fr; } #map { height:60vh; } }
 </style>
 <div class="mapview">
@@ -67,6 +72,7 @@
         <label>From <input type="datetime-local" name="start"></label>
         <label>To <input type="datetime-local" name="end"></label>
         <span class="stat" id="map-zone"></span>
+        {% if reach_days %}<span class="stat">Only the last {{ reach_days }} days are shown{% if can_sign_in %}; <a href="/login?next={{ path | urlencode }}">sign in</a> to look further back{% endif %}.</span>{% endif %}
       </fieldset>
       <button type="submit" class="ok">Show on map</button>
     </form>
@@ -76,5 +82,5 @@
   <div id="map" role="application" aria-label="Map of where the sightings were logged"></div>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/5.6.0/maplibre-gl.min.js" integrity="sha384-/fkW0eF+JadmqTh/3DP/LoBDPsacir3SNbnZ8aD7sozuTkUVhgCNHPSBfJura3aL" crossorigin="anonymous"></script>
-<script src="/static/map.js" data-style="{{ map_style }}" data-days="{{ default_days }}"></script>
+<script src="/static/map.js" data-style="{{ map_style }}" data-lat="{{ map_center[0] }}" data-lon="{{ map_center[1] }}" data-days="{{ default_days }}" data-admin="{{ '1' if is_admin else '' }}"></script>
 {% endblock %}

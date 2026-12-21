@@ -17,8 +17,9 @@ listed:
   ``next`` (which holds the page a visitor came from) or an ``after`` (a
   sighting's ID) is never sent.
 
-Search pages load no tag at all, since Google's site-search measurement
-reads a ``q`` in the URL on its own.
+Search pages and the map load no tag at all, since Google's site-search
+measurement reads a ``q`` in the URL on its own: a search's is what was
+searched for, and the map's is the plate it was asked to show.
 """
 
 from __future__ import annotations
@@ -61,7 +62,7 @@ _QUERY = {"kind": frozenset(TIMELINE_KINDS), "show": frozenset(TIMELINE_SHOWS)}
 _CAMPAIGN = frozenset(
     {"utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "utm_id", "gclid"}
 )
-_NOT_COUNTED = frozenset({"/search"})
+_NOT_COUNTED = frozenset({"/search", "/map"})
 
 
 @dataclass(frozen=True)

@@ -37,6 +37,7 @@ VIEW_PAGES = [
     "/timeline",
     "/timeline?kind=person&show=all",
     "/search?q=995",
+    "/map",
     "/plate/995GX8",
     "/identities",
     "/cameras",
@@ -89,6 +90,7 @@ def test_anyone_can_view_without_signing_in(
         "/timeline",
         "/timeline?kind=vehicle",
         "/timeline?kind=person&show=all",
+        "/map",
         "/stats",
     ]
     assert "hot-list" not in anon.get("/plate/995GX8").text
