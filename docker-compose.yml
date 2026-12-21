@@ -88,6 +88,8 @@ services:
       S3_BUCKET: lechuza-crops
       PUBLIC_IMAGE_GB_PER_DAY: ${PUBLIC_IMAGE_GB_PER_DAY:-20}
       LECHUZA_GA_ID: ${LECHUZA_GA_ID:-}
+      # The map page's basemap (a MapLibre style URL); empty is OpenFreeMap's.
+      LECHUZA_MAP_STYLE: ${LECHUZA_MAP_STYLE:-}
       # Secrets come from Secrets Manager (LocalStack here, AWS in production).
       LECHUZA_SECRETS_ID: lechuza/api
       LECHUZA_ADMIN_USER: ${LECHUZA_ADMIN_USER:-admin}

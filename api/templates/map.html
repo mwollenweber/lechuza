@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block header %}
+  <span class="stat" id="map-total" aria-live="polite">loading</span>
+{% endblock %}
+{% block main %}
+{# MapLibre GL JS from the CDN, pinned by hash; only this page's Content-Security-Policy allows it (api/main.py). #}
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/5.6.0/maplibre-gl.min.css" integrity="sha384-GriUtmHM/C5kppqM+je9BCInk5YLY4k8/MEXQNSB9gE0BLi6af+iFZlypsIX+LE6" crossorigin="anonymous">
+<style>
+  .mapview { display:grid; grid-template-columns: 320px 1fr; gap:16px; align-items:start; }
+  .mapview form { display:grid; gap:12px; }
+  .mapview fieldset { border:1px solid var(--line); border-radius:8px; padding:8px 12px 12px; display:grid; gap:8px; margin:0; min-width:0; }
+  .mapview legend { color:var(--muted); padding:0 6px; font-size:13px; }
+  .mapview label { display:grid; gap:4px; font-size:14px; }
+  .mapview .choice { display:flex; flex-wrap:wrap; gap:6px; }
+  .mapview .choice button { padding:5px 11px; font-weight:400; }
+  .mapview .choice button[aria-pressed=true] { border-color:var(--accent); color:var(--accent); }
+  .mapview select, .mapview input[type=datetime-local] { width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--line); background:#0f1216; color:var(--fg); font:14px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .mapview input[type=text] { font-size:15px; letter-spacing:1px; }
+  .mapview [hidden] { display:none !important; }
+  #map { height:calc(100vh - 150px); min-height:420px; border-radius:10px; border:1px solid var(--line); background:#0f1216; position:relative; }
+  #map-places { list-style:none; margin:0; padding:0; display:grid; gap:2px; }
+  #map-places button { width:100%; display:flex; justify-content:space-between; gap:10px; text-align:left; font-weight:400; background:none; border-color:transparent; padding:6px 8px; }
+  #map-places button:hover { border-color:var(--line); background:#262c35; }
+  #map-places .none { color:var(--muted); }
+  #map-note { margin:0; }
+  .pin { border-radius:50%; display:grid; place-items:center; font:700 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; color:#0b0d10; border:2px solid #fff; box-shadow:0 2px 8px rgba(0,0,0,.6); cursor:pointer; }
+  .pin.plate { background:#58a6ff; } .pin.face { background:#d29922; } .pin.police { background:#f85149; color:#fff; }
+  .pin.unseen { background:transparent; border:2px solid var(--muted); box-shadow:none; }
+  .maplibregl-popup-content { background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:10px; padding:12px 14px; font:14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .maplibregl-popup-anchor-top .maplibregl-popup-tip, .maplibregl-popup-anchor-top-left .maplibregl-popup-tip, .maplibregl-popup-anchor-top-right .maplibregl-popup-tip { border-bottom-color:var(--line); }
+  .maplibregl-popup-anchor-bottom .maplibregl-popup-tip, .maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip, .maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip { border-top-color:var(--line); }
+  .maplibregl-popup-anchor-left .maplibregl-popup-tip { border-right-color:var(--line); } .maplibregl-popup-anchor-right .maplibregl-popup-tip { border-left-color:var(--line); }
+  .maplibregl-popup-close-button { color:var(--muted); font-size:18px; padding:2px 8px; border:0; background:none; }
+  .seen h3 { margin:0 18px 2px 0; font-size:15px; } .seen h3 a, .seen li a { color:var(--accent); text-decoration:none; }
+  .seen p { margin:0 0 6px; color:var(--muted); font-size:13px; } .seen p b { color:var(--fg); }
+  .seen ol { list-style:none; margin:0; padding:0; max-height:230px; overflow:auto; display:grid; gap:2px; font-size:13px; }
+  .seen li { display:flex; justify-content:space-between; gap:12px; } .seen li span { color:var(--muted); white-space:nowrap; }
+  .map-notice { position:absolute; inset:0; display:grid; place-items:center; padding:24px; text-align:center; color:var(--muted); z-index:2; background:#0f1216; border-radius:10px; }
+  @media (max-width: 900px) { .mapview { grid-template-columns:1fr; } #map { height:60vh; } }
+</style>
+<div class="mapview">
+  <section class="card">
+    <form id="map-form" autocomplete="off">
+      <fieldset>
+        <legend>Show</legend>
+        <div class="choice" id="map-subjects">
+          <button type="button" data-subject="plate" aria-pressed="true">Plates</button>
+          <button type="button" data-subject="face" aria-pressed="false">Faces</button>
+          <button type="button" data-subject="police" aria-pressed="false">Police</button>
+        </div>
+        <label data-for="plate">License plate
+          <input type="text" name="q" maxlength="32" placeholder="all plates" title="part of a plate; ? is one character, * any run" spellcheck="false">
+        </label>
+        <label data-for="face" hidden>Person
+          <select name="identity">
+            <option value="">all faces</option>
+            {% for id, label in people %}<option value="{{ id }}">{{ label }}</option>{% endfor %}
+          </select>
+        </label>
+        <p class="stat" data-for="police" id="map-police-note" hidden>Vehicles and people judged police, without those labeled not police.</p>
+      </fieldset>
+      <fieldset>
+        <legend>Period</legend>
+        <div class="choice" id="map-presets">
+          {% for n in presets %}<button type="button" data-days="{{ n }}" aria-pressed="{{ 'true' if n == default_days else 'false' }}">{{ '24 hours' if n == 1 else n ~ ' days' }}</button>{% endfor %}
+        </div>
+        <label>From <input type="datetime-local" name="start"></label>
+        <label>To <input type="datetime-local" name="end"></label>
+        <span class="stat" id="map-zone"></span>
+      </fieldset>
+      <button type="submit" class="ok">Show on map</button>
+    </form>
+    <p class="stat" id="map-note" role="status"></p>
+    <ul id="map-places" aria-label="Cameras, by sightings"></ul>
+  </section>
+  <div id="map" role="application" aria-label="Map of where the sightings were logged"></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/5.6.0/maplibre-gl.min.js" integrity="sha384-/fkW0eF+JadmqTh/3DP/LoBDPsacir3SNbnZ8aD7sozuTkUVhgCNHPSBfJura3aL" crossorigin="anonymous"></script>
+<script src="/static/map.js" data-style="{{ map_style }}" data-days="{{ default_days }}"></script>
+{% endblock %}

@@ -2,7 +2,7 @@
 {% from "_camera.html" import seen_by %}
 {% from "_tags.html" import chips, editor %}
 {% block main %}
-<h2>Plate <span class="mono">{{ text }}</span> <span class="stat">{% if normalized != text | tidy %}· <span title="O and 0, I and 1, and B and 8 look alike to the reader, so they are filed as the same character and a misread still lands on the same plate">filed as {{ normalized }}</span> {% endif %}· {{ sightings | length }} sighting{{ '' if sightings | length == 1 else 's' }}</span></h2>
+<h2>Plate <span class="mono">{{ text }}</span> <span class="stat">{% if normalized != text | tidy %}· <span title="O and 0, I and 1, and B and 8 look alike to the reader, so they are filed as the same character and a misread still lands on the same plate">filed as {{ normalized }}</span> {% endif %}· {{ sightings | length }} sighting{{ '' if sightings | length == 1 else 's' }}</span>{% if signed_in %}<a class="tile-link" href="/map?subject=plate&q={{ normalized }}&days=30">on the map</a>{% endif %}</h2>
 
 <section class="card actions">
   {% if signed_in %}

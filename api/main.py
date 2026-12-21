@@ -21,8 +21,8 @@ from api.db import STATEMENT_TIMEOUT_MS, lane_sizes, make_engine, make_session_f
 from api.health import RequestLog
 from api.jobs import JobQueue, NullQueue
 from api.nest import NestStore
-from api.routes import account, agent, health, stats, ui
-from api.settings import Settings
+from api.routes import account, agent, health, sightmap, stats, ui
+from api.settings import Settings, origin
 from api.stats import StatsCache
 from api.storage import Storage
 from api.throttle import LoginThrottle
@@ -40,22 +40,35 @@ _GA_HITS = (
 )
 
 
-def content_security_policy(image_origin: str, *, analytics: bool = False) -> str:
+# Where the map page loads MapLibre GL JS from (api/templates/map.html).
+MAP_LIBRARY = "https://cdnjs.cloudflare.com"
+
+
+def content_security_policy(
+    image_origin: str, *, analytics: bool = False, map_tiles: str | None = None
+) -> str:
     """Scripts from this site only; images from here and the bucket's presigned URLs.
 
     Styles may be inline (the templates use style attributes); nothing may
     frame the pages, and forms may post only back to this site. With
     ``analytics``, Google Analytics' loader may run and send its hits too.
+    With ``map_tiles``, the origin of the basemap, the page may also load
+    MapLibre from ``MAP_LIBRARY``, fetch the basemap's style, tiles, fonts
+    and icons, and run MapLibre's workers, which it starts from blob URLs.
     """
     ga_scripts = f" {_GA_SCRIPTS}" if analytics else ""
     ga_hits = f" {_GA_HITS}" if analytics else ""
+    library = f" {MAP_LIBRARY}" if map_tiles else ""
+    tiles = f" {map_tiles}" if map_tiles else ""
     return "; ".join(
         [
             "default-src 'self'",
-            f"script-src 'self'{ga_scripts}",
-            f"connect-src 'self'{ga_hits}",
-            "style-src 'self' 'unsafe-inline'",
-            f"img-src 'self' {image_origin}{ga_hits}",
+            f"script-src 'self'{ga_scripts}{library}",
+            f"connect-src 'self'{ga_hits}{tiles}",
+            f"style-src 'self' 'unsafe-inline'{library}",
+            f"img-src 'self' {image_origin}{ga_hits}{tiles}"
+            + (" data: blob:" if map_tiles else ""),
+            *(["worker-src blob:", "child-src blob:"] if map_tiles else []),
             "object-src 'none'",
             "base-uri 'none'",
             "form-action 'self'",
@@ -108,6 +121,10 @@ def _serve_browsers(application: FastAPI, storage: Storage, settings: Settings) 
     # so accounts' pages never allow scripts from Google's hosts.
     application.state.analytics_csp = content_security_policy(
         storage.public_origin(), analytics=True
+    )
+    # Only the map page (api.routes.sightmap), which is for signed-in accounts.
+    application.state.map_csp = content_security_policy(
+        storage.public_origin(), map_tiles=origin(settings.map_style)
     )
 
     @application.middleware("http")
@@ -265,6 +282,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(account.admin_router)
     application.include_router(ui.router)
     application.include_router(stats.router)
+    application.include_router(sightmap.router)
     application.include_router(health.router)
     return application
 
