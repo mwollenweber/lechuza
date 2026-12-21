@@ -188,7 +188,7 @@ def test_detection_on_the_main_stream_needs_it_always_open(
 
 
 def test_a_single_stream_camera_may_detect_on_main_with_main_on_demand(
-    app: FastAPI, client: httpx.Client, agent_headers: dict[str, str]
+    client: httpx.Client, agent_headers: dict[str, str]
 ) -> None:
     # A YouTube camera has one stream, read for main and sub alike.
     stream = {
