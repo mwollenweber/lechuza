@@ -36,7 +36,7 @@ from api.localtime import show as show_local
 from api.models import Camera, Event, Identity, User
 from api.nest import NestAccount, NestNotReadyError, NestStore, NestStoreError
 from api.routes.agent import get_jobs, get_nest, get_storage
-from api.schemas import CameraDetailsForm, CameraForm
+from api.schemas import CameraDetailsForm, CameraForm, CameraSettingsForm
 from api.storage import MORE_PICTURES, Storage
 from common.nest import auth as nest_auth
 from common.nest.http import HttpError
@@ -552,6 +552,7 @@ def camera_config(
         section="config",
         agents=queries.agents(session) if signed_in else [],
         form=_form_values(cam) if signed_in else CameraForm.blank(),
+        settings_form=_settings_values(request, cam),
         error="",
     )
 
@@ -583,6 +584,53 @@ async def camera_config_save(
             section="config",
             agents=queries.agents(session),
             form={**_form_values(cam), **raw, **CameraForm.flags(raw)},
+            settings_form=_settings_values(request, cam),
+            error=_explain(exc),
+        )
+    return RedirectResponse(f"/camera/{camera_id}/config", status_code=303)
+
+
+def _settings_values(request: Request, cam: Camera) -> dict[str, str]:
+    """A camera's zones and detection settings for the settings form; an admin's page only."""
+    user = users.current_user(request)
+    if user is None or user.role != "admin":
+        return {}
+    return CameraSettingsForm.blank(cam.settings)
+
+
+@router.post("/camera/{camera_id}/settings", response_model=None)
+async def camera_settings_save(
+    request: Request,
+    camera_id: str,
+    session: Session = Depends(get_session),  # noqa: B008
+    _admin: User = Depends(users.require_admin),  # noqa: B008
+) -> Response:
+    """Save the zones and detection settings of a UI-onboarded camera. Admins only.
+
+    The router already keeps every write to admins; the dependency here
+    says so for this route by itself, whatever the router comes to allow.
+    """
+    cam = _camera_or_404(session, camera_id)
+    raw = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
+    try:
+        form = CameraSettingsForm.from_form(raw)
+        queries.update_camera_settings(session, camera_id, form.zones(), form.detection())
+    except (ValidationError, ValueError) as exc:
+        return _page(
+            request,
+            session,
+            "camera_config.html",
+            title=f"{cam.name or cam.id}: configuration",
+            camera_obj=cam,
+            section="config",
+            agents=queries.agents(session),
+            form=_form_values(cam),
+            # As submitted, an unticked box included, so nothing typed is lost.
+            settings_form={
+                **CameraSettingsForm.blank(cam.settings),
+                **raw,
+                "detection_enabled": raw.get("detection_enabled", ""),
+            },
             error=_explain(exc),
         )
     return RedirectResponse(f"/camera/{camera_id}/config", status_code=303)

@@ -576,9 +576,90 @@ def update_camera(session: Session, camera_id: str, fields: dict[str, object]) -
     if camera.source != "ui":
         msg = "this camera is defined in its edge config file; edit it there"
         raise ValueError(msg)
+    detection = _detection(camera)
+    _check_detection(
+        enabled=detection.get("enabled", True) is not False,
+        stream=str(detection.get("stream", "sub")),
+        face=bool(fields.get("analytics_face", camera.analytics_face)),
+        main_stream=str(fields.get("main_stream", camera.main_stream)),
+    )
     for key, value in fields.items():
         if key != "id":
             setattr(camera, key, value)
+    return camera
+
+
+def _detection(camera: Camera) -> dict[str, object]:
+    """The ``detection`` entry of a camera's extra edge settings; empty if it has none."""
+    detection = dict(camera.settings or {}).get("detection")
+    return dict(detection) if isinstance(detection, dict) else {}
+
+
+def _check_detection(*, enabled: bool, stream: str, face: bool, main_stream: str) -> None:
+    """Refuse settings the edge would refuse, or could not run.
+
+    The edge keeps a camera on its last good settings when it refuses new
+    ones (``_CameraBase`` in ``edge/config.py``), so a save that went through
+    here would change nothing there and say nothing.
+
+    Raises:
+        ValueError: Naming what to change first.
+    """
+    if face and not enabled:
+        msg = (
+            "detection: face recognition needs detection (faces are found in "
+            "person boxes); turn one on or the other off"
+        )
+        raise ValueError(msg)
+    if enabled and stream == "main" and main_stream != "always":
+        msg = "detection: its stream is main, so the main stream must be always open"
+        raise ValueError(msg)
+
+
+def update_camera_settings(
+    session: Session, camera_id: str, zones: dict[str, object], detection: dict[str, object]
+) -> Camera:
+    """Set the zones and detection settings of a camera onboarded in the UI.
+
+    The camera's other extra settings are kept, as are the keys of its
+    ``detection`` entry that ``detection`` does not name.
+
+    Args:
+        session: The request's session.
+        camera_id: The camera.
+        zones: The edge config's ``zones`` entry; empty removes it.
+        detection: Keys of the edge config's ``detection`` entry to set.
+
+    Returns:
+        The camera, changed.
+
+    Raises:
+        ValueError: If the camera does not exist, came from an edge config
+            file, or could not run with these settings.
+    """
+    camera = session.scalar(
+        select(Camera).where(Camera.id == camera_id, Camera.deleted_at.is_(None)).with_for_update()
+    )
+    if camera is None:
+        msg = "unknown camera"
+        raise ValueError(msg)
+    if camera.source != "ui":
+        msg = "this camera is defined in its edge config file; edit it there"
+        raise ValueError(msg)
+    merged = {**_detection(camera), **detection}
+    _check_detection(
+        enabled=merged.get("enabled", True) is not False,
+        stream=str(merged.get("stream", "sub")),
+        face=camera.analytics_face,
+        main_stream=camera.main_stream,
+    )
+    # A new mapping: a JSON column does not see a change made in place.
+    settings = {k: v for k, v in dict(camera.settings or {}).items() if k != "zones"}
+    if zones:
+        settings["zones"] = zones
+    settings["detection"] = merged
+    camera.settings = settings
+    camera.updated_at = datetime.now(tz=UTC)
     return camera
 
 
