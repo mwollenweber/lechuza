@@ -72,7 +72,7 @@ def test_the_identities_page_shows_local_time(
 
 
 def test_search_groups_sightings_by_local_day(
-    client: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
+    client: httpx.Client, agent_headers: dict[str, str]
 ) -> None:
     client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
     # 23:40 and 00:20 UTC are 17:40 and 18:20 on one New Orleans evening.
@@ -83,7 +83,8 @@ def test_search_groups_sightings_by_local_day(
             started_at=at.isoformat(),
             ended_at=(at + timedelta(seconds=3)).isoformat(),
         )
-    page = anon.get("/search", params={"q": "995GXB"}).text
+    # Signed in: a visitor's search reaches back only 30 days, and these dates are fixed.
+    page = client.get("/search", params={"q": "995GXB"}).text
     assert page.count('<h3 class="day">') == 1
     assert '<h3 class="day">Thursday 2026-11-05</h3>' in page
 

@@ -253,7 +253,10 @@ def test_a_signed_in_account_chooses_the_page_size(
     monkeypatch.setattr(queries, "PAGE_SIZE", 1)
     monkeypatch.setattr(queries, "PAGE_SIZES", (1, 2, 3))
     anon.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
-    ids = [_post_event(anon, agent_headers) for _ in range(3)]
+    # Recent, since a visitor's search reaches back only 30 days.
+    at = datetime.now(tz=UTC).replace(microsecond=0) - timedelta(days=1)
+    when = {"started_at": at.isoformat(), "ended_at": (at + timedelta(seconds=3)).isoformat()}
+    ids = [_post_event(anon, agent_headers, **when) for _ in range(3)]
     views = ("/timeline", "/camera/front-gate", "/search?q=995")
     first = viewer.get("/timeline").text
     assert _cards(first) == ids[2:]

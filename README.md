@@ -55,6 +55,19 @@ the `admin` or `user` role (users are view-only for now). From a shell:
 `docker compose exec api python -m api.users add <name> --role admin`
 (also `passwd`, `role`, `delete`, `list`).
 
+The map (`/map`) is for signed-in accounts too, since it draws every camera
+at its coordinates. It shows where a license plate, a person or the police
+were seen over a period you choose (the last 24 hours, 7, 30 or 90 days, or
+any From and To): one pin for each camera, sized by how many matching
+sightings it logged, with the newest of them listed in the pin's popup. A
+camera needs a latitude and longitude (its configuration page, or the edge
+config file) to be drawn; sightings at one without them are counted and
+named beside the map. The map is drawn by MapLibre GL JS, loaded from
+cdnjs, over OpenFreeMap's basemap, the stack the Retina camera map uses;
+set `LECHUZA_MAP_STYLE` to another MapLibre style URL to change the basemap.
+The basemap's host sees which area an account looked at, and nothing about
+the sightings.
+
 Open http://127.0.0.1:8001/. A visitor gets the explanation page (also at
 `/about`): what the site is, what it has collected and what it keeps. A
 signed-in account gets the navigation page, with the timeline, search,

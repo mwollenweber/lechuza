@@ -14,6 +14,7 @@ import logging
 import re
 import uuid
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -363,6 +364,10 @@ def timeline(  # pylint: disable=too-many-arguments
     )
 
 
+VISITOR_SEARCH_DAYS = 30
+"""How far back a visitor's search reaches; a signed-in account's has no limit."""
+
+
 @router.get("/search", response_class=HTMLResponse)
 def search(
     request: Request,
@@ -370,11 +375,17 @@ def search(
     after: str = "",
     session: Session = Depends(get_session),  # noqa: B008
 ) -> HTMLResponse:
-    """A page of the sightings matching a plate (partial, wildcard or one off), name or tag."""
+    """A page of the sightings matching a plate (partial, wildcard or one off), name or tag.
+
+    A visitor's search covers only the last ``VISITOR_SEARCH_DAYS`` days; an
+    account's covers everything.
+    """
     q = q.strip()[:32]
     start = _after(session, after)
     size = _page_size(request)
-    rows = finder.matching(session, q, limit=size + 1, before=start) if q else []
+    signed_in = users.current_user(request) is not None
+    since = None if signed_in else datetime.now(tz=UTC) - timedelta(days=VISITOR_SEARCH_DAYS)
+    rows = finder.matching(session, q, limit=size + 1, before=start, since=since) if q else []
     return _page(
         request,
         session,
@@ -383,6 +394,7 @@ def search(
         camera=None,
         show="all",
         query=q,
+        search_days=None if signed_in else VISITOR_SEARCH_DAYS,
         matched=finder.match_reasons(rows[:size], q),
         **_one_page(request, rows, f"/search?{urlencode({'q': q})}", start),
     )

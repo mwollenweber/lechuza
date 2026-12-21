@@ -39,7 +39,7 @@
 {% endblock %}
 {% block main %}
 {% if query %}<h2>{% if newest or older %}Sightings{% else %}{{ events | length }} sighting{{ '' if events | length == 1 else 's' }}{% endif %} matching <span class="mono">{{ query }}</span>{% if newest or older %} <span class="stat">· {{ events | length }} on this page</span>{% endif %}</h2>
-<div class="meta">Plates match on any part of the best read or a frame read, <span class="mono">?</span> for one character and <span class="mono">*</span> for any run, or with one character wrong; people match on name, nickname or tag.</div>{% endif %}
+<div class="meta">Plates match on any part of the best read or a frame read, <span class="mono">?</span> for one character and <span class="mono">*</span> for any run, or with one character wrong; people match on name, nickname or tag.{% if search_days %} Only the last {{ search_days }} days are searched{% if can_sign_in %}; <a href="/login?next={{ path | urlencode }}">sign in</a> to search further back{% endif %}.{% endif %}</div>{% endif %}
 {% if not events %}<div class="empty">{% if query %}Nothing matches.{% else %}No events to show.{% endif %}</div>{% endif %}
 {% for ev in events %}
 {% if query and (loop.first or (ev.started_at | local('%Y-%m-%d')) != (loop.previtem.started_at | local('%Y-%m-%d'))) %}<h3 class="day">{{ ev.started_at | local('%A %Y-%m-%d') }}</h3>{% endif %}

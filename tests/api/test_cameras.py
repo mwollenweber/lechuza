@@ -535,11 +535,12 @@ def test_camera_views_navbar_and_config(
     # The navbar has one cameras entry with a dropdown, not a link per camera.
     nav = home.split("<nav>")[1].split("</nav>")[0]
     links = [a.split('"')[0] for a in nav.split('href="')[1:]]
-    assert links[:7] == [
+    assert links[:8] == [
         "/about",
         "/timeline",
         "/timeline?kind=vehicle",
         "/timeline?kind=person&show=all",
+        "/map",
         "/hits",
         "/stats",
         "/plates",

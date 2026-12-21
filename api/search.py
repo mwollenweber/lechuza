@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 
 from sqlalchemy import ColumnElement, exists, func, not_, or_, select
 from sqlalchemy.orm import Session
@@ -56,7 +57,11 @@ def _like(pattern: str, value: str) -> bool:
 
 
 def matching(
-    session: Session, query: str, limit: int = PAGE_SIZE, before: Event | None = None
+    session: Session,
+    query: str,
+    limit: int = PAGE_SIZE,
+    before: Event | None = None,
+    since: datetime | None = None,
 ) -> list[Event]:
     """One page of the sightings that match the query, newest first.
 
@@ -64,7 +69,8 @@ def matching(
     the normalized query, with ``?`` and ``*`` wildcards, or the query with one
     character wrong. A face matches on its person's name or nicknames, and any
     sighting matches on a tag on it, its plate or its person. Hidden plates and
-    faces are left out. ``before`` is the last sighting of the previous page.
+    faces are left out. ``before`` is the last sighting of the previous page;
+    ``since``, when given, leaves out sightings that started before it.
     """
     terms = SearchTerms.parse(query)
     conditions: list[ColumnElement[bool]] = []
@@ -104,6 +110,8 @@ def matching(
         .where(or_(*conditions))
         .where(not_(_hidden()))
     )
+    if since is not None:
+        stmt = stmt.where(Event.started_at >= since)
     return newest_first(session, stmt, before, limit)
 
 

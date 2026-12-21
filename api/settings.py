@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from api.localtime import DEFAULT_ZONE
 from common.secrets import load_secrets_into_env
@@ -54,6 +55,9 @@ class Settings:
     """IANA name of the zone the pages show times in and the stats count days in."""
     ga_measurement_id: str | None = None
     """GA4 measurement ID (``G-...``) for visitors' pages; unset sends Google nothing."""
+    map_style: str = "https://tiles.openfreemap.org/styles/dark"
+    """MapLibre style of the map page's basemap. The default is OpenFreeMap's, which
+    needs no key; its host learns which area a signed-in account looked at."""
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -89,6 +93,7 @@ class Settings:
             public_image_gb_per_day=float(os.environ.get("PUBLIC_IMAGE_GB_PER_DAY", "20")),
             timezone=os.environ.get("LECHUZA_TIMEZONE") or DEFAULT_ZONE,
             ga_measurement_id=ga_measurement_id(os.environ.get("LECHUZA_GA_ID", "")),
+            map_style=map_style(os.environ.get("LECHUZA_MAP_STYLE", "")),
         )
 
 
@@ -106,4 +111,25 @@ def ga_measurement_id(value: str) -> str | None:
         return None
     if not _GA_ID.match(value):
         raise ValueError(f"LECHUZA_GA_ID must look like G-XXXXXXXXXX, not {value!r}")
+    return value
+
+
+def origin(url: str) -> str:
+    """The scheme and host of ``url``, as a Content-Security-Policy source."""
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def map_style(value: str) -> str:
+    """The basemap's style URL, or the default when unset; anything but HTTPS is refused.
+
+    The URL is written into the map page and its origin into that page's
+    Content-Security-Policy, so it must be a plain ``https://host/path``.
+    """
+    value = value.strip()
+    if not value:
+        return Settings.map_style
+    parts = urlsplit(value)
+    if parts.scheme != "https" or not re.fullmatch(r"[A-Za-z0-9.-]+(:\d+)?", parts.netloc):
+        raise ValueError(f"LECHUZA_MAP_STYLE must be an https:// URL, not {value!r}")
     return value
