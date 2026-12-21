@@ -6,6 +6,7 @@ import uuid
 
 import httpx
 
+from tests.api.helpers import seen
 from tests.api.test_agent_api import CAMERAS, EVENT
 from tests.api.test_faces import _person_event
 from tests.api.test_plate_rules import _post
@@ -75,3 +76,21 @@ def test_search_returns_a_timeline_of_every_kind_of_match(
 
     assert "Nothing matches" in search("zzz")
     assert "Nothing matches" in search("*?")
+
+
+def test_a_visitor_searches_only_the_last_30_days(
+    client: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    recent = seen(client, agent_headers, 2, plate="QRS4567")
+    old = seen(client, agent_headers, 45, plate="QRS4567")
+
+    visitor = anon.get("/search", params={"q": "QRS4567"}).text
+    assert recent in visitor
+    assert old not in visitor
+    assert "Only the last 30 days are searched" in visitor
+
+    account = client.get("/search", params={"q": "QRS4567"}).text
+    assert recent in account
+    assert old in account
+    assert "Only the last 30 days" not in account

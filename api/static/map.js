@@ -15,7 +15,7 @@
   const NOUNS = { plate: 'plate sighting', face: 'face sighting', police: 'police sighting' };
 
   // What is asked for. `days` is a preset; null once From or To was typed.
-  const state = { subject: 'plate', days: Number(tag.dataset.days) || 7 };
+  const state = { subject: 'plate', days: Number(tag.dataset.days) || 7, exact: false };
   let map = null;
   let pins = [];
   let shown = []; // where the pins being framed are, as [lon, lat]
@@ -51,7 +51,9 @@
   // A link can say what to show: /map?subject=face&identity=<id>&days=30.
   function readLink() {
     const link = new URLSearchParams(location.search);
-    if (link.get('subject') in NOUNS) state.subject = link.get('subject');
+    if (Object.hasOwn(NOUNS, link.get('subject') || '')) state.subject = link.get('subject');
+    // From a plate's page: that whole plate only, until the box is edited.
+    state.exact = link.get('exact') === '1';
     form.elements.q.value = link.get('q') || '';
     if (link.get('identity')) form.elements.identity.value = link.get('identity');
     if (link.get('start') || link.get('end')) {
@@ -66,7 +68,10 @@
   function request() {
     const params = new URLSearchParams({ subject: state.subject });
     const q = form.elements.q.value.trim();
-    if (state.subject === 'plate' && q) params.set('q', q);
+    if (state.subject === 'plate' && q) {
+      params.set('q', q);
+      if (state.exact) params.set('exact', '1');
+    }
     if (state.subject === 'face' && form.elements.identity.value) {
       params.set('identity', form.elements.identity.value);
     }
@@ -280,6 +285,9 @@
       showPreset();
     });
   }
+  form.elements.q.addEventListener('input', () => {
+    state.exact = false;
+  });
   form.elements.identity.addEventListener('change', load);
   form.addEventListener('submit', (event) => {
     event.preventDefault();

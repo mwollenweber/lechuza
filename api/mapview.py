@@ -13,7 +13,8 @@ Three subjects can be asked for:
   contain it, in the best read or in any frame read on the track, with
   ``?`` and ``*`` wildcards as in the search box. Reads that are one
   character off are not matched here: on a map, two cars mixed together
-  read as one car in two places.
+  read as one car in two places. With ``exact``, only the sightings whose
+  best read is that plate, as the plate's own page lists them.
 - ``face``: face sightings. One person's by ``identity``, or those of the
   people whose name or nicknames contain the query.
 - ``police``: sightings with a police verdict, without those labeled a
@@ -39,6 +40,7 @@ from api.facefilter import face_excluded
 from api.models import Camera, Event, FaceMatch, Identity, PlateRead, PoliceMatch
 from api.queries import _frame_reads, _hidden, _not_a_plate
 from api.search import SearchTerms
+from vision.plates import normalize_plate
 
 SUBJECTS = ("plate", "face", "police")
 """What the map can show; any other ``subject`` is read as ``plate``."""
@@ -47,6 +49,9 @@ PRESETS = (1, 7, 30, 90)
 """The periods offered as buttons, in days back from now."""
 
 DEFAULT_DAYS = 7
+
+MAX_DAYS = 366
+"""The longest period that can be typed in: a wider one scans too much for one page."""
 
 RECENT = 12
 """Sightings listed for one camera, newest first; the count covers them all."""
@@ -100,7 +105,8 @@ def period(
         The period, with timezone-aware bounds.
 
     Raises:
-        ValueError: If a bound cannot be read, or the period ends before it starts.
+        ValueError: If a bound cannot be read, the period ends before it
+            starts, or it is longer than ``MAX_DAYS``.
     """
     current = now or datetime.now(tz=localtime.zone())
     if start or end:
@@ -112,11 +118,14 @@ def period(
     if begin >= finish:
         msg = "the period ends before it starts"
         raise ValueError(msg)
+    if finish - begin > timedelta(days=MAX_DAYS):
+        msg = f"the period is longer than {MAX_DAYS} days"
+        raise ValueError(msg)
     return Period(begin, finish)
 
 
 def _subject(
-    subject: str, query: str, identity_id: uuid.UUID | None, *, admin: bool
+    subject: str, query: str, identity_id: uuid.UUID | None, *, admin: bool, exact: bool
 ) -> list[ColumnElement[bool]]:
     """The conditions that pick one subject's sightings."""
     if subject == "police":
@@ -143,7 +152,9 @@ def _subject(
             )
         return found
     found = [PlateRead.event_id.is_not(None)]
-    if query:
+    if query and exact:
+        found.append(PlateRead.normalized == normalize_plate(query))
+    elif query:
         pattern = SearchTerms.parse(query).plate
         if pattern is None:
             return [false()]  # nothing a plate could contain, such as "**"
@@ -224,6 +235,7 @@ def sightings(  # pylint: disable=too-many-arguments,too-many-locals
     identity_id: uuid.UUID | None = None,
     span: Period,
     admin: bool = False,
+    exact: bool = False,
 ) -> dict[str, object]:
     """Where the subject was seen in ``span``, as GeoJSON with one point for each camera.
 
@@ -234,6 +246,7 @@ def sightings(  # pylint: disable=too-many-arguments,too-many-locals
         identity_id: For ``face``, the one person to show; takes the place of ``query``.
         span: The period to count sightings in.
         admin: The viewer is an admin, who sees unconfirmed police faces too.
+        exact: For ``plate``, match the whole plate in the best read only.
 
     Returns:
         A ``FeatureCollection``. Every camera that has coordinates is a
@@ -243,7 +256,7 @@ def sightings(  # pylint: disable=too-many-arguments,too-many-locals
         and ``unplaced`` lists the cameras without coordinates that logged some.
     """
     conditions = [
-        *_subject(subject, query, identity_id, admin=admin),
+        *_subject(subject, query, identity_id, admin=admin, exact=exact),
         Event.started_at >= span.start,
         Event.started_at < span.end,
     ]
@@ -293,6 +306,7 @@ def sightings(  # pylint: disable=too-many-arguments,too-many-locals
     return {
         "type": "FeatureCollection",
         "subject": subject,
+        "exact": exact,
         "start": span.start.astimezone(localtime.zone()).strftime(INPUT_FORMAT),
         "end": span.end.astimezone(localtime.zone()).strftime(INPUT_FORMAT),
         "zone": localtime.abbreviation(span.end),
@@ -303,11 +317,30 @@ def sightings(  # pylint: disable=too-many-arguments,too-many-locals
     }
 
 
-def people(session: Session) -> list[tuple[str, str]]:
-    """Everyone the map can be narrowed to, as (id, label): named people first, by name.
+def _person_label(person: Identity) -> str:
+    """How the dropdown names a person: the label, and the nicknames if any."""
+    return f"{person.label} \u201c{person.nicknames}\u201d" if person.nicknames else person.label
 
-    Hidden people are left out: their sightings are not on the map.
+
+def people(session: Session, also: uuid.UUID | None = None) -> list[tuple[str, str]]:
+    """The people the dropdown offers, as (id, label): named ones first, by name.
+
+    Only people with a name or a nickname are listed; the faces nobody has
+    named would grow the list without end. One of those is still reachable
+    by link (``/map?subject=face&identity=<id>``, from the person's page):
+    ``also`` adds it. Hidden people are left out: their sightings are not on
+    the map.
     """
-    known = session.scalars(select(Identity).where(not_(Identity.hidden))).all()
+    known = session.scalars(
+        select(Identity).where(
+            not_(Identity.hidden),
+            or_(
+                func.coalesce(Identity.first_name, "") != "",
+                func.coalesce(Identity.last_name, "") != "",
+                func.coalesce(Identity.nicknames, "") != "",
+                Identity.id == also if also is not None else false(),
+            ),
+        )
+    ).all()
     ordered = sorted(known, key=lambda person: (not person.name, person.label.lower()))
-    return [(str(person.id), person.label) for person in ordered]
+    return [(str(person.id), _person_label(person)) for person in ordered]

@@ -54,6 +54,13 @@ def test_a_period_that_cannot_be_read_is_refused(start: str, end: str) -> None:
         mapview.period(start=start, end=end, now=NOW)
 
 
+def test_a_typed_period_is_at_most_a_year() -> None:
+    span = mapview.period(start="2025-12-20T15:30", end="2026-12-20T15:30", now=NOW)
+    assert span.end - span.start == timedelta(days=365)
+    with pytest.raises(ValueError, match="longer than 366 days"):
+        mapview.period(start="2024-01-01T00:00", now=NOW)
+
+
 def test_the_basemap_defaults_to_openfreemap_and_must_be_https() -> None:
     assert map_style("") == Settings.map_style
     assert origin(Settings.map_style) == "https://tiles.openfreemap.org"

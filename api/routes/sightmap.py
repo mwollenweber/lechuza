@@ -28,18 +28,27 @@ router = APIRouter(tags=["ui"], dependencies=[Depends(users.require_user)])
 
 
 @router.get("/map", response_class=HTMLResponse)
-def map_page(request: Request, session: Session = Depends(get_session)) -> HTMLResponse:  # noqa: B008
+def map_page(
+    request: Request,
+    identity: str = "",
+    session: Session = Depends(get_session),  # noqa: B008
+) -> HTMLResponse:
     """The map and its controls; the script asks ``/map/sightings`` for what to draw.
 
     A link may say what to show first, with the query parameters
-    ``/map/sightings`` takes: ``/map?subject=plate&q=ABC123``.
+    ``/map/sightings`` takes: ``/map?subject=plate&q=ABC123``. A person
+    named in the link is offered in the dropdown even if unnamed.
     """
+    try:
+        linked = uuid.UUID(identity) if identity else None
+    except ValueError:
+        linked = None
     page = _page(
         request,
         session,
         "map.html",
         title="Map",
-        people=mapview.people(session),
+        people=mapview.people(session, also=linked),
         presets=mapview.PRESETS,
         default_days=mapview.DEFAULT_DAYS,
         map_style=request.app.state.settings.map_style,
@@ -57,6 +66,7 @@ def map_sightings(  # pylint: disable=too-many-arguments
     days: int = mapview.DEFAULT_DAYS,
     start: str = "",
     end: str = "",
+    exact: bool = False,
     user: User = Depends(users.require_user),  # noqa: B008
     session: Session = Depends(get_session),  # noqa: B008
 ) -> JSONResponse:
@@ -65,7 +75,8 @@ def map_sightings(  # pylint: disable=too-many-arguments
     ``days`` is one of the preset periods; ``start`` and ``end``, times in
     the display timezone as a ``datetime-local`` input writes them, take
     its place when either is given. A period or a person that cannot be
-    read is a 400 that says why.
+    read is a 400 that says why. ``exact`` matches ``q`` as a whole plate,
+    as the plate page's "on the map" link asks.
     """
     try:
         span = mapview.period(days=days, start=start, end=end)
@@ -79,6 +90,7 @@ def map_sightings(  # pylint: disable=too-many-arguments
         identity_id=identity_id,
         span=span,
         admin=user.role == "admin",
+        exact=exact,
     )
     # What it names is for the account that asked; no proxy or shared cache keeps it.
     return JSONResponse(found, headers={"Cache-Control": "no-store"})

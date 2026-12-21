@@ -112,6 +112,52 @@ def test_the_period_narrows_what_is_shown(
     assert "ends before it starts" in backwards.json()["error"]
     assert client.get("/map/sightings", params={"start": "yesterday"}).status_code == 400
     assert client.get("/map/sightings", params={"identity": "nobody"}).status_code == 400
+    too_long = client.get(
+        "/map/sightings", params={"start": "2020-01-01T00:00", "end": "2026-01-01T00:00"}
+    )
+    assert too_long.status_code == 400
+    assert "longer than 366 days" in too_long.json()["error"]
+
+
+def test_exact_matches_only_that_plate_as_its_page_does(
+    client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    _cameras(client, agent_headers)
+    seen(client, agent_headers, 0, plate="XYZ12")
+    seen(client, agent_headers, 1, plate="QXYZ123")
+    # Without exact, any plate that contains it; the plate page's link asks for that plate only.
+    assert _map(client, subject="plate", q="XYZ12")["total"] == 2
+    found = _map(client, subject="plate", q="xyz 12", exact="true")
+    assert found["total"] == 1
+    assert found["exact"] is True
+    assert _map(client, subject="plate", q="XYZ1", exact="true")["total"] == 0
+
+
+def test_only_named_people_are_offered_unless_linked(
+    client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    _cameras(client, agent_headers)
+    first = seen(client, agent_headers, 1, face=True)
+    second = seen(client, agent_headers, 2, face=True)
+    for event, name in ((first, "Pat Courier"), (second, "Unnamed For Now")):
+        made = client.post(
+            f"/face/{event}/assign", data={"new_name": name, "back": "/"}, follow_redirects=False
+        )
+        assert made.status_code == 303
+    page = client.get("/map").text
+    unnamed = page.split(">Unnamed For Now</option>")[0].rsplit('value="', 1)[1].split('"')[0]
+    renamed = client.post(
+        f"/identity/{unnamed}",
+        data={"first_name": "", "last_name": "", "nicknames": ""},
+        follow_redirects=False,
+    )
+    assert renamed.status_code in (200, 303), renamed.text
+    page = client.get("/map").text
+    assert ">Pat Courier</option>" in page
+    assert f'value="{unnamed}"' not in page  # nobody has named them
+    # A link from the person's page still offers them.
+    assert f'value="{unnamed}"' in client.get("/map", params={"identity": unnamed}).text
+    assert client.get("/map", params={"identity": "nobody"}).status_code == 200
 
 
 def test_faces_are_shown_for_everyone_or_for_one_person(
@@ -208,7 +254,8 @@ def test_the_map_is_for_signed_in_accounts(
     assert viewer.get("/map").status_code == 200
     assert viewer.get("/map/sightings").json()["total"] == 1
     assert 'href="/map"' in viewer.get("/timeline").text
-    assert 'href="/map?subject=plate&q=XYZ9876&days=30"' in viewer.get("/plate/XYZ9876").text
+    link = 'href="/map?subject=plate&q=XYZ9876&exact=1&days=30"'
+    assert link in viewer.get("/plate/XYZ9876").text
     assert viewer.get("/map/sightings").headers["cache-control"] == "no-store"
 
 
