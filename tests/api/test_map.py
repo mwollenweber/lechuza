@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -22,6 +22,12 @@ BACK = {
 }
 # A camera nobody gave coordinates: it cannot be drawn.
 ALLEY = {**BACK, "id": "alley", "name": "Alley", "location": {"description": "the alley"}}
+
+
+def _just_now() -> datetime:
+    """A moment ago, for today's sighting: ``seen`` puts day 0 at noon, which is
+    still to come in the morning, and the map's period ends now."""
+    return datetime.now(tz=UTC) - timedelta(minutes=5)
 
 
 def _cameras(client: httpx.Client, headers: dict[str, str]) -> None:
@@ -44,7 +50,7 @@ def test_a_plate_is_shown_at_each_camera_that_saw_it(
     client: httpx.Client, agent_headers: dict[str, str]
 ) -> None:
     _cameras(client, agent_headers)
-    newest = seen(client, agent_headers, 0, plate="ABC1234")
+    newest = seen(client, agent_headers, 0, at=_just_now(), plate="ABC1234")
     older = seen(client, agent_headers, 2, plate="ABC1234")
     back = seen(client, agent_headers, 3, plate="ABC1234", camera="back-yard")
     seen(client, agent_headers, 1, plate="ABC1234", camera="alley")
@@ -86,7 +92,7 @@ def test_the_period_narrows_what_is_shown(
     client: httpx.Client, agent_headers: dict[str, str]
 ) -> None:
     _cameras(client, agent_headers)
-    seen(client, agent_headers, 0, plate="ABC1234")
+    seen(client, agent_headers, 0, at=_just_now(), plate="ABC1234")
     seen(client, agent_headers, 3, plate="ABC1234", camera="back-yard")
     seen(client, agent_headers, 20, plate="ABC1234")
 
@@ -123,7 +129,7 @@ def test_exact_matches_only_that_plate_as_its_page_does(
     client: httpx.Client, agent_headers: dict[str, str]
 ) -> None:
     _cameras(client, agent_headers)
-    seen(client, agent_headers, 0, plate="XYZ12")
+    seen(client, agent_headers, 0, at=_just_now(), plate="XYZ12")
     seen(client, agent_headers, 1, plate="QXYZ123")
     # Without exact, any plate that contains it; the plate page's link asks for that plate only.
     assert _map(client, subject="plate", q="XYZ12")["total"] == 2
@@ -204,7 +210,7 @@ def test_police_are_shown_until_labeled_not_police(
 ) -> None:
     _cameras(client, agent_headers)
     cruiser = _police_event(client, agent_headers, camera="back-yard")
-    seen(client, agent_headers, 0, plate="ABC1234")
+    seen(client, agent_headers, 0, at=_just_now(), plate="ABC1234")
     when = datetime.fromisoformat(STARTED).astimezone(localtime.zone())
     span = {
         "start": (when - timedelta(hours=1)).strftime(mapview.INPUT_FORMAT),
@@ -229,7 +235,7 @@ def test_a_hidden_plate_is_not_on_the_map(
     client: httpx.Client, agent_headers: dict[str, str]
 ) -> None:
     _cameras(client, agent_headers)
-    seen(client, agent_headers, 0, plate="ABC1234")
+    seen(client, agent_headers, 0, at=_just_now(), plate="ABC1234")
     assert _map(client, subject="plate", q="ABC1234")["total"] == 1
     ruled = client.post("/plate/ABC1234/rule", data={"kind": "ignore"}, follow_redirects=False)
     assert ruled.status_code == 303
@@ -240,7 +246,7 @@ def test_the_map_is_for_signed_in_accounts(
     client: httpx.Client, viewer: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
 ) -> None:
     _cameras(client, agent_headers)
-    seen(client, agent_headers, 0, plate="XYZ9876")
+    seen(client, agent_headers, 0, at=_just_now(), plate="XYZ9876")
     # A visitor is never told where a camera is, so gets neither the page nor its data.
     for url in ("/map", "/map/sightings?subject=plate"):
         refused = anon.get(url, follow_redirects=False)
