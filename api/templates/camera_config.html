@@ -62,9 +62,9 @@
 <form class="card onboard" method="post" action="/camera/{{ camera_obj.id }}/settings" id="settings">
   <fieldset>
     <legend>Zones</legend>
-    <label>Include zone <input type="text" name="zones_include" value="{{ settings_form.zones_include }}" placeholder="0.1,0.2 0.9,0.2 0.9,0.9 0.1,0.9"><small>One polygon; detections centred outside it are ignored. Empty means the whole frame.</small></label>
-    <label>Exclude zones <textarea name="zones_exclude" rows="3" placeholder="0,0 0.3,0 0.3,0.4 0,0.4">{{ settings_form.zones_exclude }}</textarea><small>One polygon a line; detections centred inside any are ignored.</small></label>
-    <small>A polygon is three or more points, each written x,y and separated by spaces. x and y are fractions of the frame: 0,0 is the top left and 1,1 the bottom right.</small>
+    <label>Include zone <input type="text" name="zones_include" value="{{ settings_form.zones_include }}" placeholder="0.1,0.2 0.9,0.2 0.9,0.9 0.1,0.9"><small>One polygon; anything centred outside it is ignored. Empty means the whole frame.</small></label>
+    <label>Exclude zones <textarea name="zones_exclude" rows="3" placeholder="0,0 0.3,0 0.3,0.4 0,0.4">{{ settings_form.zones_exclude }}</textarea><small>One polygon a line; anything centred inside any is ignored.</small></label>
+    <small>A polygon is three or more points, each written x,y and separated by spaces. x and y are fractions of the frame: 0,0 is the top left and 1,1 the bottom right. The zones apply to plate reading, face recognition and police detection as well as to vehicle and person detection.</small>
   </fieldset>
   <fieldset>
     <legend>Detection</legend>

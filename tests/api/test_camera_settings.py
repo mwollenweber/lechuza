@@ -187,6 +187,40 @@ def test_detection_on_the_main_stream_needs_it_always_open(
     assert not _stored(app)
 
 
+def test_a_single_stream_camera_may_detect_on_main_with_main_on_demand(
+    app: FastAPI, client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    # A YouTube camera has one stream, read for main and sub alike.
+    stream = {
+        **FORM,
+        "id": "street",
+        "adapter": "youtube",
+        "host": "",
+        "video_id": "xqdukYhcGEU",
+        "main_stream": "on_demand",
+        "analytics_alpr": "",
+    }
+    assert client.post("/cameras/new", data=stream, follow_redirects=False).status_code == 303
+    saved = client.post(
+        "/camera/street/settings",
+        data={**SETTINGS, "detection_stream": "main"},
+        follow_redirects=False,
+    )
+    assert saved.status_code == 303
+    cameras = client.get("/v1/agent/cameras", headers=agent_headers).json()["cameras"]
+    config = next(c for c in cameras if c["id"] == "street")["config"]
+    assert camera_from_registry(config).detection.stream == "main"
+    # And the other form saves it too.
+    again = client.post("/camera/street/config", data=stream, follow_redirects=False)
+    assert again.status_code == 303
+
+
+def test_the_settings_form_says_zones_reach_every_analysis(client: httpx.Client) -> None:
+    client.post("/cameras/new", data=FORM, follow_redirects=False)
+    page = client.get("/camera/side-alley/config").text
+    assert "The zones apply to plate reading, face recognition and police detection" in page
+
+
 def test_other_extra_settings_are_kept(app: FastAPI, client: httpx.Client) -> None:
     client.post("/cameras/new", data=FORM, follow_redirects=False)
     with app.state.sessions() as session:
