@@ -62,6 +62,10 @@ class Settings:
     """Latitude and longitude the map page opens on: New Orleans. The map shows
     this place until there are cameras to frame, and for good when none has
     coordinates, so it never opens on an empty box."""
+    geocoder_url: str | None = None
+    """Search endpoint of the Nominatim server that turns a street address typed on
+    a camera form into coordinates (``api.geocode``). Unset sends addresses nowhere,
+    and the forms take a latitude and longitude only."""
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -99,6 +103,7 @@ class Settings:
             ga_measurement_id=ga_measurement_id(os.environ.get("LECHUZA_GA_ID", "")),
             map_style=map_style(os.environ.get("LECHUZA_MAP_STYLE", "")),
             map_center=map_center(os.environ.get("LECHUZA_MAP_CENTER", "")),
+            geocoder_url=geocoder_url(os.environ.get("LECHUZA_GEOCODER_URL", "")),
         )
 
 
@@ -157,3 +162,27 @@ def map_center(value: str) -> tuple[float, float]:
     if not (-90 <= lat <= 90 and -180 <= lon <= 180):
         raise ValueError(f"LECHUZA_MAP_CENTER must be latitude,longitude in degrees, not {value!r}")
     return lat, lon
+
+
+# A host, an optional port and a path: no login, query or fragment.
+_GEOCODER_URL = re.compile(r"^https://[A-Za-z0-9.-]+(:\d+)?/[A-Za-z0-9._~/-]+$")
+
+
+def geocoder_url(value: str) -> str | None:
+    """The geocoder's search endpoint, or None when unset; anything else is refused at startup.
+
+    Addresses of cameras are sent to it, so it must be reached over HTTPS, and
+    it is the endpoint by itself: the lookup adds the query.
+
+    Raises:
+        ValueError: If the value is not a plain ``https://host/path``.
+    """
+    value = value.strip()
+    if not value:
+        return None
+    if not _GEOCODER_URL.match(value):
+        raise ValueError(
+            "LECHUZA_GEOCODER_URL must be the https:// search endpoint of a Nominatim server, "
+            f"such as https://nominatim.openstreetmap.org/search, not {value!r}"
+        )
+    return value

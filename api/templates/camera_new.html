@@ -8,6 +8,7 @@
     <label>Camera id <input type="text" name="id" value="{{ form.id }}" placeholder="front-gate" pattern="[a-z0-9][a-z0-9-]{0,62}" required><small>lowercase letters, digits, dashes; used in paths and events</small></label>
     <label>Name <input type="text" name="name" value="{{ form.name }}" placeholder="Front gate"></label>
     <label>Location <input type="text" name="location" value="{{ form.location }}" placeholder="Eleonore St at Camp St, facing the intersection"></label>
+    {% include "_camera_address.html" %}
     <div class="row">
       <label>Latitude <input type="text" name="lat" value="{{ form.lat }}" placeholder="optional"></label>
       <label>Longitude <input type="text" name="lon" value="{{ form.lon }}" placeholder="optional"></label>

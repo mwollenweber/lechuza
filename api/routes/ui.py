@@ -25,12 +25,14 @@ from jinja2 import pass_context
 from jinja2.runtime import Context
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
 from api import about as about_facts
 from api import analytics, facefilter, images, queries, tags, terms, users
 from api import search as finder
 from api.auth import get_session
+from api.geocode import MAX_ADDRESS, Geocoder, Place
 from api.jobs import JobQueue, NullQueue
 from api.kept import NotCountedError
 from api.localtime import show as show_local
@@ -91,6 +93,8 @@ def _place(context: Context, cam: Camera) -> str:
 
 
 templates.env.globals["place"] = _place
+# The longest street address the camera forms take (api.geocode).
+templates.env.globals["max_address"] = MAX_ADDRESS
 # Every page opens on the license banner, which names the version agreed to (api.terms).
 templates.env.globals["license_version"] = terms.VERSION
 # Every time a page shows is in the display timezone: {{ event.started_at | local }}.
@@ -147,6 +151,9 @@ def _page(request: Request, session: Session, name: str, **context: object) -> H
         "kind": "",
         "identities": [],
         "faces": [],
+        # Where a street address typed on a camera form is sent; "" when nowhere (api.geocode).
+        "geocoder_host": request.app.state.geocoder.host,
+        "found": None,
     }
     response = templates.TemplateResponse(request, name, {**base, **context})
     if ga_id is not None:
@@ -579,31 +586,70 @@ async def camera_config_save(
     camera_id: str,
     session: Session = Depends(get_session),  # noqa: B008
 ) -> Response:
-    """Save edits: every setting of a UI-onboarded camera, name and location of an edge one."""
+    """Save edits: every setting of a UI-onboarded camera, name and location of an edge one.
+
+    A form with a street address in it is not saved: the address is looked
+    up and the form shown again with the place found (``_with_place``).
+    """
     cam = _camera_or_404(session, camera_id)
     raw = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
     raw["id"] = camera_id
+    error, found = "", None
     try:
-        if cam.source == "ui":
-            form = CameraForm.from_form(raw)
-            queries.update_camera(session, camera_id, form.to_columns())
-        else:
-            details = CameraDetailsForm.from_form(raw)
-            queries.update_camera_details(session, camera_id, details.model_dump())
+        found = await _looked_up(request, raw)
+        if found is None:
+            if cam.source == "ui":
+                form = CameraForm.from_form(raw)
+                queries.update_camera(session, camera_id, form.to_columns())
+            else:
+                details = CameraDetailsForm.from_form(raw)
+                queries.update_camera_details(session, camera_id, details.model_dump())
+            return RedirectResponse(f"/camera/{camera_id}/config", status_code=303)
+        raw = _with_place(raw, found)
     except (ValidationError, ValueError) as exc:
-        return _page(
-            request,
-            session,
-            "camera_config.html",
-            title=f"{cam.name or cam.id}: configuration",
-            camera_obj=cam,
-            section="config",
-            agents=queries.agents(session),
-            form={**_form_values(cam), **raw, **CameraForm.flags(raw)},
-            settings_form=_settings_values(request, cam),
-            error=_explain(exc),
-        )
-    return RedirectResponse(f"/camera/{camera_id}/config", status_code=303)
+        error = _explain(exc)
+    # A problem to put right, or a place to check: nothing was saved either way.
+    return _page(
+        request,
+        session,
+        "camera_config.html",
+        title=f"{cam.name or cam.id}: configuration",
+        camera_obj=cam,
+        section="config",
+        agents=queries.agents(session),
+        form={**_form_values(cam), **raw, **CameraForm.flags(raw)},
+        settings_form=_settings_values(request, cam),
+        error=error,
+        found=found,
+    )
+
+
+async def _looked_up(request: Request, raw: dict[str, str]) -> Place | None:
+    """Where the street address typed on a camera form is; ``None`` when none was typed.
+
+    The address goes to the geocoder and nowhere else: it is not stored, and
+    ``api.geocode`` does not log it. The lookup can take seconds, so it runs
+    in the thread pool and not on the event loop.
+
+    Raises:
+        GeocodeError: If the address was not found or the geocoder could not
+            be asked. It is a ``ValueError`` whose message the form shows.
+    """
+    address = raw.get("address", "").strip()
+    if not address:
+        return None
+    geocoder: Geocoder = request.app.state.geocoder
+    return await run_in_threadpool(geocoder.lookup, address)
+
+
+def _with_place(raw: dict[str, str], place: Place) -> dict[str, str]:
+    """A submitted camera form with a looked-up place's coordinates in it.
+
+    The form is shown again in place of being saved, so that nothing a
+    geocoder answered is stored before an admin has seen it. The address
+    box comes back empty: saving the form then asks the geocoder nothing.
+    """
+    return {**raw, "address": "", "lat": str(place.lat), "lon": str(place.lon)}
 
 
 def _settings_values(request: Request, cam: Camera) -> dict[str, str]:
@@ -872,27 +918,34 @@ async def camera_create(
     request: Request,
     session: Session = Depends(get_session),  # noqa: B008
 ) -> Response:
-    """Create the camera, or redisplay the form with the problem."""
+    """Create the camera, or redisplay the form with the problem or the place an address is at."""
     raw = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
+    error, found = "", None
     try:
-        form = CameraForm.from_form(raw)
-        queries.create_camera(session, form.to_columns())
+        found = await _looked_up(request, raw)
+        if found is None:
+            form = CameraForm.from_form(raw)
+            queries.create_camera(session, form.to_columns())
+            return RedirectResponse("/cameras", status_code=303)
+        raw = _with_place(raw, found)
     except (ValidationError, ValueError) as exc:
-        devices, nest_error = (
-            _nest_devices(request.app.state.nest) if raw.get("adapter") == "nest" else ([], "")
-        )
-        return _page(
-            request,
-            session,
-            "camera_new.html",
-            title="Onboard a camera",
-            agents=queries.agents(session),
-            form=CameraForm.blank(**{**raw, **CameraForm.flags(raw)}),
-            nest_devices=devices,
-            nest_error=nest_error,
-            error=_explain(exc),
-        )
-    return RedirectResponse("/cameras", status_code=303)
+        error = _explain(exc)
+    # A problem to put right, or a place to check: no camera was created either way.
+    devices, nest_error = (
+        _nest_devices(request.app.state.nest) if raw.get("adapter") == "nest" else ([], "")
+    )
+    return _page(
+        request,
+        session,
+        "camera_new.html",
+        title="Onboard a camera",
+        agents=queries.agents(session),
+        form=CameraForm.blank(**{**raw, **CameraForm.flags(raw)}),
+        nest_devices=devices,
+        nest_error=nest_error,
+        error=error,
+        found=found,
+    )
 
 
 @router.post("/cameras/{camera_id}/enabled")

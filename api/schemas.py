@@ -623,6 +623,8 @@ class CameraForm(BaseModel):
             "name": "",
             "adapter": "dahua",
             "location": "",
+            # A box on the form and not a column: the routes look it up and never save it.
+            "address": "",
             "lat": "",
             "lon": "",
             "host": "",

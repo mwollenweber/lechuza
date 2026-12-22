@@ -33,6 +33,7 @@
     <label>Camera id <input type="text" value="{{ camera_obj.id }}" disabled><small>fixed once onboarded</small></label>
     <label>Name <input type="text" name="name" value="{{ form.name }}"></label>
     <label>Location <input type="text" name="location" value="{{ form.location }}"></label>
+    {% include "_camera_address.html" %}
     <div class="row">
       <label>Latitude <input type="text" name="lat" value="{{ form.lat }}"></label>
       <label>Longitude <input type="text" name="lon" value="{{ form.lon }}"></label>
@@ -96,6 +97,7 @@
     <label>Camera id <input type="text" value="{{ camera_obj.id }}" disabled><small>set in the edge config file</small></label>
     <label>Name <input type="text" name="name" value="{{ form.name }}"></label>
     <label>Location <input type="text" name="location" value="{{ form.location }}"></label>
+    {% include "_camera_address.html" %}
     <div class="row">
       <label>Latitude <input type="text" name="lat" value="{{ form.lat }}"></label>
       <label>Longitude <input type="text" name="lon" value="{{ form.lon }}"></label>

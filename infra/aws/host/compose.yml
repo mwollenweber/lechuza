@@ -52,6 +52,10 @@ services:
       # Google Analytics 4 ID for visitors' pages; deploy.sh writes it from the
       # Terraform variable ga_measurement_id. Empty loads nothing from Google.
       LECHUZA_GA_ID: ${LECHUZA_GA_ID:-}
+      # Where a street address typed on a camera form is looked up (api/geocode.py);
+      # deploy.sh writes it from the Terraform variable geocoder_url. Empty sends
+      # addresses nowhere.
+      LECHUZA_GEOCODER_URL: ${LECHUZA_GEOCODER_URL:-}
       # The about page states this figure, so it is the worker's own value.
       UNKNOWN_RETENTION_DAYS: *unknown_retention_days
       LECHUZA_COOKIE_SECURE: "1"

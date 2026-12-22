@@ -30,6 +30,7 @@ site="$(tf_out site)"
 tls_issuer="$(tf_out tls_issuer)"
 image_gb="$(tf_out_or public_image_gb_per_day 20)"
 ga_id="$(tf_out_or ga_measurement_id "")"
+geocoder_url="$(tf_out_or geocoder_url "")"
 
 tmp="$(mktemp -d)"
 cleanup_local() {
@@ -157,6 +158,7 @@ LECHUZA_SITE=$site
 LECHUZA_TLS_ISSUER=$tls_issuer
 PUBLIC_IMAGE_GB_PER_DAY=$image_gb
 LECHUZA_GA_ID=$ga_id
+LECHUZA_GEOCODER_URL=$geocoder_url
 ENV
 )"
 

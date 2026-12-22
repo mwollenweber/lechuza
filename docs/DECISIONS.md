@@ -2202,3 +2202,55 @@ first. A real browser drawing a real basemap is not part of CI; that was
 checked by hand in headless Chromium, as an admin and as a visitor, with
 MapLibre 5.6.0 from npm and a stand-in basemap, since the sandbox could
 reach neither cdnjs nor OpenFreeMap.
+
+## 2026-12-21 A street address in place of typed coordinates
+
+The owner set the front gate's latitude and longitude from a street
+address looked up elsewhere, and asked that the camera forms take the
+address: coordinates are not everyday data.
+
+lechuza has no geocoder, so an address has to be sent to one, and the
+owner asks to be asked before a third-party call is added. Offered the US
+Census geocoder, Amazon Location Service, Nominatim, or no geocoder and a
+click on the map, the owner chose Nominatim, off until it is turned on.
+
+- **Off by default, one variable.** `LECHUZA_GEOCODER_URL`
+  (`Settings.geocoder_url`, the Terraform variable `geocoder_url`) names a
+  Nominatim search endpoint. Unset, nothing is sent and the forms show no
+  address box. It must be `https://` with no query, since camera addresses
+  travel in it. A server of one's own takes the same variable.
+- **The public server's policy.**
+  https://operations.osmfoundation.org/policies/nominatim/ allows one
+  request a second for a whole application, wants a User-Agent that names
+  it, forbids autocomplete, and wants the service removable without a new
+  release. `api.geocode.Geocoder` books lookups a second apart and refuses
+  one that would wait more than three; it sends `lechuza` and the
+  repository's address as the User-Agent, which says nothing of the
+  deployment; a lookup happens only when an admin submits a form with an
+  address in it; and unsetting the variable stops it. The policy also asks
+  for no personal data. Whether a camera's address is that depends on the
+  camera, so the README and the Terraform variable say so and leave it to
+  whoever runs the site.
+- **What is sent, and what is kept.** The address, the box of one degree
+  around `Settings.map_center` as a preference (`viewbox`, not `bounded`,
+  so an address in another city is still found), and the User-Agent. The
+  address is not stored, and `api.geocode` logs the service's host and
+  the outcome only: the exception that carries the request's URL is not
+  chained or logged, since the address is in its query. Redirects are not
+  followed, so the address goes to the configured host and no other.
+- **Shown before it is saved.** A geocoder can match the wrong place, and
+  a pin saved from a wrong match would sit on the map unnoticed. Saving a
+  form with an address therefore saves nothing: the form comes back with
+  the place the service named, its coordinates filled in and the address
+  box empty, and the next save stores them. The empty box also means that
+  second save asks the service nothing, so no result is cached.
+- **No new dependency and no script.** The call is `urllib`, as
+  `common/nest/http.py` is, run in the thread pool. The page needs no
+  script, so the Content-Security-Policy is unchanged, and a visitor's
+  browser is never involved: only admins can post the forms.
+
+Not done: the address is not offered in the edge config file, a plain
+`http://` endpoint for a server on a private network is refused, and
+nothing was asked of the public server while this was written. The tests
+use a stand-in, over a real connection on the loopback for the request
+itself.

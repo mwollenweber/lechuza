@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from api import about, admission, csrf, images, localtime
 from api.auth import bootstrap_agent
 from api.db import STATEMENT_TIMEOUT_MS, lane_sizes, make_engine, make_session_factory
+from api.geocode import Geocoder
 from api.health import RequestLog
 from api.jobs import JobQueue, NullQueue
 from api.nest import NestStore
@@ -238,6 +239,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.requests = RequestLog()
     application.state.started_at = datetime.now(tz=UTC)
     application.state.nest = NestStore(settings.nest_secret_id, settings.aws_endpoint_url)
+    # Street addresses typed on the camera forms; off unless an endpoint is named.
+    application.state.geocoder = Geocoder(settings.geocoder_url, near=settings.map_center)
     application.state.jobs = (
         JobQueue(settings.face_queue, settings.aws_endpoint_url)
         if settings.face_queue

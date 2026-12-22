@@ -17,6 +17,13 @@ allowed_cidrs = ["203.0.113.7/32"]
 # Institute account); "" loads nothing from Google.
 # ga_measurement_id = ""
 
+# Where a street address typed on a camera form is looked up, to fill in the
+# camera's latitude and longitude: the search endpoint of a Nominatim server.
+# Unset, addresses are sent nowhere and the forms take coordinates only. The
+# public server below has a usage policy to read first:
+# https://operations.osmfoundation.org/policies/nominatim/
+# geocoder_url = "https://nominatim.openstreetmap.org/search"
+
 # Public IP of every edge site, with /32. Only these reach the agent API
 # (/v1/agent/*), and each agent still needs its key. Leave unset while the
 # only edge is at home: it then defaults to allowed_cidrs.
