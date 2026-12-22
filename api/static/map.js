@@ -237,8 +237,11 @@
     const title = el('h3');
     title.append(el('a', place.name, { href: `/camera/${encodeURIComponent(place.camera)}` }));
     part.append(title);
-    if (place.location || place.deleted) {
-      part.append(el('p', [place.location, place.deleted ? 'camera deleted' : ''].filter(Boolean).join(' · ')));
+    if (place.location || place.deleted || place.default_place) {
+      const said = [place.location, place.deleted ? 'camera deleted' : ''];
+      // Migration 0029's stand-in, not where the camera is (api/mapview.py).
+      if (place.default_place) said.push('default place, not where the camera is');
+      part.append(el('p', said.filter(Boolean).join(' · ')));
     }
     const counts = el('p');
     counts.append(el('b', plural(place.count, NOUNS[data.subject])));
@@ -352,7 +355,7 @@
     if (data.unplaced.length) {
       const names = data.unplaced.map((u) => `${u.name} (${u.count.toLocaleString()})`).join(', ');
       // With no pins at all, the line above has already said why.
-      notes.push(features.length ? `Not on the map, since these cameras have no coordinates: ${names}.` : `What they logged in this period: ${names}.`);
+      notes.push(features.length ? `Not on the map, since these cameras have not been placed yet: ${names}.` : `What they logged in this period: ${names}.`);
     }
     say(notes);
     // The period as the server read it, so a preset fills in From and To.

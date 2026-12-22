@@ -38,6 +38,7 @@
       <label>Latitude <input type="text" name="lat" value="{{ form.lat }}"></label>
       <label>Longitude <input type="text" name="lon" value="{{ form.lon }}"></label>
     </div>
+    {% if camera_obj.place_is_default %}<small>These are the map's default centre, not where the camera is, so a visitor's map leaves the camera off. Change them to place it.</small>{% endif %}
     {% with nobody = 'nobody' %}{% include "_camera_owner.html" %}{% endwith %}
   </fieldset>
   {% include "_camera_connection.html" %}
@@ -103,6 +104,7 @@
       <label>Latitude <input type="text" name="lat" value="{{ form.lat }}"></label>
       <label>Longitude <input type="text" name="lon" value="{{ form.lon }}"></label>
     </div>
+    {% if camera_obj.place_is_default %}<small>These are the map's default centre, not where the camera is, so a visitor's map leaves the camera off. Change them to place it.</small>{% endif %}
     {% with nobody = 'nobody' %}{% include "_camera_owner.html" %}{% endwith %}
   </fieldset>
   <div class="row"><button class="ok" type="submit">Save</button></div>

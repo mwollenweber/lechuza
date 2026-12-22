@@ -11,8 +11,11 @@ saves their configuration, which then asks for the address.
 A camera must now have a location. One that exists already without a latitude
 and longitude is put at the centre of New Orleans, where the map opens by
 default (``Settings.map_center``), and one without a description is described
-as being in New Orleans, so that each is on the map until an admin says where
-it really is. Deleted cameras are left as they are.
+as being in New Orleans, so that each is on an account's map until an admin
+says where it really is. Such a camera is marked ``place_is_default``: the
+point is not where it is, so a visitor's map does not draw it there, and the
+mark goes when a form or a config file gives the camera a latitude and
+longitude of its own. Deleted cameras are left as they are.
 
 Revision ID: 0029
 Revises: 0028
@@ -38,9 +41,13 @@ def upgrade() -> None:
         "camera_owner_id_fkey", "camera", "app_user", ["owner_id"], ["id"], ondelete="SET NULL"
     )
     op.create_index("ix_camera_owner_id", "camera", ["owner_id"])
+    op.add_column(
+        "camera",
+        sa.Column("place_is_default", sa.Boolean(), nullable=False, server_default=sa.false()),
+    )
     # The centre of New Orleans: the default of ``Settings.map_center`` when this was written.
     op.execute(
-        "UPDATE camera SET lat = 29.9511, lon = -90.0715"
+        "UPDATE camera SET lat = 29.9511, lon = -90.0715, place_is_default = true"
         " WHERE (lat IS NULL OR lon IS NULL) AND deleted_at IS NULL"
     )
     op.execute(
@@ -50,10 +57,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Drop both columns; the addresses and owners are lost.
+    """Drop the columns; the addresses, the owners and the mark on default places are lost.
 
-    The default places stay: nothing records which cameras were given one.
+    The default places stay, unmarked.
     """
+    op.drop_column("camera", "place_is_default")
     op.drop_index("ix_camera_owner_id", table_name="camera")
     op.drop_constraint("camera_owner_id_fkey", "camera", type_="foreignkey")
     op.drop_column("camera", "owner_id")

@@ -2327,10 +2327,18 @@ cameras.
   gives each live camera with no latitude and longitude the default of
   `Settings.map_center`, and "New Orleans, LA" where it has no
   description. No camera had coordinates when this was written, so they
-  all start on one pin until an admin places them; nothing marks a place
-  as the default. A heartbeat whose config file gives no place no longer
-  clears the row's, or the next one would undo it; a config file that
-  does give one still decides.
+  all start on one pin until an admin places them. Each is marked
+  `camera.place_is_default`, because that pin is not where the camera is
+  and the visitor map is public: a visitor's map leaves such a camera off
+  and names it among the cameras not yet placed, rather than show police
+  sightings at a place they did not happen. An account's map draws it at
+  the pin and its popup says the place is the default, as does the
+  configuration page. Any new latitude or longitude, from a form or a
+  config file, clears the mark (`Camera._placed`). A heartbeat whose
+  config file gives no place no longer clears the row's, or the next one
+  would undo it; a config file that does give one still decides. Nor can
+  a config file now clear a camera's description or coordinates by leaving
+  them out: the row keeps the last ones it had.
 
 Not done: an owner has no rights of their own yet. Only admins can
 onboard or change a camera, so self-onboarding still needs a decision on

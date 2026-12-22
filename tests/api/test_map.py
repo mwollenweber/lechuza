@@ -7,10 +7,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 
 from api import localtime, mapview, users
 from api.main import create_app
+from api.models import Camera
 from api.routes.ui import VISITOR_SEARCH_DAYS
 from api.settings import Settings
 from tests.api.conftest import SAME_ORIGIN
@@ -339,6 +342,46 @@ def test_a_visitors_map_shows_the_police_and_no_plate_or_person(
         assert "disabled" not in account.split('id="map-subjects"')[1].split("</div>")[0]
         assert _map(http, subject="plate")["subject"] == "plate"
         assert _map(http, subject="face")["total"] == 1
+
+
+def test_a_default_place_is_not_drawn_on_a_visitors_map(
+    app: FastAPI, client: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    _block(client, agent_headers)
+    # As migration 0029 leaves a camera it gave the default place.
+    with app.state.sessions() as session, session.begin():
+        session.execute(
+            update(Camera).where(Camera.id == "side-door").values(place_is_default=True)
+        )
+    # A visitor is not shown the point, which is not where the camera is: the camera is
+    # counted and named as one without coordinates.
+    found = anon.get("/map/sightings?subject=police").json()
+    assert "side-door" not in _places(found)
+    assert {u["camera"] for u in found["unplaced"]} == {"side-door", "alley"}
+    assert found["total"] == 2
+    # An account is shown it at the point, marked as the default.
+    places = _places(_map(client, subject="police"))
+    assert places["side-door"]["default_place"] is True
+    assert places["next-door"]["default_place"] is False
+    page = client.get("/camera/side-door/config").text
+    assert "not where the camera is" in page
+    # A heartbeat with the same place keeps the mark; one with a new place is a real place.
+    body = {"cameras": [*CAMERAS, SIDE, NEXT, ALLEY]}
+    assert client.post("/v1/agent/heartbeat", json=body, headers=agent_headers).status_code == 200
+    assert _places(_map(client, subject="police"))["side-door"]["default_place"] is True
+    moved = {**SIDE, "location": {**SIDE["location"], "lat": 29.9605}}
+    body = {"cameras": [*CAMERAS, moved, NEXT, ALLEY]}
+    assert client.post("/v1/agent/heartbeat", json=body, headers=agent_headers).status_code == 200
+    assert "side-door" in _places(anon.get("/map/sightings?subject=police").json())
+
+
+def test_a_new_latitude_or_longitude_clears_a_default_place() -> None:
+    camera = Camera(id="cam", lat=29.9511, lon=-90.0715)
+    camera.place_is_default = True
+    camera.lat, camera.lon = 29.9511, -90.0715
+    assert camera.place_is_default is True
+    camera.lon = -90.07
+    assert camera.place_is_default is False
 
 
 def test_an_account_is_shown_each_camera_where_it_is(

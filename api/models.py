@@ -7,7 +7,7 @@ from datetime import datetime
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, func
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, validates
 
 
 class Base(DeclarativeBase):
@@ -43,12 +43,24 @@ class Camera(Base):
     admins only, and never sent to the edge. Empty for a camera no form has been saved for."""
     lat: Mapped[float | None] = mapped_column(Float)
     lon: Mapped[float | None] = mapped_column(Float)
+    place_is_default: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    """``lat`` and ``lon`` are the default map centre that migration 0029 gave a camera
+    with no place, not where the camera is. A visitor's map does not draw such a camera
+    at that point (``api.mapview.sightings``); a new latitude or longitude clears it."""
     owner_id: Mapped[int | None] = mapped_column(
         ForeignKey("app_user.id", ondelete="SET NULL"), index=True
     )
     """The account the camera belongs to: whoever onboarded it, or whom an admin named.
     None for a camera from an edge config file until an admin names one."""
     owner: Mapped[User | None] = relationship(lazy="selectin")
+
+    @validates("lat", "lon")
+    def _placed(self, key: str, value: float | None) -> float | None:
+        """A latitude or longitude that changes is a real place: it is no longer the default."""
+        if value != getattr(self, key):
+            self.place_is_default = False
+        return value
+
     adapter: Mapped[str] = mapped_column(String(16), default="")
     agent_id: Mapped[str | None] = mapped_column(ForeignKey("agent.id", ondelete="SET NULL"))
     analytics_alpr: Mapped[bool] = mapped_column(Boolean, default=False)
