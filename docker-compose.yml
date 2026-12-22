@@ -92,6 +92,9 @@ services:
       LECHUZA_MAP_STYLE: ${LECHUZA_MAP_STYLE:-}
       # Where the map opens, as latitude,longitude; empty is New Orleans.
       LECHUZA_MAP_CENTER: ${LECHUZA_MAP_CENTER:-}
+      # Where a street address typed on a camera form is looked up (a Nominatim
+      # search endpoint); empty sends addresses nowhere.
+      LECHUZA_GEOCODER_URL: ${LECHUZA_GEOCODER_URL:-}
       # Secrets come from Secrets Manager (LocalStack here, AWS in production).
       LECHUZA_SECRETS_ID: lechuza/api
       LECHUZA_ADMIN_USER: ${LECHUZA_ADMIN_USER:-admin}

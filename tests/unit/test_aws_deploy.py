@@ -194,6 +194,21 @@ def test_analytics_id_reaches_the_host_and_defaults_to_none(deploy_harness):
     assert "LECHUZA_GA_ID=G-AB12CD34EF\n" in (host / ".env").read_text()
 
 
+def test_geocoder_reaches_the_host_and_defaults_to_none(deploy_harness):
+    run, host, _ = deploy_harness
+    # Outputs from before geocoder_url existed: the host is given no geocoder.
+    proc, _ = run()
+    assert proc.returncode == 0, proc.stderr
+    assert "LECHUZA_GEOCODER_URL=\n" in (host / ".env").read_text()
+    endpoint = "https://nominatim.openstreetmap.org/search"
+    proc, _ = run(LECHUZA_TF_OUTPUTS=json.dumps({**OUTPUTS, "geocoder_url": endpoint}))
+    assert proc.returncode == 0, proc.stderr
+    assert f"LECHUZA_GEOCODER_URL={endpoint}\n" in (host / ".env").read_text()
+    # And from the host's .env into the API's environment.
+    compose = (Path(__file__).resolve().parents[2] / "infra/aws/host/compose.yml").read_text()
+    assert "LECHUZA_GEOCODER_URL: ${LECHUZA_GEOCODER_URL:-}" in compose
+
+
 def test_host_reads_the_address_lists_from_parameter_store(deploy_harness):
     run, host, root = deploy_harness
     proc, calls = run()

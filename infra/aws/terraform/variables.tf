@@ -43,6 +43,17 @@ variable "ga_measurement_id" {
   }
 }
 
+variable "geocoder_url" {
+  description = "Search endpoint of the Nominatim server that looks up a street address an admin types on a camera form, such as https://nominatim.openstreetmap.org/search. Empty sends addresses nowhere, and the forms take a latitude and longitude only. The public server has a usage policy, https://operations.osmfoundation.org/policies/nominatim/, which asks that no personal data be sent."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.geocoder_url == "" || can(regex("^https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._~/-]+$", var.geocoder_url))
+    error_message = "geocoder_url must be empty or an https:// URL with a path and no query, such as https://nominatim.openstreetmap.org/search."
+  }
+}
+
 variable "agent_cidrs" {
   description = "CIDRs that may reach the agent API (/v1/agent/*): the public IP of every edge site, as x.x.x.x/32. Empty means allowed_cidrs. Caddy enforces it; each agent still needs its key."
   type        = list(string)

@@ -80,6 +80,23 @@ address of whoever opens the map, and the basemap's host sees which area
 they looked at; neither is told anything about the sightings. The about
 page says so.
 
+A camera's latitude and longitude can be typed, or looked up from a street
+address. The lookup is off until `LECHUZA_GEOCODER_URL` names the search
+endpoint of a [Nominatim](https://nominatim.org) server, such as
+`https://nominatim.openstreetmap.org/search`. The camera forms then take a
+street address above the coordinates. An admin who saves with one is shown
+the form again with the place the server found and its latitude and
+longitude filled in; nothing is stored until they save that. The address
+goes to the server and is not stored or logged by lechuza. With it go the
+area the map opens on, so that a match near the site is preferred, and a
+User-Agent that names lechuza. Before pointing it at the public server,
+read its [usage policy](https://operations.osmfoundation.org/policies/nominatim/):
+at most one request a second across the whole site, which the API keeps to;
+an application that can stop using the server without a new release, which
+unsetting the variable does; and no personal data, which is yours to weigh
+for a camera at someone's home. A Nominatim server of your own takes the
+same variable, and coordinates can always be typed instead.
+
 Open http://127.0.0.1:8001/. A visitor gets the explanation page (also at
 `/about`): what the site is, what it has collected and what it keeps. A
 signed-in account gets the navigation page, with the timeline, search,

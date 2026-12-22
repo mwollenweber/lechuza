@@ -162,6 +162,21 @@ home LAN                                  AWS us-east-1, one VPC
   page's `next` or a sighting's `after`. A referrer from this site is sent
   as its origin only, Google signals and ads personalization are off in
   the tag, and the about page says the site uses it.
+- A street address on the camera forms is looked up at `geocoder_url`,
+  which is empty by default: addresses are sent nowhere and the forms take
+  a latitude and longitude only. Set it in `terraform.tfvars` to the
+  search endpoint of a Nominatim server
+  (`https://nominatim.openstreetmap.org/search` is the public one) to turn
+  the lookup on, and to `""` to turn it off again. A change needs
+  `terraform apply`, `infra/aws/github-vars.sh` and a deploy (`deploy.sh`
+  writes it to the host as `LECHUZA_GEOCODER_URL`); a deploy from outputs
+  that have no `geocoder_url` leaves it off. Only an admin's save of a
+  camera form with an address in it asks the server, from the API host,
+  no more than once a second. The address is not stored or logged
+  (`api/geocode.py`). The public server's usage policy,
+  https://operations.osmfoundation.org/policies/nominatim/, asks that no
+  personal data be sent; type the coordinates for a place that should not
+  be.
 - `/stats` is meant to be public (it reads only aggregates and loads no
   images) but is home-only like the rest of the UI. To publish it alone,
   add `not path /stats /static/*` to `@outside_ui`.

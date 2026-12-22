@@ -41,6 +41,11 @@ output "ga_measurement_id" {
   value       = var.ga_measurement_id
 }
 
+output "geocoder_url" {
+  description = "The API's LECHUZA_GEOCODER_URL; deploy.sh writes it to the host."
+  value       = var.geocoder_url
+}
+
 output "bucket" {
   value = aws_s3_bucket.crops.bucket
 }
