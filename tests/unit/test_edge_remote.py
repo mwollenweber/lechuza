@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from pathlib import Path
 
 import httpx
@@ -17,6 +18,7 @@ from edge.agent import REGISTRY_FILE, Agent, event_roots
 from edge.api_client import ApiClient, ApiError, EventSpool, Uplink
 from edge.config import AgentConfig, ApiConfig, EdgeConfig, SlackAlertConfig
 from edge.logsetup import RedactingFilter, redact
+from edge.watchdog import HEALTH_FILE, HealthReport, write_health
 from tests.unit.fakes import FakeAdapter, FakeCapture, FakeCaptureFactory
 from tests.unit.test_registry import SIDE
 
@@ -246,3 +248,36 @@ def test_export_prints_a_config_file_and_the_values_it_names(
         "SLACK_WEBHOOK_URL": HOOK,
     }
     assert "not set here, so not exported: LOT_SUB" in out.err
+
+
+def test_an_old_site_without_the_apis_address_is_healthy_on_its_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # update.sh rolls back an image whose health check fails, so it must take the old file too.
+    monkeypatch.delenv(remote.API_URL_ENV, raising=False)
+    legacy = tmp_path / "edge.yaml"
+    legacy.write_text(
+        f"agent: {{data_dir: '{tmp_path / 'data'}'}}\napi: null\n"
+        "cameras:\n  - {id: front, adapter: dahua, host: 192.0.2.1}\n"
+    )
+    monkeypatch.setattr(cli, "LEGACY_CONFIG", legacy)
+    write_health(tmp_path / "data" / HEALTH_FILE, HealthReport(True, time.time(), [], 30.0))
+    assert cli.main(["health"]) == 0
+    assert capsys.readouterr().out.strip() == "ok"
+
+
+def test_health_uses_the_watchdog_settings_the_agent_ran_on(
+    worker_env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    health = worker_env / HEALTH_FILE
+    # Checks every 10 minutes, as the API's settings may say: 15 minutes old is on time.
+    write_health(health, HealthReport(True, time.time() - 900, [], 600.0))
+    assert cli.main(["health"]) == 0
+    assert capsys.readouterr().out.strip() == "ok"
+    write_health(health, HealthReport(True, time.time() - 900, [], None))
+    assert cli.main(["health"]) == 1
+    assert "last check" in capsys.readouterr().out
+    # Off in those settings: an old report is no reason to call the agent unhealthy.
+    write_health(health, HealthReport(True, time.time() - 9000, [], watchdog=False))
+    assert cli.main(["health"]) == 0
+    assert "disabled" in capsys.readouterr().out

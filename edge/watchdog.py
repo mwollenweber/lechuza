@@ -150,6 +150,11 @@ class HealthReport:
     checked_at: float
     """Wall-clock time of the check (``time.time()``)."""
     problems: list[str]
+    interval_s: float | None = None
+    """Seconds between checks, as the agent ran them. A worker sent its settings by
+    the API knows them only while it runs, so ``edge health`` reads them here."""
+    watchdog: bool = True
+    """False when the agent runs with its watchdog off: there are no checks to be late."""
 
 
 def write_health(path: Path, report: HealthReport) -> None:
@@ -163,6 +168,8 @@ def write_health(path: Path, report: HealthReport) -> None:
                     "ok": report.ok,
                     "checked_at": report.checked_at,
                     "problems": report.problems,
+                    "interval_s": report.interval_s,
+                    "watchdog": report.watchdog,
                     "pid": os.getpid(),
                 }
             )
@@ -180,6 +187,8 @@ def read_health(path: Path) -> HealthReport | None:
             ok=bool(raw["ok"]),
             checked_at=float(raw["checked_at"]),
             problems=[str(p) for p in raw.get("problems", [])],
+            interval_s=float(raw["interval_s"]) if raw.get("interval_s") else None,
+            watchdog=bool(raw.get("watchdog", True)),
         )
     except OSError, ValueError, KeyError, TypeError:
         return None
@@ -248,7 +257,7 @@ class Watchdog(threading.Thread):
                 "startup_grace_s": self.config.startup_grace_s,
             },
         )
-        write_health(self.health_path, HealthReport(True, self._wall(), []))
+        write_health(self.health_path, HealthReport(True, self._wall(), [], self.config.interval_s))
         while not self._stop.wait(self.config.interval_s):
             if self.check_once():
                 return
@@ -261,7 +270,10 @@ class Watchdog(threading.Thread):
         """
         problems = self.check()
         self.last_problems = problems
-        write_health(self.health_path, HealthReport(not problems, self._wall(), problems))
+        write_health(
+            self.health_path,
+            HealthReport(not problems, self._wall(), problems, self.config.interval_s),
+        )
         if not problems or self._stop.is_set():
             return False
         self.failed = True

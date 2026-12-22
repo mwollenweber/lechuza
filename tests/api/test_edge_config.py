@@ -250,3 +250,24 @@ def test_a_deleted_cameras_own_sign_in_goes_with_it(
     client.post("/cameras/side-alley/enabled", data={"enabled": "0"})
     client.post("/cameras/side-alley/delete")
     assert "CAM_SIDE_ALLEY" not in client.get("/edge").text
+
+
+def test_a_worker_cameras_are_pinned_to_is_not_removed(app: FastAPI, client: httpx.Client) -> None:
+    headers = _worker(app, "gate")
+    made = client.post("/cameras/new", data={**FORM, "agent_id": "gate"}, follow_redirects=False)
+    assert made.status_code == 303
+    refused = client.post("/edge/workers/gate/delete")
+    assert refused.status_code == 200
+    assert "side-alley" in refused.text
+    assert "only it may run" in refused.text
+    # Still a worker, and the camera still its alone.
+    assert client.post("/v1/agent/heartbeat", json={"cameras": []}, headers=headers).is_success
+    with app.state.sessions() as session:
+        assert session.get(Camera, "side-alley").agent_id == "gate"  # type: ignore[union-attr]
+    client.post("/cameras/side-alley/enabled", data={"enabled": "0"}, follow_redirects=False)
+    assert client.post("/cameras/side-alley/delete", follow_redirects=False).status_code == 303
+    removed = client.post("/edge/workers/gate/delete", follow_redirects=False)
+    assert removed.status_code == 303
+    assert (
+        client.post("/v1/agent/heartbeat", json={"cameras": []}, headers=headers).status_code == 403
+    )

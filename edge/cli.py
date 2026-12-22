@@ -127,12 +127,30 @@ def main(argv: list[str] | None = None) -> int:
     return handlers[args.command](args)
 
 
+def _legacy(args: argparse.Namespace) -> bool:
+    """Run from the image's old config file when no other is named and no API address is set.
+
+    A site set up before workers took their settings from the API, updated to
+    this image, keeps running on its file until the file is exported (``edge
+    export``). Every command takes the fallback, the health check included:
+    a site whose health check fails is rolled back by ``update.sh``.
+
+    Returns:
+        Whether ``args.config`` was set to the old file.
+    """
+    if args.config is None and not os.environ.get(remote.API_URL_ENV) and LEGACY_CONFIG.is_file():
+        args.config = LEGACY_CONFIG
+        return True
+    return False
+
+
 def _load(args: argparse.Namespace) -> EdgeConfig | None:
     """The config a command runs on: the file named, or this worker's own defaults.
 
     Without a file nothing is asked of the API: the commands that use this
     only need to know where the worker keeps its data.
     """
+    _legacy(args)
     try:
         return load_config(args.config) if args.config is not None else remote.local_config()
     except (OSError, ValueError) as exc:
@@ -142,15 +160,12 @@ def _load(args: argparse.Namespace) -> EdgeConfig | None:
 
 def _settings(args: argparse.Namespace) -> tuple[EdgeConfig, str] | None:
     """What the agent runs on, and its version: the API's settings, or the file named."""
-    if args.config is None and not os.environ.get(remote.API_URL_ENV) and LEGACY_CONFIG.is_file():
-        # A site set up before workers took their settings from the API, updated
-        # to this image: it keeps running until its file is exported (`edge export`).
+    if _legacy(args):
         print(  # noqa: T201
             f"edge: {remote.API_URL_ENV} is not set; running from {LEGACY_CONFIG}. "
             "Export it to the API's edge workers page and remove it.",
             file=sys.stderr,
         )
-        args.config = LEGACY_CONFIG
     if args.config is not None:
         config = _load(args)
         return (config, "") if config is not None else None
@@ -246,15 +261,18 @@ def _health(args: argparse.Namespace) -> int:
     if config is None:
         return 2
     watchdog = config.agent.watchdog
-    if not watchdog.enabled:
+    report = read_health(config.agent.data_dir / HEALTH_FILE)
+    # Off in the file, or in the settings the API sent, which this command does not have.
+    if not watchdog.enabled or (report is not None and not report.watchdog):
         print("watchdog disabled")  # noqa: T201
         return 0
-    report = read_health(config.agent.data_dir / HEALTH_FILE)
     if report is None:
         print("unhealthy: no health file yet")  # noqa: T201
         return 1
+    # The interval the agent checks at: a worker's own settings came from the API.
+    interval_s = report.interval_s or watchdog.interval_s
     age = time.time() - report.checked_at
-    if age > max(3 * watchdog.interval_s, 60.0):
+    if age > max(3 * interval_s, 60.0):
         print(f"unhealthy: last check {age:.0f}s ago")  # noqa: T201
         return 1
     if not report.ok:

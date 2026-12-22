@@ -22,7 +22,7 @@ LECHUZA_AGENT_KEY={{ new_key[1] }}</pre>
       <td class="mono">{{ w.version }}</td>
       <td>{{ w.last_seen_at.strftime('%Y-%m-%d %H:%M UTC') if w.last_seen_at else 'never' }}</td>
       <td>{{ running.get(w.id, 0) }}</td>
-      <td><form method="post" action="/edge/workers/{{ w.id }}/delete" style="display:inline"><button class="chip" title="its key stops working; its cameras go to the other workers">remove</button></form></td>
+      <td><form method="post" action="/edge/workers/{{ w.id }}/delete" style="display:inline"><button class="chip" title="its key stops working; the cameras it shares go to the other workers. A worker with cameras pinned to it is not removed until they are moved.">remove</button></form></td>
     </tr>
     {% else %}
     <tr><td colspan="6" class="stat">no workers yet</td></tr>

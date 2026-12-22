@@ -79,7 +79,7 @@ from edge.police import (
 )
 from edge.remote import keep as keep_values
 from edge.thumbnail import ThumbnailWriter
-from edge.watchdog import HEALTH_FILE, Activity, Watchdog
+from edge.watchdog import HEALTH_FILE, Activity, HealthReport, Watchdog, write_health
 
 REVISION_ENV = "LECHUZA_REVISION"
 """Set in the image to the commit it was built from (``edge/Dockerfile``)."""
@@ -1691,6 +1691,12 @@ class Agent:
                 on_fail=self.fail,
             )
             self.watchdog.start()
+        else:
+            # Says so to `edge health`, which may not know the settings this agent was sent.
+            write_health(
+                settings.data_dir / HEALTH_FILE,
+                HealthReport(True, time.time(), [], watchdog=False),
+            )
         log.info(
             "agent started",
             extra={"agent": settings.name, "cameras": [r.config.id for r in self.runners]},

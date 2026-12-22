@@ -164,12 +164,31 @@ def worker_add(
     return _render(request, session, _secrets(request), new_key=(worker_id, key))
 
 
-@router.post("/edge/workers/{worker_id}/delete")
+@router.post("/edge/workers/{worker_id}/delete", response_model=None)
 def worker_delete(
+    request: Request,
     worker_id: str,
     session: Session = Depends(get_session),  # noqa: B008
-) -> RedirectResponse:
-    """Remove a worker: its key stops working and its cameras go to the others."""
+) -> Response:
+    """Remove a worker: its key stops working and the cameras it shares go to the others.
+
+    A worker that cameras are pinned to is not removed. Removing it would make
+    them cameras any worker runs, and another worker would be sent their
+    sign-ins for a network it most likely cannot reach.
+    """
+    pinned = list(
+        session.scalars(
+            select(Camera.id)
+            .where(Camera.agent_id == worker_id, Camera.deleted_at.is_(None))
+            .order_by(Camera.id)
+        )
+    )
+    if pinned:
+        error = (
+            f"{worker_id} still runs {', '.join(pinned)}, which only it may run. "
+            "Pick another worker for them on their pages, or delete them, then remove it."
+        )
+        return _render(request, session, _secrets(request), error=error)
     with contextlib.suppress(ValueError):
         agents.delete_agent(session, worker_id)
     return RedirectResponse("/edge", status_code=303)
