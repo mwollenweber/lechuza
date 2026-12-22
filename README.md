@@ -563,24 +563,30 @@ the api, worker and edge images. Only the live camera tests are left out.
 
 ## License
 
-Lechuza is under the [Lechuza Community License 1.1](LICENSE). It is
+Lechuza is under the [Lechuza Community License 1.2](LICENSE). It is
 source-available, not open source: you may use, change and share it for
 free for noncommercial purposes, as long as you credit it and keep the
 same terms. The author may revoke the license at any time, for anyone
 or for everyone (section 6.6). No law enforcement agency may use it (including police
 departments, sheriff's offices, fusion centers such as LA-SAFE, DHS and
 ICE), nor anyone working for one or knowingly passing it or its output
-to one. Project NOLA, Flock Safety, LA-SAFE and DHS are barred by
-name (section 1.10), and so is every person who is one of their
-employees, agents or contractors (section 1.12). Running it as a site
+to one. No surveillance company may use it either (section 1.11): a
+business that makes, sells or runs systems for watching, identifying or
+tracking people or vehicles, that trades in what such systems collect,
+or that supplies law enforcement with surveillance tools or footage;
+nor anyone working for one or passing it or its output to one. Project
+NOLA, Flock Safety, LA-SAFE and DHS are barred by name (section 1.10),
+and so is every person who is one of their employees, agents or
+contractors (section 1.13). Running it as a site
 open to the general public is allowed, and so is news reporting by any
 news organization. For commercial use, ask
 the author.
 
 The site asks for the same: every page opens on a banner, and shows
 nothing else until its reader accepts the license and confirms they are
-not law enforcement, nor working for it or for any of the parties named
-above (`docs/DECISIONS.md`, 2026-12-10 and 2026-12-11).
+not law enforcement or a surveillance company, nor working for either or
+for any of the parties named above (`docs/DECISIONS.md`, 2026-12-10,
+2026-12-11 and 2026-12-22).
 The full text is served at `/license`.
 
 The models it downloads at run time keep their own licenses, listed in

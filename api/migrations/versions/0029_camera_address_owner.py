@@ -1,4 +1,4 @@
-"""A camera's street address and the account that owns it.
+"""A camera's street address and owner, and a place for every camera that has none.
 
 Both are asked for when a camera is onboarded in the UI. The address is the
 street address the camera is at; it is shown to admins only. The owner is
@@ -7,6 +7,12 @@ account leaves the camera without an owner.
 
 Cameras that exist already keep an empty address and no owner until an admin
 saves their configuration, which then asks for the address.
+
+A camera must now have a location. One that exists already without a latitude
+and longitude is put at the centre of New Orleans, where the map opens by
+default (``Settings.map_center``), and one without a description is described
+as being in New Orleans, so that each is on the map until an admin says where
+it really is. Deleted cameras are left as they are.
 
 Revision ID: 0029
 Revises: 0028
@@ -25,17 +31,29 @@ depends_on = None
 
 
 def upgrade() -> None:
-    """Add ``camera.address`` and ``camera.owner_id``."""
+    """Add ``camera.address`` and ``camera.owner_id``; place the cameras that have no place."""
     op.add_column("camera", sa.Column("address", sa.String(200), nullable=False, server_default=""))
     op.add_column("camera", sa.Column("owner_id", sa.Integer(), nullable=True))
     op.create_foreign_key(
         "camera_owner_id_fkey", "camera", "app_user", ["owner_id"], ["id"], ondelete="SET NULL"
     )
     op.create_index("ix_camera_owner_id", "camera", ["owner_id"])
+    # The centre of New Orleans: the default of ``Settings.map_center`` when this was written.
+    op.execute(
+        "UPDATE camera SET lat = 29.9511, lon = -90.0715"
+        " WHERE (lat IS NULL OR lon IS NULL) AND deleted_at IS NULL"
+    )
+    op.execute(
+        "UPDATE camera SET location = 'New Orleans, LA'"
+        " WHERE btrim(location) = '' AND deleted_at IS NULL"
+    )
 
 
 def downgrade() -> None:
-    """Drop both columns; the addresses and owners are lost."""
+    """Drop both columns; the addresses and owners are lost.
+
+    The default places stay: nothing records which cameras were given one.
+    """
     op.drop_index("ix_camera_owner_id", table_name="camera")
     op.drop_constraint("camera_owner_id_fkey", "camera", type_="foreignkey")
     op.drop_column("camera", "owner_id")

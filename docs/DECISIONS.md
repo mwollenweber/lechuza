@@ -2278,10 +2278,30 @@ cameras.
   no script for them, and neither is sent to Google Analytics, which
   keeps only the query values `api/analytics.py` lists.
 - **The prohibition is repeated on every page**, under the header, after
-  the license banner that states it first. It names what the license
-  names: law enforcement agencies, ICE and DHS, and Project NOLA and
-  Flock Safety. The license does not prohibit surveillance companies as a
-  class, so the strip does not say it does.
+  the license banner that states it first: law enforcement agencies, ICE
+  and DHS, and surveillance companies, Project NOLA and Flock Safety among
+  them.
+- **License 1.2 bars surveillance companies as a class.** 1.1 barred two
+  of them by name and no others, and the owner asked for the class. A
+  "Surveillance Company" (new section 1.11) is a business that makes,
+  sells or runs systems for watching, identifying or tracking people or
+  vehicles; that trades in what such systems collect; that supplies law
+  enforcement with surveillance software, data or services; or that
+  shares its cameras' footage with law enforcement. It is treated as a
+  Law Enforcement Agency is: the company is a Prohibited Party, and so is
+  anyone while Acting For it. The rule that every employee is barred at
+  all times stays with the Named Parties alone, since a class this wide
+  has people in it who have nothing to do with the surveillance. Four
+  limits keep the class from reaching what was not meant: a unit of a
+  larger organization is the company, not the whole organization; a
+  household or business that only watches its own premises is not one,
+  nor is a general retailer, a provider of general-purpose services, or
+  anyone who studies, reports on or opposes surveillance. New section 3.6
+  says that running the software on general-purpose hosting is not
+  handing it to the host, since the largest hosts have surveillance arms.
+  Sections 1.11 to 1.13 of 1.1 are now 1.12 to 1.14. `api.terms.VERSION`
+  is 1.2, so every reader is asked to agree again, and the banner names
+  the class. The text has not been reviewed by a lawyer.
 - **One onboarding workflow.** `/cameras/new` first asks what kind of
   camera it is, then shows one form in numbered steps with only that
   kind's fields: connect it, say where it is, choose what it looks for.
@@ -2302,6 +2322,15 @@ cameras.
   account leaves the camera without one. Cameras from an edge config file,
   and those that existed before, have neither until an admin saves their
   configuration page, which then asks for both.
+- **Existing cameras without a place get the centre of New Orleans.** The
+  owner asked for it, so that every camera is on the map. Migration 0029
+  gives each live camera with no latitude and longitude the default of
+  `Settings.map_center`, and "New Orleans, LA" where it has no
+  description. No camera had coordinates when this was written, so they
+  all start on one pin until an admin places them; nothing marks a place
+  as the default. A heartbeat whose config file gives no place no longer
+  clears the row's, or the next one would undo it; a config file that
+  does give one still decides.
 
 Not done: an owner has no rights of their own yet. Only admins can
 onboard or change a camera, so self-onboarding still needs a decision on

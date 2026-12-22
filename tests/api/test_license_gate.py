@@ -21,6 +21,11 @@ def test_every_page_carries_the_banner(anon: httpx.Client, path: str) -> None:
     assert 'href="/license"' in page.text
     for agency in ("NOPD", "LSP", "OPSO", "ICE", "or any other law enforcement agency"):
         assert agency in page.text
+    # Surveillance companies as a class, on the banner and on the strip every page keeps.
+    assert "by any surveillance company" in page.text
+    assert "any other law enforcement agency or surveillance company" in page.text
+    strip = page.text.split('<p class="prohibited"')[1].split("</p>")[0]
+    assert "surveillance companies" in " ".join(strip.split())
     # The parties the license bars by name (section 1.10), and their people.
     for party in ("Project NOLA", "Flock Safety", "LA-SAFE", "DHS"):
         assert party in page.text

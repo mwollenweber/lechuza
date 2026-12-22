@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from sqlalchemy import select
 
 from api.models import Camera, User
+from tests.api.test_agent_api import CAMERAS
 from tests.api.test_cameras import FORM
 
 
@@ -123,3 +124,24 @@ def test_an_admin_sees_the_address_and_names_the_owner(
     gone = client.post(f"/users/{accounts['viewer']}/delete", follow_redirects=False)
     assert gone.status_code == 303
     assert _camera(app).owner_id is None
+
+
+def test_a_heartbeat_without_a_place_leaves_a_camera_the_place_it_has(
+    app: FastAPI, client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    """An existing camera's default place (migration 0029) outlasts its edge's heartbeats."""
+    bare = {**CAMERAS[0], "id": "side-alley", "location": {"description": ""}}
+    client.post("/v1/agent/heartbeat", json={"cameras": [bare]}, headers=agent_headers)
+    assert (_camera(app).lat, _camera(app).lon) == (None, None)
+    with app.state.sessions() as session, session.begin():
+        camera = session.get(Camera, "side-alley")
+        assert camera is not None
+        camera.location, camera.lat, camera.lon = "New Orleans, LA", 29.9511, -90.0715
+    client.post("/v1/agent/heartbeat", json={"cameras": [bare]}, headers=agent_headers)
+    camera = _camera(app)
+    assert (camera.location, camera.lat, camera.lon) == ("New Orleans, LA", 29.9511, -90.0715)
+    # A config file that does give a place still decides it.
+    placed = {**bare, "location": {"description": "Camp St alley", "lat": 29.92, "lon": -90.1}}
+    client.post("/v1/agent/heartbeat", json={"cameras": [placed]}, headers=agent_headers)
+    camera = _camera(app)
+    assert (camera.location, camera.lat, camera.lon) == ("Camp St alley", 29.92, -90.1)
