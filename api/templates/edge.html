@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block main %}
+<h2>Edge workers</h2>
+{% if error %}<div class="card" style="border-color:var(--bad)">{{ error }}</div>{% endif %}
+{% if note %}<div class="card" style="border-color:var(--good)">{{ note }}</div>{% endif %}
+
+<section class="card">
+  <p style="margin-top:0">An edge worker reads cameras and sends what it sees here. It stores no configuration: it starts with this site's address and its key, and is told the rest by this page and the camera pages. Add workers when there is more video to read and remove them when there is less. Cameras that any worker may run are shared out evenly among the workers that are running, and a worker's cameras go to the others {{ '%d' % (live_s / 60) }} minutes after it stops.</p>
+  {% if new_key %}
+  <div class="card" style="border-color:var(--good)">
+    <p style="margin-top:0"><b>Worker {{ new_key[0] }} added.</b> Its key is shown this once; only a hash of it is kept. Start the worker with these two lines in the <code>.env</code> beside its <code>compose.yml</code> (<code>infra/edge</code>):</p>
+    <pre class="mono" style="white-space:pre-wrap; word-break:break-all">LECHUZA_API_URL={{ api_url }}
+LECHUZA_AGENT_KEY={{ new_key[1] }}</pre>
+  </div>
+  {% endif %}
+  <table>
+    <tr><th>worker</th><th>status</th><th>version</th><th>last heard from</th><th>cameras</th><th></th></tr>
+    {% for w in workers %}
+    <tr>
+      <td class="mono">{{ w.id }}</td>
+      <td>{% if w.id in live %}<span class="badge correct">running</span>{% else %}<span class="badge none">not running</span>{% endif %}</td>
+      <td class="mono">{{ w.version }}</td>
+      <td>{{ w.last_seen_at.strftime('%Y-%m-%d %H:%M UTC') if w.last_seen_at else 'never' }}</td>
+      <td>{{ running.get(w.id, 0) }}</td>
+      <td><form method="post" action="/edge/workers/{{ w.id }}/delete" style="display:inline"><button class="chip" title="its key stops working; the cameras it shares go to the other workers. A worker with cameras pinned to it is not removed until they are moved.">remove</button></form></td>
+    </tr>
+    {% else %}
+    <tr><td colspan="6" class="stat">no workers yet</td></tr>
+    {% endfor %}
+  </table>
+  {% if unassigned %}<p class="stat">{{ unassigned }} enabled camera{{ '' if unassigned == 1 else 's' }} waiting for a worker.</p>{% endif %}
+  <form method="post" action="/edge/workers" class="row" style="margin-top:10px">
+    <label>New worker's id <input type="text" name="worker_id" placeholder="worker-2" pattern="[a-z0-9][a-z0-9-]{0,63}" required><small>Lower-case letters, digits and dashes. Each worker has its own key.</small></label>
+    <button>Add a worker</button>
+  </form>
+</section>
+
+<form class="card onboard" method="post" action="/edge/settings">
+  <fieldset>
+    <legend>Settings every worker runs on</legend>
+    <p class="stat" style="margin-top:0">The <code>agent</code>, <code>hotlist</code>, <code>alerts</code> and <code>api</code> parts of what used to be the edge config file, as JSON; <code>{}</code> runs on the defaults. An alert channel names the secret value that holds its address (<code>{"alerts": [{"type": "slack", "url_env": "SLACK_WEBHOOK_URL"}]}</code>), never the address. Saving restarts every worker within a minute. A worker that cannot use a setting says so in its log and runs on the defaults.</p>
+    <textarea name="settings" rows="12" spellcheck="false" class="mono" style="width:100%">{{ settings_text }}</textarea>
+    <button>Save settings</button>
+  </fieldset>
+</form>
+
+<section class="card onboard">
+  <fieldset>
+    <legend>Secret values</legend>
+    <p class="stat" style="margin-top:0">Camera passwords, stream addresses and alert webhooks, kept in Secrets Manager as <span class="mono">{{ secret_id }}</span> and never in the database. A value is sent only to a worker that runs what names it, and is never shown here again. A camera's own sign-in is set on its page; set a value here for an alert channel, or for cameras that share one sign-in.</p>
+    {% if values_error %}<p style="color:var(--bad)">{{ values_error }}</p>{% endif %}
+    {% if missing %}<p style="color:var(--warn)">Named but not set: <span class="mono">{{ missing | join(', ') }}</span></p>{% endif %}
+    <table>
+      <tr><th>name</th><th>used by</th><th></th></tr>
+      {% for name in names %}
+      <tr>
+        <td class="mono">{{ name }}</td>
+        <td>{{ used.get(name, []) | join(', ') or 'nothing' }}</td>
+        <td><form method="post" action="/edge/values" style="display:inline"><input type="hidden" name="name" value="{{ name }}"><input type="hidden" name="value" value=""><button class="chip">remove</button></form></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="3" class="stat">none set</td></tr>
+      {% endfor %}
+    </table>
+    <form method="post" action="/edge/values" class="row" style="margin-top:10px">
+      <label>Name <input type="text" name="name" placeholder="SLACK_WEBHOOK_URL" pattern="[A-Z][A-Z0-9_]{0,62}" required></label>
+      <label>Value <input type="password" name="value" autocomplete="off" required></label>
+      <button>Set value</button>
+    </form>
+  </fieldset>
+</section>
+
+<form class="card onboard" method="post" action="/edge/import">
+  <fieldset>
+    <legend>Take over an edge config file</legend>
+    <p class="stat" style="margin-top:0">For a worker that still runs from an <code>edge.yaml</code> and a <code>.env</code>. On that computer run <code>./edge.sh export</code> and paste what it prints. Its cameras become cameras kept here, its settings replace those above, and its passwords are added to the secret values. Then start the worker without the file.</p>
+    <textarea name="document" rows="6" spellcheck="false" class="mono" style="width:100%" required></textarea>
+    <label>Its cameras run on
+      <select name="worker_id">
+        {% for w in workers %}<option value="{{ w.id }}">{{ w.id }} only (cameras on its network)</option>{% endfor %}
+        <option value="">any worker</option>
+      </select>
+    </label>
+    <button>Import</button>
+  </fieldset>
+</form>
+{% endblock %}

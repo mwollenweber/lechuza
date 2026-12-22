@@ -1,10 +1,18 @@
 """Command-line entrypoint.
 
-``edge run --config edge.local.yaml`` runs the agent.
-``edge backfill --config edge.local.yaml`` sends every unsent local event to the API.
-``edge purge --config edge.local.yaml`` deletes local event files past their retention.
-``edge health --config edge.local.yaml`` exits 0 if the running agent's watchdog
-last found it healthy (the image's HEALTHCHECK).
+``edge run`` runs the agent.
+``edge backfill`` sends every unsent local event to the API.
+``edge purge`` deletes local event files past their retention.
+``edge health`` exits 0 if the running agent's watchdog last found it healthy
+(the image's HEALTHCHECK).
+``edge fetch-models`` downloads the appearance encoders this worker's cameras need.
+``edge export --config edge.yaml`` prints what a config file and the environment
+hold, for the API's edge workers page to take over.
+
+A worker keeps no configuration: it reads ``LECHUZA_API_URL`` and
+``LECHUZA_AGENT_KEY`` from its environment and is sent the rest by the API
+(:mod:`edge.remote`). ``--config`` runs a command from a config file instead,
+for development and for tests against a camera without an API.
 
 ``edge run`` exits 3 when the watchdog finds the agent unhealthy, so Docker
 restarts it; see :mod:`edge.watchdog`.
@@ -26,11 +34,21 @@ from pathlib import Path
 from types import FrameType
 
 import httpx
+import yaml
 
 from common.secrets import load_secrets_into_env
+from edge import remote
 from edge.agent import Agent, build_uplink, event_roots
-from edge.api_client import EventSpool
-from edge.config import DahuaCameraConfig, EdgeConfig, load_config
+from edge.api_client import ApiClient, ApiError, EventSpool
+from edge.config import (
+    CameraConfig,
+    DahuaCameraConfig,
+    EdgeConfig,
+    EmailAlertConfig,
+    GenericCameraConfig,
+    camera_from_registry,
+    load_config,
+)
 from edge.logsetup import configure_logging
 from edge.models import fetch_model, needed_models
 from edge.watchdog import HEALTH_FILE, read_health
@@ -38,10 +56,14 @@ from vision.appearance import ModelFileError
 
 log = logging.getLogger(__name__)
 
-DEFAULT_CONFIG = Path("edge.local.yaml")
+LEGACY_CONFIG = Path("/config/edge.yaml")
+"""Where the image used to find its config file; still read when there is no API address."""
 
 EXIT_UNHEALTHY = 3
 """``edge run`` exit code when the watchdog stopped the agent."""
+
+
+CONFIG_HELP = "run from this edge config YAML instead of the API's settings (development)"
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -49,7 +71,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     sub = parser.add_subparsers(dest="command", required=True)
 
     run = sub.add_parser("run", help="run the agent")
-    run.add_argument("--config", type=Path, required=True, help="edge config YAML")
+    run.add_argument("--config", type=Path, default=None, help=CONFIG_HELP)
     run.add_argument(
         "--run-for",
         type=float,
@@ -61,19 +83,26 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     run.add_argument("--text-logs", action="store_true", help="plain text instead of JSON lines")
 
     backfill = sub.add_parser("backfill", help="send every unsent local event to the API")
-    backfill.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="edge config YAML")
+    backfill.add_argument("--config", type=Path, default=None, help=CONFIG_HELP)
 
     purge = sub.add_parser("purge", help="delete local event files past their retention")
-    purge.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="edge config YAML")
+    purge.add_argument("--config", type=Path, default=None, help=CONFIG_HELP)
 
     health = sub.add_parser("health", help="exit 0 if the running agent last checked healthy")
-    health.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="edge config YAML")
+    health.add_argument("--config", type=Path, default=None, help=CONFIG_HELP)
 
     fetch = sub.add_parser(
         "fetch-models",
         help="download and verify the appearance encoder the config needs (the agent never does)",
     )
-    fetch.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="edge config YAML")
+    fetch.add_argument("--config", type=Path, default=None, help=CONFIG_HELP)
+
+    export = sub.add_parser(
+        "export",
+        help="print a config file's settings, cameras and secret values as JSON, "
+        "to paste into the API's edge workers page",
+    )
+    export.add_argument("--config", type=Path, required=True, help="the edge config YAML to export")
     return parser.parse_args(argv)
 
 
@@ -93,29 +122,78 @@ def main(argv: list[str] | None = None) -> int:
         "purge": _purge,
         "health": _health,
         "fetch-models": _fetch_models,
+        "export": _export,
     }
     return handlers[args.command](args)
 
 
+def _legacy(args: argparse.Namespace) -> bool:
+    """Run from the image's old config file when no other is named and no API address is set.
+
+    A site set up before workers took their settings from the API, updated to
+    this image, keeps running on its file until the file is exported (``edge
+    export``). Every command takes the fallback, the health check included:
+    a site whose health check fails is rolled back by ``update.sh``.
+
+    Returns:
+        Whether ``args.config`` was set to the old file.
+    """
+    if args.config is None and not os.environ.get(remote.API_URL_ENV) and LEGACY_CONFIG.is_file():
+        args.config = LEGACY_CONFIG
+        return True
+    return False
+
+
 def _load(args: argparse.Namespace) -> EdgeConfig | None:
+    """The config a command runs on: the file named, or this worker's own defaults.
+
+    Without a file nothing is asked of the API: the commands that use this
+    only need to know where the worker keeps its data.
+    """
+    _legacy(args)
     try:
-        return load_config(args.config)
+        return load_config(args.config) if args.config is not None else remote.local_config()
     except (OSError, ValueError) as exc:
         print(f"edge: bad config: {exc}", file=sys.stderr)  # noqa: T201
         return None
 
 
-def _run(args: argparse.Namespace) -> int:
-    config = _load(args)
-    if config is None:
-        return 2
+def _settings(args: argparse.Namespace) -> tuple[EdgeConfig, str] | None:
+    """What the agent runs on, and its version: the API's settings, or the file named."""
+    if _legacy(args):
+        print(  # noqa: T201
+            f"edge: {remote.API_URL_ENV} is not set; running from {LEGACY_CONFIG}. "
+            "Export it to the API's edge workers page and remove it.",
+            file=sys.stderr,
+        )
+    if args.config is not None:
+        config = _load(args)
+        return (config, "") if config is not None else None
+    # Before the settings are known: the wait for them is logged, and the key kept out.
+    configure_logging(
+        args.log_level or "INFO",
+        json_lines=not args.text_logs,
+        secrets=[os.environ.get(remote.KEY_ENV, "")],
+    )
     try:
-        # Camera passwords, the agent key and alert URLs can come from Secrets
-        # Manager (LECHUZA_SECRETS_ID); afterwards everything reads the environment.
+        return remote.fetch_config()
+    except ValueError as exc:
+        print(f"edge: {exc}", file=sys.stderr)  # noqa: T201
+        return None
+
+
+def _run(args: argparse.Namespace) -> int:
+    try:
+        # The agent key can come from Secrets Manager (LECHUZA_SECRETS_ID), as
+        # can a config file's passwords; afterwards everything reads the environment.
         load_secrets_into_env()
     except RuntimeError as exc:
         print(f"edge: {exc}", file=sys.stderr)  # noqa: T201
         return 1
+    started = _settings(args)
+    if started is None:
+        return 2
+    config, version = started
 
     secrets = [os.environ.get(f"{name}_PASS", "") for name in _credential_prefixes(config)]
     if config.api is not None:
@@ -127,7 +205,7 @@ def _run(args: argparse.Namespace) -> int:
     )
 
     try:
-        agent = Agent(config)
+        agent = Agent(config, config_version=version, stored=args.config is not None)
     except Exception:  # pylint: disable=broad-exception-caught
         # Bad credentials, a missing key, or an adapter error must exit
         # non-zero, never start a partial agent.
@@ -183,15 +261,18 @@ def _health(args: argparse.Namespace) -> int:
     if config is None:
         return 2
     watchdog = config.agent.watchdog
-    if not watchdog.enabled:
+    report = read_health(config.agent.data_dir / HEALTH_FILE)
+    # Off in the file, or in the settings the API sent, which this command does not have.
+    if not watchdog.enabled or (report is not None and not report.watchdog):
         print("watchdog disabled")  # noqa: T201
         return 0
-    report = read_health(config.agent.data_dir / HEALTH_FILE)
     if report is None:
         print("unhealthy: no health file yet")  # noqa: T201
         return 1
+    # The interval the agent checks at: a worker's own settings came from the API.
+    interval_s = report.interval_s or watchdog.interval_s
     age = time.time() - report.checked_at
-    if age > max(3 * watchdog.interval_s, 60.0):
+    if age > max(3 * interval_s, 60.0):
         print(f"unhealthy: last check {age:.0f}s ago")  # noqa: T201
         return 1
     if not report.ok:
@@ -239,12 +320,37 @@ def _backfill(args: argparse.Namespace) -> int:
     return 0 if stats.pending == 0 else 1
 
 
+def _assigned_cameras() -> list[CameraConfig]:
+    """The cameras the API gives this worker now, for a command run beside the agent.
+
+    Raises:
+        ValueError: If the API's address or the key is not in the environment.
+        ApiError: If the API does not answer.
+    """
+    cameras: list[CameraConfig] = []
+    for row in ApiClient(remote.api_url(), remote.KEY_ENV).cameras():
+        raw = row.get("config")
+        try:
+            cameras.append(camera_from_registry(dict(raw) if isinstance(raw, dict) else {}))
+        except ValueError:
+            continue
+    return cameras
+
+
 def _fetch_models(args: argparse.Namespace) -> int:
     configure_logging("INFO", json_lines=False)
     config = _load(args)
     if config is None:
         return 2
-    needed = needed_models(config.cameras)
+    cameras = config.cameras
+    if args.config is None:
+        try:
+            load_secrets_into_env()
+            cameras = _assigned_cameras()
+        except (ApiError, ValueError, RuntimeError) as exc:
+            print(f"edge: {exc}", file=sys.stderr)  # noqa: T201
+            return 1
+    needed = needed_models(cameras)
     if not needed:
         print(  # noqa: T201
             "no camera has police.appearance or police.personnel.looks enabled; nothing to fetch",
@@ -287,6 +393,57 @@ def _purge(args: argparse.Namespace) -> int:
             shutil.rmtree(record_path.parent, ignore_errors=True)
             removed += 1
     print(f"removed {removed} expired events", file=sys.stderr)  # noqa: T201
+    return 0
+
+
+def _named_values(config: EdgeConfig) -> set[str]:
+    """The names of the environment variables a config file's cameras and alerts refer to."""
+    names: set[str] = set()
+    for camera in config.cameras:
+        if isinstance(camera, DahuaCameraConfig):
+            names |= {f"{camera.credentials_env}_USER", f"{camera.credentials_env}_PASS"}
+        elif isinstance(camera, GenericCameraConfig):
+            names |= {camera.sub_url_env, camera.main_url_env or ""}
+    for alert in config.alerts:
+        if isinstance(alert, EmailAlertConfig):
+            names |= {alert.username_env or "", alert.password_env or ""}
+        else:
+            names.add(alert.url_env)
+    return names - {""}
+
+
+def _export(args: argparse.Namespace) -> int:
+    """Print a config file and the secret values it names, for the API to take over.
+
+    The output holds passwords. It is meant to be pasted into the edge
+    workers page of the API (``/edge``), not kept.
+    """
+    config = _load(args)
+    if config is None:
+        return 2
+    try:
+        load_secrets_into_env()
+    except RuntimeError as exc:
+        print(f"edge: {exc}", file=sys.stderr)  # noqa: T201
+        return 1
+    raw = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+    names = _named_values(config)
+    local = {"agent": ("data_dir",), "hotlist": ("file",), "api": ("url", "key_env")}
+    settings: dict[str, object] = {}
+    for section in ("agent", "hotlist", "api"):
+        part = raw.get(section)
+        if isinstance(part, dict):
+            kept = {k: v for k, v in part.items() if k not in local[section]}
+            if kept:
+                settings[section] = kept
+    if raw.get("alerts"):
+        settings["alerts"] = raw["alerts"]
+    values = {name: os.environ[name] for name in sorted(names) if os.environ.get(name)}
+    missing = sorted(name for name in names if name and name not in values)
+    if missing:
+        print(f"edge: not set here, so not exported: {', '.join(missing)}", file=sys.stderr)  # noqa: T201
+    document = {"settings": settings, "cameras": raw.get("cameras") or [], "values": values}
+    print(json.dumps(document, indent=2))  # noqa: T201
     return 0
 
 

@@ -54,7 +54,6 @@ say() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*"; }
 
 [ -f .env ] || { echo "error: no .env here (copy env.example)" >&2; exit 1; }
 [ -f pull.env ] || { echo "error: no pull.env here (copy pull.env.example)" >&2; exit 1; }
-[ -f edge.yaml ] || { echo "error: no edge.yaml here (start from edge.example.yaml)" >&2; exit 1; }
 
 image="$(val EDGE_IMAGE .env)"
 registry="${image%%/*}"

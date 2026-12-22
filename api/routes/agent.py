@@ -17,9 +17,10 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from api import edgeconf, queries
 from api import police as police_rules
-from api import queries
 from api.auth import current_agent, get_session
+from api.edgeconf import EdgeSecrets, EdgeSecretsError
 from api.jobs import JobQueue, NullQueue
 from api.models import Agent, Camera, Event, FaceMatch, HotlistHit, PlateRead, PoliceMatch
 from api.nest import NestNotReadyError, NestStore, NestStoreError
@@ -28,6 +29,7 @@ from api.schemas import (
     AgentHealthIn,
     CameraOut,
     CamerasOut,
+    EdgeConfigOut,
     EventIn,
     EventOut,
     Heartbeat,
@@ -64,6 +66,29 @@ def get_nest(request: Request) -> NestStore:
     return request.app.state.nest  # type: ignore[no-any-return]
 
 
+def get_edge_secrets(request: Request) -> EdgeSecrets:
+    """The store of the values edge workers are sent, held on app state."""
+    return request.app.state.edge_secrets  # type: ignore[no-any-return]
+
+
+def _edge_values(secrets: EdgeSecrets) -> dict[str, str]:
+    """Every value by name, or a 503 the worker retries at its next heartbeat."""
+    try:
+        return secrets.load()
+    except EdgeSecretsError as exc:
+        log.warning("edge values not read", extra={"error": str(exc)})
+        raise HTTPException(503, "the edge's secret values could not be read") from exc
+
+
+def _edge_config(session: Session, secrets: EdgeSecrets) -> EdgeConfigOut:
+    settings = queries.edge_settings(session)
+    values = _edge_values(secrets)
+    wanted = {name: values[name] for name in edgeconf.alert_names(settings) if name in values}
+    return EdgeConfigOut(
+        settings=settings, values=wanted, version=edgeconf.version(settings, wanted)
+    )
+
+
 def get_jobs(request: Request) -> JobQueue | NullQueue:
     """The app's job queue."""
     return request.app.state.jobs  # type: ignore[no-any-return]
@@ -94,6 +119,7 @@ def read_health(raw: dict[str, object] | None) -> AgentHealthIn | None:
 def heartbeat(
     body: Heartbeat,
     session: Session = Depends(get_session),  # noqa: B008
+    secrets: EdgeSecrets = Depends(get_edge_secrets),  # noqa: B008
     agent: Agent = Depends(current_agent),  # noqa: B008
 ) -> HeartbeatOut:
     """Register the agent's cameras and mark them seen.
@@ -160,29 +186,53 @@ def heartbeat(
         row.retention_days = cam.retention_days
         row.last_seen_at = now
         row.updated_at = now
-    return HeartbeatOut(agent_id=agent.id, cameras=len(body.cameras))
+    try:
+        version = _edge_config(session, secrets).version
+    except HTTPException:
+        version = ""
+    return HeartbeatOut(agent_id=agent.id, cameras=len(body.cameras), config=version)
+
+
+@router.get("/config", response_model=EdgeConfigOut)
+def config(
+    session: Session = Depends(get_session),  # noqa: B008
+    secrets: EdgeSecrets = Depends(get_edge_secrets),  # noqa: B008
+    _agent: Agent = Depends(current_agent),  # noqa: B008
+) -> EdgeConfigOut:
+    """What a worker runs on besides its cameras: the settings, and the alert channels' values.
+
+    A worker asks once, when it starts. Each heartbeat's answer carries the
+    ``version`` it would get now, and a worker that started on another
+    restarts, so a change here reaches every worker within a heartbeat.
+    """
+    return _edge_config(session, secrets)
 
 
 @router.get("/cameras", response_model=CamerasOut)
 def cameras(
     session: Session = Depends(get_session),  # noqa: B008
+    secrets: EdgeSecrets = Depends(get_edge_secrets),  # noqa: B008
     agent: Agent = Depends(current_agent),  # noqa: B008
 ) -> CamerasOut:
-    """Every camera assigned to this agent (or unassigned), with its enabled flag.
+    """The cameras this worker is to run, each with its settings and the values it needs.
 
-    The edge merges this with its config file: a camera onboarded here
-    starts on the edge at the next poll, and a disabled one stops. A camera
-    deleted from this agent is listed as disabled, so an edge whose config
-    file still has it stops running it.
+    A worker runs what is listed and nothing else: a camera onboarded in the
+    UI starts at the next poll, a disabled one stops, and one no longer
+    listed (given to another worker) stops and is forgotten. Cameras that any
+    worker may run are shared out here (``queries.cameras_for``). A camera
+    deleted from this agent is listed as disabled, so a worker started from
+    a config file that still has it stops running it.
     """
-    rows = session.scalars(
-        select(Camera)
-        .where((Camera.agent_id == agent.id) | (Camera.agent_id.is_(None)))
-        .where(Camera.deleted_at.is_(None))
-        .order_by(Camera.id)
-    )
+    values = _edge_values(secrets)
+    rows = queries.cameras_for(session, agent.id, now=datetime.now(tz=UTC), live_s=edgeconf.LIVE_S)
     listed = [
-        CameraOut(id=row.id, enabled=row.enabled, source=row.source, config=row.edge_config())
+        CameraOut(
+            id=row.id,
+            enabled=row.enabled,
+            source=row.source,
+            config=row.edge_config(),
+            credentials=edgeconf.camera_credentials(row, values),
+        )
         for row in rows
     ]
     deleted = queries.deleted_cameras(session, agent.id)

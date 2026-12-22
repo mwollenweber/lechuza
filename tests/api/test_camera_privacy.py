@@ -16,7 +16,8 @@ DAHUA = {
     "rtsp_port": "8554",
     "http_port": "8080",
     "channel": "1",
-    "credentials_env": "SIDECAM",
+    "username": "admin",
+    "password": "camera-test-pass",
     "main_stream": "always",
     "retention_days": "30",
     "analytics_alpr": "1",
@@ -90,7 +91,8 @@ def test_accounts_still_see_and_edit_the_connection(
     for http in (client, viewer):
         config = http.get("/camera/side-alley/config").text
         assert 'name="host" value="192.168.86.52"' in config
-        assert 'name="credentials_env" value="SIDECAM"' in config
+        assert "CAM_SIDE_ALLEY_USER" in config
+        assert "camera-test-pass" not in config
         assert "agent:" in config
         nest = http.get("/camera/back-yard/config").text
         assert 'value="AVPHwEuNESTDEVICEID0123456789"' in nest

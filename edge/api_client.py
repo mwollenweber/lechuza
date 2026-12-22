@@ -150,12 +150,38 @@ class ApiClient:
         agent: dict[str, str],
         cameras: list[dict[str, object]],
         health: dict[str, object] | None = None,
-    ) -> None:
-        """Register cameras, mark the agent seen, and report its health when given."""
+    ) -> dict[str, object]:
+        """Register cameras, mark the agent seen, and report its health when given.
+
+        Returns:
+            The API's answer; ``config`` in it is the version of the settings
+            a worker would be sent now.
+        """
         body: dict[str, object] = {"agent": agent, "cameras": cameras}
         if health is not None:
             body["health"] = health
-        self._post("/v1/agent/heartbeat", body)
+        answer = self._post("/v1/agent/heartbeat", body)
+        return answer if isinstance(answer, dict) else {}
+
+    def config(self) -> dict[str, object]:
+        """The settings every worker runs on, with the values the alert channels need."""
+        try:
+            response = self._client.get(f"{self.base_url}/v1/agent/config", headers=self._headers)
+        except httpx.HTTPError as exc:
+            msg = f"/v1/agent/config: {type(exc).__name__}"
+            raise ApiError(msg) from exc
+        if response.status_code >= 300:
+            msg = f"/v1/agent/config: HTTP {response.status_code}"
+            raise ApiError(msg)
+        try:
+            data = response.json()
+        except ValueError as exc:
+            msg = "/v1/agent/config: body is not JSON"
+            raise ApiError(msg) from exc
+        if not isinstance(data, dict):
+            msg = "/v1/agent/config: not an object"
+            raise ApiError(msg)
+        return data
 
     def plates(self) -> dict[str, object]:
         """Hot lists and ignore entries decided in the UI."""
@@ -342,6 +368,8 @@ class Uplink(threading.Thread):
         cameras: Callable returning the camera list to register.
         on_registry: Called after each heartbeat with the registry's camera
             list so the agent can start, stop or add cameras.
+        on_config: Called after each heartbeat with the version of the
+            settings the API would send a worker now.
         on_plates: Called after each heartbeat with the UI's hot lists and
             ignore entries.
         health: Returns the health report each heartbeat carries
@@ -358,6 +386,7 @@ class Uplink(threading.Thread):
         cameras: Callable[[], list[dict[str, object]]],
         *,
         on_registry: Callable[[list[dict[str, object]]], None] | None = None,
+        on_config: Callable[[str], None] | None = None,
         on_plates: Callable[[dict[str, object]], None] | None = None,
         health: Callable[[], dict[str, object] | None] | None = None,
         heartbeat_s: float = 60.0,
@@ -370,6 +399,8 @@ class Uplink(threading.Thread):
         self._agent = agent
         self._cameras = cameras
         self._on_registry = on_registry
+        self._on_config = on_config
+        self._config_seen = ""
         self._on_plates = on_plates
         self._health = health
         self._health_refused_at: float | None = None
@@ -447,16 +478,17 @@ class Uplink(threading.Thread):
         cameras = self._cameras()
         health = self._health_report()
         try:
-            self.client.heartbeat(self._agent, cameras, health)
+            answer = self.client.heartbeat(self._agent, cameras, health)
         except ApiRejectedError as exc:
             if health is None or exc.status != UNPROCESSABLE:
                 raise
-            self.client.heartbeat(self._agent, cameras)
+            answer = self.client.heartbeat(self._agent, cameras)
             self._health_refused_at = self._clock()
             log.warning(
                 "the API refused the health report; heartbeats go without it for a while",
                 extra={"retry_in_s": HEALTH_RETRY_S},
             )
+        self._config_seen = str(answer.get("config") or "")
 
     def _heartbeat(self) -> None:
         try:
@@ -477,6 +509,8 @@ class Uplink(threading.Thread):
             with self._lock:
                 self._heartbeats += 1
             log.debug("heartbeat sent")
+        if self._on_config is not None and self._config_seen:
+            self._on_config(self._config_seen)
         if self._on_registry is not None:
             try:
                 self._on_registry(self.client.cameras())

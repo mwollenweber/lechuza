@@ -30,9 +30,10 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
 from api import about as about_facts
-from api import analytics, facefilter, images, queries, tags, terms, users
+from api import analytics, edgeconf, facefilter, images, queries, tags, terms, users
 from api import search as finder
 from api.auth import get_session
+from api.edgeconf import EdgeSecretsError
 from api.geocode import MAX_ADDRESS, Geocoder, Place
 from api.jobs import JobQueue, NullQueue
 from api.kept import NotCountedError
@@ -665,14 +666,17 @@ async def camera_config_save(
         found = await _looked_up(request, raw, stored=cam.address)
         if found is None:
             if cam.source == "ui":
-                form = CameraForm.from_form(raw)
+                fields, values = edgeconf.connection(raw, cam)
+                form = CameraForm.from_form(fields)
                 queries.update_camera(session, camera_id, form.to_columns())
+                session.flush()
+                _keep_values(request, session, values)
             else:
                 details = CameraDetailsForm.from_form(raw)
                 queries.update_camera_details(session, camera_id, details.model_dump())
             return RedirectResponse(f"/camera/{camera_id}/config", status_code=303)
         raw = _with_place(raw, found)
-    except (ValidationError, ValueError) as exc:
+    except (ValidationError, ValueError, EdgeSecretsError) as exc:
         error = _explain(exc)
     # A problem to put right, or a place to check: nothing was saved either way.
     return _page(
@@ -689,6 +693,22 @@ async def camera_config_save(
         error=error,
         found=found,
     )
+
+
+def _keep_values(request: Request, session: Session, values: dict[str, str]) -> None:
+    """Keep a camera's sign-in as secret values; the camera is not saved if they cannot be.
+
+    Raises:
+        EdgeSecretsError: If Secrets Manager refuses. The session is rolled back.
+        ValueError: If a value cannot be kept.
+    """
+    if not values:
+        return
+    try:
+        request.app.state.edge_secrets.update(values)
+    except EdgeSecretsError, ValueError:
+        session.rollback()
+        raise
 
 
 def _accounts(request: Request, session: Session) -> list[User]:
@@ -1086,11 +1106,14 @@ async def camera_create(
             raise ValueError(msg)
         found = await _looked_up(request, raw)
         if found is None:
-            form = CameraForm.from_form(raw)
+            fields, values = edgeconf.connection(raw, None)
+            form = CameraForm.from_form(fields)
             queries.create_camera(session, form.to_columns())
+            session.flush()
+            _keep_values(request, session, values)
             return RedirectResponse("/cameras", status_code=303)
         raw = _with_place(raw, found)
-    except (ValidationError, ValueError) as exc:
+    except (ValidationError, ValueError, EdgeSecretsError) as exc:
         error = _explain(exc)
     # A problem to put right, or a place to check: no camera was created either way.
     chosen = raw.get("adapter", "")
@@ -1143,6 +1166,7 @@ def camera_cluster(
 
 @router.post("/cameras/{camera_id}/delete")
 def camera_delete(
+    request: Request,
     camera_id: str,
     session: Session = Depends(get_session),  # noqa: B008
 ) -> RedirectResponse:
@@ -1156,7 +1180,15 @@ def camera_delete(
     cam = _camera_or_404(session, camera_id)
     if cam.enabled:
         raise HTTPException(409, "disable the camera before deleting it")
+    names = edgeconf.own_names(cam)
     queries.delete_camera(session, camera_id)
+    session.flush()
+    if names:
+        try:
+            request.app.state.edge_secrets.update(dict.fromkeys(names))
+        except EdgeSecretsError as exc:
+            # The camera is gone either way; its sign-in can be removed on the edge page.
+            log.warning("deleted camera's values not removed", extra={"error": str(exc)})
     return RedirectResponse("/cameras", status_code=303)
 
 

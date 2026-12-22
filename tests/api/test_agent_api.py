@@ -58,7 +58,13 @@ def test_heartbeat_registers_cameras(client: httpx.Client, agent_headers: dict[s
     body = {"agent": {"name": "laptop", "version": "0.1.0"}, "cameras": CAMERAS}
     response = client.post("/v1/agent/heartbeat", json=body, headers=agent_headers)
     assert response.status_code == 200
-    assert response.json() == {"agent_id": "default", "cameras": 1}
+    answer = response.json()
+    assert (answer["agent_id"], answer["cameras"]) == ("default", 1)
+    # The version of the settings a worker would be sent now.
+    config = client.get("/v1/agent/config", headers=agent_headers).json()
+    assert answer["config"] == config["version"] != ""
+    assert config["settings"] == {}
+    assert config["values"] == {}
     page = client.get("/camera/front-gate")
     assert page.status_code == 200
     assert "Front gate" in page.text

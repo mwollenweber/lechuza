@@ -1,3 +1,8 @@
+# For development only: `edge run --config edge.local.yaml`. A deployed edge
+# worker has no config file; the API sends it its settings and cameras
+# (infra/edge/README.md). The agent, hotlist, alerts and api parts below are
+# what the settings on the API's /edge page may hold.
+#
 # Copy to edge.local.yaml (git-ignored). No secrets belong in this file:
 # the loader rejects user/password/rtsp_url keys. Credentials come from
 # DAHUA_USER / DAHUA_PASS (or another prefix named in credentials_env).

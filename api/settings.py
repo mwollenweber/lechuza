@@ -45,6 +45,9 @@ class Settings:
     session_ttl_hours: int = 168
     nest_secret_id: str = "lechuza/nest"  # noqa: S105 - a secret's name, not a value
     """Secrets Manager secret holding the Google Nest account, written from the UI."""
+    edge_secret_id: str = "lechuza/edge"  # noqa: S105 - a secret's name, not a value
+    """Secrets Manager secret holding the values edge workers are sent: camera
+    credentials and alert channels, written from the UI (``api.edgeconf``)."""
     face_merge_threshold: float = 0.5
     """Cosine similarity of two identities' mean embeddings at which the worker merges them."""
     face_merge_interval_s: int = 600
@@ -96,6 +99,7 @@ class Settings:
             cookie_secure=os.environ.get("LECHUZA_COOKIE_SECURE", "") == "1",
             session_ttl_hours=int(os.environ.get("LECHUZA_SESSION_TTL_HOURS", "168")),
             nest_secret_id=os.environ.get("NEST_SECRET_ID", "lechuza/nest"),
+            edge_secret_id=os.environ.get("EDGE_SECRET_ID", "lechuza/edge"),
             face_merge_threshold=float(os.environ.get("FACE_MERGE_THRESHOLD", "0.5")),
             face_merge_interval_s=int(os.environ.get("FACE_MERGE_INTERVAL_S", "600")),
             public_image_gb_per_day=float(os.environ.get("PUBLIC_IMAGE_GB_PER_DAY", "20")),

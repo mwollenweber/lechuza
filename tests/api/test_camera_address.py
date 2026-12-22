@@ -185,7 +185,7 @@ def test_a_new_camera_keeps_what_was_typed_while_its_address_is_looked_up(site: 
     assert again.status_code == 200
     assert 'name="lat" value="29.9584"' in again.text
     assert 'name="lon" value="-90.0644"' in again.text
-    assert 'name="credentials_env" value="SIDE"' in again.text
+    assert 'name="host" value="192.168.86.60"' in again.text
     camera = site.camera("side-alley")
     assert camera is not None
     assert (camera.address, camera.lat, camera.lon) == (ADDRESS, 29.952, -90.0768)

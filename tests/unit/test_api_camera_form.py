@@ -62,7 +62,7 @@ def test_form_stores_the_bare_id_and_the_rendition_limit() -> None:
 def test_form_needs_a_video_for_youtube_and_keeps_refusing_links_elsewhere() -> None:
     with pytest.raises(ValueError, match="video_id: required"):
         CameraForm.from_form({"id": "street", "adapter": "youtube"})
-    with pytest.raises(ValueError, match="environment variable"):
+    with pytest.raises(ValueError, match="does not belong in this field"):
         CameraForm.from_form(
             {"id": "street", "adapter": "youtube", "video_id": VIDEO_ID, "host": "rtsp://u:p@h/"}
         )

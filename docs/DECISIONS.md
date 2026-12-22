@@ -2394,3 +2394,67 @@ Not done: an owner has no rights of their own yet. Only admins can
 onboard or change a camera, so self-onboarding still needs a decision on
 what an owner may do, and a way to give an edge its camera credentials
 without a shell on the edge host.
+
+## 2026-12-22 Edge workers store no configuration
+
+The owner asked that no edge system store configuration: every setting on
+the server or in a secret manager, the workers generic, and workers added
+or removed as the video needs.
+
+- **A worker is given two things**, in its environment: the API's address
+  and its key. It asks for its settings once (`GET /v1/agent/config`) and
+  for its cameras at every heartbeat, as it already did for cameras
+  onboarded in the UI. `edge run` takes no config file; the image's
+  command and health check name none, and the site bundle mounts none.
+- **Settings are one document for every worker** (`edge_settings`,
+  migration 0030): the `agent`, `hotlist`, `alerts` and `api` parts of the
+  old file, edited as JSON on `/edge`. The API image has no edge code, so
+  it checks only the document's shape; the edge checks each setting, and
+  one it cannot use is logged as an error and the defaults are used, so a
+  wrong setting does not stop every camera. Per-worker settings were left
+  out: a worker that needs its own would not be generic.
+- **A change of settings restarts the workers.** Each heartbeat's answer
+  carries a fingerprint of the settings; a worker that started on another
+  exits and Docker starts it again. Settings reach every part of the agent,
+  and applying them in place would be a second way to start one.
+- **Secrets are in Secrets Manager**, in one secret (`lechuza/edge`) of
+  names and values, as the Nest account is in its own. The database holds
+  names only, as the config file held the names of environment variables.
+  The camera forms now take a camera's user name and password, or its
+  stream addresses, and keep them under names made from its id; before,
+  they refused them and told the admin to edit `.env` on the edge. A value
+  is sent only with what names it: a camera's with that camera, to the
+  worker that runs it; an alert channel's with the settings. The edge puts
+  them in its process environment, where the adapters and alert senders
+  already look by name, so nothing downstream changed; they are redacted
+  from its log and written nowhere. A new sign-in restarts that camera.
+- **The API now holds camera passwords and hands them to workers.** That is
+  the cost of this change: before, a camera's password never left its
+  site. Anyone with a worker's key can read the sign-ins of the cameras
+  that worker is given, and an admin of the API can set them (not read
+  them back). `agent_cidrs` still limits where a worker's key works from.
+- **Cameras any worker may run are shared out by the server**
+  (`queries.cameras_for`, `camera.runner_id`). Before, a camera with no
+  agent was offered to every agent, and two would both have run it. Each
+  poll, a worker takes cameras no running worker has, up to an even share,
+  and gives back what it holds above that share. A worker counts as
+  running for three minutes after its last heartbeat. `agent_id` remains
+  as the pin for a camera only one worker can reach. Moving a camera costs
+  up to a heartbeat without it; nothing rebalances by load, only by count.
+- **No registry file.** A worker used to keep the cameras it last read and
+  start from them when the API was out of reach. It now waits for the API.
+  The owner's rule and the secrets both point that way: the file would
+  have to hold sign-ins to be of use.
+- **Workers are added on `/edge`**, which shows the key once, and removed
+  there. Each still has its own key: a shared key would make two workers
+  one to the API.
+- **Taking over a file.** `edge export` prints an old site's settings,
+  cameras and the values its `.env` holds for them, and `/edge` imports
+  it: the cameras become cameras kept by the API. A site with no
+  `LECHUZA_API_URL` whose bundle still mounts `edge.yaml` runs from it and
+  says so, so an image update does not stop it before it is moved over.
+  `--config` stays for development.
+- Not done: per-worker settings, hot lists from a `hotlist.yaml` (they are
+  kept in the UI), a form for the settings instead of JSON, and letting an
+  owner who is not an admin onboard a camera.
+

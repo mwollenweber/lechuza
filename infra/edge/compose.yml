@@ -1,6 +1,8 @@
-# One edge site: the edge agent in a container on any Linux box (amd64 or
-# arm64) or a Mac running Docker. Copy this directory to the box, fill in
-# .env and edge.yaml, then ./update.sh. See infra/edge/README.md.
+# One edge worker: the edge agent in a container on any Linux box (amd64 or
+# arm64) or a Mac running Docker. Copy this directory to the box, put the
+# API's address and the worker's key in .env, then ./update.sh. The worker is
+# sent everything else by the API and keeps no configuration here. See
+# infra/edge/README.md.
 services:
   edge:
     image: ${EDGE_IMAGE:?set EDGE_IMAGE in .env}
@@ -11,8 +13,7 @@ services:
     stop_grace_period: 45s
     env_file: .env
     volumes:
-      - ./edge.yaml:/config/edge.yaml:ro
-      # Event store and spool (var/edge) and the downloaded models.
+      # Event store and spool (var/edge) and the downloaded models. No settings.
       - edge-data:/data
     # The image's own CA bundle covers Let's Encrypt. Only while the API is
     # on a bare IP with Caddy's internal CA: mount that bundle and point
