@@ -22,6 +22,12 @@ Three subjects can be asked for:
 
 Hidden plates and faces, detections labeled "not a plate" and faces
 excluded for quality are left out, as on the timeline's ``all`` view.
+
+A signed-in account is shown each camera where it is. A visitor is never
+told that (``HIDDEN_LOCATION`` in ``api.routes.ui``): their map draws each
+camera at the nearest point of a grid ``VISITOR_GRID`` degrees apart
+(``grid_point``), names no location, and looks back only as far as a
+visitor's search does.
 """
 
 from __future__ import annotations
@@ -56,6 +62,13 @@ MAX_DAYS = 366
 RECENT = 12
 """Sightings listed for one camera, newest first; the count covers them all."""
 
+VISITOR_GRID = 0.01
+"""Degrees between the points a visitor's cameras are drawn at. A camera is
+somewhere in the square of this size around its point: at New Orleans about
+1.1 km north to south and 1 km east to west. The point depends on nothing
+but the camera's own coordinates, so asking again, or for another subject
+or period, tells a visitor no more than the square."""
+
 # The face and the person of a sighting, under names of their own: the shared
 # conditions (``face_excluded``, ``police.unconfirmed_face``) ask about
 # ``FaceMatch`` in subqueries, which would otherwise read it from this query.
@@ -88,8 +101,18 @@ def _local(value: str) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=localtime.zone())
 
 
+def presets(reach: int | None = None) -> tuple[int, ...]:
+    """The presets a viewer who may look ``reach`` days back is offered; all when ``None``."""
+    return tuple(days for days in PRESETS if reach is None or days <= reach)
+
+
 def period(
-    *, days: int = DEFAULT_DAYS, start: str = "", end: str = "", now: datetime | None = None
+    *,
+    days: int = DEFAULT_DAYS,
+    start: str = "",
+    end: str = "",
+    now: datetime | None = None,
+    reach: int | None = None,
 ) -> Period:
     """The period a request asks for.
 
@@ -100,13 +123,18 @@ def period(
             for ``DEFAULT_DAYS`` before ``end``.
         end: When it ends; empty for now.
         now: The current time, for tests.
+        reach: How many days back the viewer may look; ``None`` for an
+            account, which has no limit. A period that starts earlier starts
+            there instead, so a preset or a typed time a minute too early
+            still shows what may be shown.
 
     Returns:
         The period, with timezone-aware bounds.
 
     Raises:
         ValueError: If a bound cannot be read, the period ends before it
-            starts, or it is longer than ``MAX_DAYS``.
+            starts, it is longer than ``MAX_DAYS``, or all of it lies
+            further back than ``reach``.
     """
     current = now or datetime.now(tz=localtime.zone())
     if start or end:
@@ -115,6 +143,12 @@ def period(
     else:
         finish = current
         begin = current - timedelta(days=days if days in PRESETS else DEFAULT_DAYS)
+    if reach is not None:
+        earliest = current - timedelta(days=reach)
+        if begin < finish <= earliest:
+            msg = f"only the last {reach} days are shown without a sign-in"
+            raise ValueError(msg)
+        begin = max(begin, earliest)
     if begin >= finish:
         msg = "the period ends before it starts"
         raise ValueError(msg)
@@ -227,6 +261,19 @@ def _recent(
     return listed
 
 
+def grid_point(lat: float, lon: float) -> tuple[float, float]:
+    """The point of the visitors' grid nearest to a place, as (latitude, longitude).
+
+    The place is within half of ``VISITOR_GRID`` of the point each way.
+    """
+    # Rounded once more: a multiple of 0.01 is rarely a float, and the stray
+    # digits (29.900000000000002) would only look like precision.
+    return (
+        round(round(lat / VISITOR_GRID) * VISITOR_GRID, 6),
+        round(round(lon / VISITOR_GRID) * VISITOR_GRID, 6),
+    )
+
+
 def sightings(  # pylint: disable=too-many-arguments,too-many-locals
     session: Session,
     *,
@@ -236,6 +283,7 @@ def sightings(  # pylint: disable=too-many-arguments,too-many-locals
     span: Period,
     admin: bool = False,
     exact: bool = False,
+    approximate: bool = False,
 ) -> dict[str, object]:
     """Where the subject was seen in ``span``, as GeoJSON with one point for each camera.
 
@@ -247,6 +295,9 @@ def sightings(  # pylint: disable=too-many-arguments,too-many-locals
         span: The period to count sightings in.
         admin: The viewer is an admin, who sees unconfirmed police faces too.
         exact: For ``plate``, match the whole plate in the best read only.
+        approximate: The viewer is a visitor, who is not told where a
+            camera is: each is placed at its point of the visitors' grid
+            (``grid_point``) and its location is left empty.
 
     Returns:
         A ``FeatureCollection``. Every camera that has coordinates is a
@@ -254,6 +305,9 @@ def sightings(  # pylint: disable=too-many-arguments,too-many-locals
         map also shows where the subject was not seen; a deleted camera is
         one only while sightings of it remain. ``total`` counts every match,
         and ``unplaced`` lists the cameras without coordinates that logged some.
+        ``grid`` is ``VISITOR_GRID`` when the points are approximate, so the
+        page can draw the square each camera is in, and ``None`` when they
+        are the cameras' own.
     """
     conditions = [
         *_subject(subject, query, identity_id, admin=admin, exact=exact),
@@ -286,15 +340,16 @@ def sightings(  # pylint: disable=too-many-arguments,too-many-locals
             if count:
                 unplaced.append({"camera": camera.id, "name": name, "count": count})
             continue
+        lat, lon = grid_point(camera.lat, camera.lon) if approximate else (camera.lat, camera.lon)
         features.append(
             {
                 "type": "Feature",
                 "id": camera.id,
-                "geometry": {"type": "Point", "coordinates": [camera.lon, camera.lat]},
+                "geometry": {"type": "Point", "coordinates": [lon, lat]},
                 "properties": {
                     "camera": camera.id,
                     "name": name,
-                    "location": camera.location,
+                    "location": "" if approximate else camera.location,
                     "deleted": camera.deleted_at is not None,
                     "count": count,
                     "first_seen": localtime.show(first),
@@ -312,6 +367,7 @@ def sightings(  # pylint: disable=too-many-arguments,too-many-locals
         "zone": localtime.abbreviation(span.end),
         "total": sum(count for count, _, _ in counted.values()),
         "listed": RECENT,
+        "grid": VISITOR_GRID if approximate else None,
         "features": features,
         "unplaced": unplaced,
     }

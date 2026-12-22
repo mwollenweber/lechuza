@@ -1,14 +1,18 @@
 """The map page: where a plate, a person or the police were seen over a chosen period.
 
-For signed-in accounts only. The map draws every camera at its
-coordinates, which a visitor is never told (``HIDDEN_LOCATION`` in
-``api.routes.ui``), so both the page and its data send a visitor to the
-sign-in page.
+Anyone may open it, as with the other pages. What differs is where the
+cameras are drawn. A signed-in account sees each at its coordinates. A
+visitor is never told those (``HIDDEN_LOCATION`` in ``api.routes.ui``):
+their cameras are drawn at the nearest point of a grid about a kilometre
+apart, with no location named (``api.mapview.grid_point``), and their
+period reaches back only as far as a visitor's search does. Both are
+decided here, by the server; the page is sent nothing more exact.
 
 The page is drawn by MapLibre GL JS over a basemap from
 ``Settings.map_style``, the stack the Retina camera map uses; it gets a
 Content-Security-Policy of its own that lets those two hosts in
-(``api.main.content_security_policy``). No other page does.
+(``api.main.content_security_policy``). No other page does. It opens on
+``Settings.map_center`` whether or not any camera has coordinates.
 """
 
 from __future__ import annotations
@@ -21,10 +25,18 @@ from sqlalchemy.orm import Session
 
 from api import mapview, users
 from api.auth import get_session
-from api.models import User
-from api.routes.ui import _page  # pyright: ignore[reportPrivateUsage]
+from api.routes.ui import VISITOR_SEARCH_DAYS, _page  # pyright: ignore[reportPrivateUsage]
 
-router = APIRouter(tags=["ui"], dependencies=[Depends(users.require_user)])
+router = APIRouter(tags=["ui"])
+
+
+def _reach(request: Request) -> int | None:
+    """How many days back this viewer's map may look; ``None`` for an account, which has no limit.
+
+    The map answers "where was this plate seen", as the search does, so a
+    visitor's reaches no further back than a visitor's search.
+    """
+    return None if users.current_user(request) else VISITOR_SEARCH_DAYS
 
 
 @router.get("/map", response_class=HTMLResponse)
@@ -43,15 +55,19 @@ def map_page(
         linked = uuid.UUID(identity) if identity else None
     except ValueError:
         linked = None
+    settings = request.app.state.settings
+    reach = _reach(request)
     page = _page(
         request,
         session,
         "map.html",
         title="Map",
         people=mapview.people(session, also=linked),
-        presets=mapview.PRESETS,
+        presets=mapview.presets(reach),
         default_days=mapview.DEFAULT_DAYS,
-        map_style=request.app.state.settings.map_style,
+        reach_days=reach,
+        map_style=settings.map_style,
+        map_center=settings.map_center,
     )
     page.headers["Content-Security-Policy"] = request.app.state.map_csp
     return page
@@ -59,6 +75,7 @@ def map_page(
 
 @router.get("/map/sightings")
 def map_sightings(  # pylint: disable=too-many-arguments
+    request: Request,
     *,
     subject: str = "plate",
     q: str = "",
@@ -67,7 +84,6 @@ def map_sightings(  # pylint: disable=too-many-arguments
     start: str = "",
     end: str = "",
     exact: bool = False,
-    user: User = Depends(users.require_user),  # noqa: B008
     session: Session = Depends(get_session),  # noqa: B008
 ) -> JSONResponse:
     """The cameras that saw the subject in the period, as GeoJSON (``api.mapview.sightings``).
@@ -77,9 +93,14 @@ def map_sightings(  # pylint: disable=too-many-arguments
     its place when either is given. A period or a person that cannot be
     read is a 400 that says why. ``exact`` matches ``q`` as a whole plate,
     as the plate page's "on the map" link asks.
+
+    A visitor's cameras are at approximate points and their period is cut
+    to the days a visitor may look back; a period wholly before those is a
+    400 too.
     """
+    user = users.current_user(request)
     try:
-        span = mapview.period(days=days, start=start, end=end)
+        span = mapview.period(days=days, start=start, end=end, reach=_reach(request))
         identity_id = uuid.UUID(identity) if identity else None
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -89,8 +110,9 @@ def map_sightings(  # pylint: disable=too-many-arguments
         query=q.strip()[:32],
         identity_id=identity_id,
         span=span,
-        admin=user.role == "admin",
+        admin=user is not None and user.role == "admin",
         exact=exact,
+        approximate=user is None,
     )
-    # What it names is for the account that asked; no proxy or shared cache keeps it.
+    # What it says depends on who asked; no proxy or shared cache keeps it.
     return JSONResponse(found, headers={"Cache-Control": "no-store"})

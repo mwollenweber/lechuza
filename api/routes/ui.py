@@ -16,7 +16,7 @@ import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
@@ -78,7 +78,9 @@ templates = Jinja2Templates(directory=str(Path(__file__).resolve().parent.parent
 
 # Visitors who are not signed in see the city only. A camera's street-level
 # location tells anyone where to find it, and whether one is set at all is
-# itself a hint, so every camera reads the same to them.
+# itself a hint, so every camera reads the same to them. The map is the one
+# exception, and a bounded one: it shows a visitor which square of about a
+# kilometre a camera with coordinates is in (api.mapview.grid_point).
 HIDDEN_LOCATION = "<hidden>, New Orleans, LA"
 
 
@@ -192,6 +194,8 @@ def _about(request: Request, session: Session) -> HTMLResponse:
             live, labeled_faces=figures.labeled_faces if figures else None
         ),
         unknown_days=request.app.state.settings.unknown_retention_days,
+        # The page names the hosts a visitor's browser talks to: the basemap's is a setting.
+        map_host=urlsplit(request.app.state.settings.map_style).hostname,
     )
 
 

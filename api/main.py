@@ -122,7 +122,7 @@ def _serve_browsers(application: FastAPI, storage: Storage, settings: Settings) 
     application.state.analytics_csp = content_security_policy(
         storage.public_origin(), analytics=True
     )
-    # Only the map page (api.routes.sightmap), which is for signed-in accounts.
+    # Only the map page (api.routes.sightmap), for whoever opens it.
     application.state.map_csp = content_security_policy(
         storage.public_origin(), map_tiles=origin(settings.map_style)
     )

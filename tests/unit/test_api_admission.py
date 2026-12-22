@@ -273,10 +273,11 @@ def test_guessing_agent_keys_is_cut_off_before_it_takes_the_edges_lane() -> None
     asyncio.run(scenario())
 
 
-def test_search_and_full_frames_have_tighter_buckets_than_pages() -> None:
+def test_search_the_map_and_full_frames_have_tighter_buckets_than_pages() -> None:
     async def scenario() -> None:
         gate = Gate(agent_slots=1, ui_slots=1)
         gate.search_rate = RateLimiter(burst=2, per_second=0.5)
+        gate.map_rate = RateLimiter(burst=2, per_second=0.0)
         gate.frame_rate = RateLimiter(burst=2, per_second=0.0)
 
         async def page(_request: Request) -> Response:
@@ -289,6 +290,10 @@ def test_search_and_full_frames_have_tighter_buckets_than_pages() -> None:
         refused = await gate.serve(_request("/search"), page)
         assert refused.headers["retry-after"] == "2"  # one token at half a token per second
         assert await statuses("/timeline", 2) == [200, 200]  # pages are unaffected
+        # The map's lookup has a bucket of its own; opening the page spends none of it.
+        assert await statuses("/map/sightings", 3) == [200, 200, 429]
+        assert await statuses("/map", 3) == [200, 200, 200]
+        assert await statuses("/map/sightings", 1, "198.51.100.7") == [200]
         frame = "/img/0199a1b2-0000-7000-8000-000000000001/annotated.jpg"
         assert await statuses(frame, 3) == [200, 200, 429]
         crop = "/img/0199a1b2-0000-7000-8000-000000000001/plate.jpg"

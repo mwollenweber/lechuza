@@ -96,7 +96,8 @@
       {% elif grouping != 'unknown' %}<li>The measurements of a face that matches no one on file are not kept. A face an administrator has named is kept.</li>{% endif %}
       <li>This site never receives video. Only the pictures of each sighting are uploaded to it.</li>
       <li>The software does not estimate anyone's age or gender.</li>
-      <li>Visitors are not shown a camera's address.</li>
+      <li>Visitors are not shown a camera's address. On <a href="/map">the map</a>, a visitor sees a square about a kilometre across that the camera is somewhere inside, not the camera's place.</li>
+      <li>Opening the map loads its software from cdnjs.cloudflare.com and its background from {{ map_host }}. Both learn your internet address, and {{ map_host }} learns which part of the map you look at. Neither is told which plate or person you asked about.</li>
       <li>An administrator can hide a plate or a person from every public page.</li>
       {% if analytics_on %}<li>Visits to this site are counted with Google Analytics, which sets cookies in your browser. It is not told what you search for, or which plate, person, tag, camera or sighting a page is about.</li>{% endif %}
     </ul>

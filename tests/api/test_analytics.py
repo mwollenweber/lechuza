@@ -86,6 +86,19 @@ def test_searches_load_no_tag(ga_clients: tuple[httpx.Client, httpx.Client]) -> 
         assert "google" not in _policy(page), url
 
 
+def test_the_map_loads_no_tag(ga_clients: tuple[httpx.Client, httpx.Client]) -> None:
+    # Its URL names the plate or the person it shows, in a q Google would read.
+    visitor, _ = ga_clients
+    for url in ("/map", "/map?subject=plate&q=995GXB&exact=1", "/map?subject=face&days=30"):
+        page = visitor.get(url)
+        assert page.status_code == 200, url
+        assert "googletagmanager" not in page.text, url
+        assert "analytics.js" not in page.text, url
+        assert "google" not in _policy(page), url
+        # The map's own policy, which lets in its library and its tiles and nothing else.
+        assert "https://cdnjs.cloudflare.com" in _policy(page), url
+
+
 def test_accounts_are_not_counted(ga_clients: tuple[httpx.Client, httpx.Client]) -> None:
     _, admin = ga_clients
     for url in ("/", "/about", "/timeline", "/identities", "/plate/ABC123"):
