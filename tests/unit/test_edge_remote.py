@@ -283,8 +283,9 @@ def test_health_uses_the_watchdog_settings_the_agent_ran_on(
     assert "disabled" in capsys.readouterr().out
 
 
+@pytest.mark.usefixtures("worker_env")
 def test_values_with_names_that_steer_the_worker_are_not_kept(
-    worker_env: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     for name in ("HTTPS_PROXY", "LECHUZA_PROBE", "PYTHONPATH"):
         monkeypatch.delenv(name, raising=False)

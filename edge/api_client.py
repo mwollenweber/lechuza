@@ -537,15 +537,18 @@ class Uplink(threading.Thread):
 
     def _poll_registry(self, apply: Callable[[list[dict[str, object]]], None]) -> None:
         """Read the camera registry and hand it to the agent, or note that it was not read."""
+        registry: list[dict[str, object]] | None = None
         try:
             registry = self.client.cameras()
-        except ApiError as exc:
+        except ApiRejectedError as exc:
             log.warning("camera registry fetch failed", extra={"error": str(exc)})
-            if isinstance(exc, ApiRejectedError) and exc.status in REFUSED_KEY:
+            if exc.status in REFUSED_KEY:
                 self._lost(revoked=True)
             else:
                 self._registry_stale()
-            registry = None
+        except ApiError as exc:
+            log.warning("camera registry fetch failed", extra={"error": str(exc)})
+            self._registry_stale()
         if registry is not None:
             self._registry_at = self._clock()
             self._registry_lost = None

@@ -295,20 +295,8 @@ def _take_over(
         msg = "no such worker"
         raise ValueError(msg)
     values = {str(k): str(v) for k, v in values.items()}
-    kept = secrets.load(fresh=True) if values else {}
     cameras = [camera_fields(entry if isinstance(entry, dict) else {}) for entry in entries]
-    renamed = sum(_own_names(fields, values, kept) for fields in cameras)
-    # A name a camera no longer refers to, once it has its own, is not kept.
-    referred = {n for f in cameras for n in _referred(f)} | edgeconf.alert_names(settings)
-    for name in [n for n in values if kept.get(n, values[n]) != values[n] and n not in referred]:
-        del values[name]
-    clash = sorted(n for n in values if kept.get(n, values[n]) != values[n])
-    if clash:
-        msg = (
-            f"{', '.join(clash)}: already kept with another value, by another site;"
-            " rename them in what you paste, and where the settings refer to them"
-        )
-        raise ValueError(msg)
+    renamed = _values_to_keep(cameras, values, secrets.load(fresh=True) if values else {}, settings)
     for fields in cameras:
         queries.import_camera(session, {**fields, "agent_id": pin})
     if settings:
@@ -322,6 +310,37 @@ def _take_over(
     if values:
         secrets.update(values)
     return len(entries), len(values), renamed
+
+
+def _values_to_keep(
+    cameras: list[dict[str, object]],
+    values: dict[str, str],
+    kept: dict[str, str],
+    settings: dict[str, object],
+) -> int:
+    """Leave in ``values`` only what may be written beside the values already ``kept``.
+
+    Cameras whose names clash are given their own (``_own_names``); a
+    clashing name nothing refers to any longer is dropped.
+
+    Returns:
+        How many cameras were given names of their own.
+
+    Raises:
+        ValueError: If a clashing name is still referred to, as by an alert.
+    """
+    renamed = sum(_own_names(fields, values, kept) for fields in cameras)
+    referred = {n for f in cameras for n in _referred(f)} | edgeconf.alert_names(settings)
+    for name in [n for n in values if kept.get(n, values[n]) != values[n] and n not in referred]:
+        del values[name]
+    clash = sorted(n for n in values if kept.get(n, values[n]) != values[n])
+    if clash:
+        msg = (
+            f"{', '.join(clash)}: already kept with another value, by another site;"
+            " rename them in what you paste, and where the settings refer to them"
+        )
+        raise ValueError(msg)
+    return renamed
 
 
 def _referred(fields: dict[str, object]) -> tuple[str, ...]:
