@@ -2255,6 +2255,50 @@ nothing was asked of the public server while this was written. The tests
 use a stand-in, over a real connection on the loopback for the request
 itself.
 
+## 2026-12-22 Stored police sightings are held to the lights limits in force now
+
+The light-bar rule of 2026-12-14 reached the edge on 2026-12-18. The owner
+still saw the lit signs of Uber cars at night among the police sightings.
+None had been made since: the six lights-only sightings after the 18th were
+all labeled "police". What was left were the sightings made before, under
+the rule that took any strobe. Of 162 unlabeled ones, 106 failed the
+limits (blue under 0.2 of the roof band and red under 0.05), 92 of them at
+night. The owner had them taken off by hand that day and asked for the
+same to run on the server.
+
+Replayed over the 81 labeled lights-only sightings, twice the labels the
+limits were set on, they drop 37 of the 41 "not police" and keep 36 of the
+40 "police". The four units missed have one small lamp (blue 0.018 to
+0.074), inside the signs' range (up to 0.081), so no limit was moved.
+
+- **Hourly, in the worker** (`api/police_recheck.py`, `recheck`): an
+  unlabeled lights-only vehicle sighting that was judged under looser
+  limits than its camera's newest police sighting records, and fails
+  those, loses its police verdict and the tags the verdict put there. The
+  sighting stays as a plain vehicle sighting. `python -m
+  api.police_recheck` runs it once.
+- **A camera's limits now** are read from the `thresholds` of its newest
+  police vehicle sighting that records them. The API holds no copy of the
+  edge's configuration, and this needs none. A camera whose edge has not
+  yet sent such a sighting is left alone.
+- **Labels outrank the rule.** A labeled sighting is never touched,
+  whichever way it was labeled.
+- **Same limits, no second opinion.** A sighting judged under the limits
+  in force is kept whatever its peaks: the edge saw the frames, the API
+  has two numbers.
+- **Red.** Whether the red strobed is recorded since 2026-12-14. An older
+  sighting with red at 0.05 or more is kept.
+- **The verdict is deleted, not hidden.** One line per sighting goes to
+  the log at info with its lights and both sets of limits, the only record
+  left. A marker column would keep it in the table; it was not worth a
+  migration for evidence that already failed the rule.
+- **Limits that are loosened bring nothing back:** what the edge turned
+  away was never stored.
+- **The health page** shows the limits replayed over the labeled
+  sightings (`score`): kept and dropped for each label. It reports and
+  changes nothing. Moving a limit trades missed units against signs, and
+  stays with the owner.
+
 ## 2026-12-22 Four pages for everyone, a police-only map for visitors, and one way to onboard a camera
 
 The owner asked for a set of changes with one aim behind most of them:
