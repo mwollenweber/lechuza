@@ -42,7 +42,7 @@ from numpy.typing import NDArray
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from api import facefilter, police, queries
+from api import facefilter, police, police_recheck, queries
 from api.db import make_engine, make_session_factory
 from api.models import Camera, Embedding, Event, FaceMatch, Identity
 from api.settings import Settings
@@ -709,10 +709,24 @@ def purge_expired_identities(sessions: sessionmaker[Session], now: datetime | No
     return len(expired)
 
 
+def recheck_police(sessions: sessionmaker[Session]) -> int:
+    """Hold stored lights-only police sightings to the limits now; see ``api.police_recheck``."""
+    try:
+        with sessions() as session:
+            removed = police_recheck.recheck(session)
+            session.commit()
+    except Exception:  # pylint: disable=broad-exception-caught
+        # Housekeeping must not stop the queue; the next hour tries again.
+        log.exception("police recheck failed")
+        return 0
+    return removed
+
+
 def run(settings: Settings, jobs: FaceJobs, *, once: bool = False) -> int:
     """Poll the face queue and handle jobs until interrupted.
 
-    Between batches, expired auto identities are purged hourly and
+    Between batches, expired auto identities are purged hourly, stored police
+    sightings are rechecked against the lights limits hourly, and
     ``jobs.consolidate`` runs every ``settings.face_merge_interval_s``.
 
     Args:
@@ -744,6 +758,7 @@ def run(settings: Settings, jobs: FaceJobs, *, once: bool = False) -> int:
             handled += 1
         if time.monotonic() - last_purge > 3600:
             purge_expired_identities(jobs._sessions)  # pylint: disable=protected-access
+            recheck_police(jobs._sessions)  # pylint: disable=protected-access
             last_purge = time.monotonic()
         interval = settings.face_merge_interval_s
         if 0 < interval < time.monotonic() - last_consolidate:

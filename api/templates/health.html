@@ -94,6 +94,20 @@
   <p class="note">Seen to stored is measured over the last 24 hours' sightings, from the end of each to its arrival here; a backfill stores old sightings and raises it. Expired sightings are deleted by the retention job, so a number that stays above zero means the job is not running.</p>
 </section>
 
+{% if lights is not none %}
+<section class="card">
+  <h2>Police lights rule <span class="stat">· against your labels</span></h2>
+  {% if not lights.labeled %}<div class="empty">No lights-only police sighting is labeled yet.</div>{% else %}
+  <table>
+    <tr><th>label</th><th class="num">kept as police</th><th class="num">dropped</th></tr>
+    <tr><td>police</td><td class="num">{{ lights.police_kept }}</td><td class="num {{ 'warn' if lights.police_dropped else '' }}">{{ lights.police_dropped }}</td></tr>
+    <tr><td>not police</td><td class="num {{ 'warn' if lights.not_police_kept else '' }}">{{ lights.not_police_kept }}</td><td class="num">{{ lights.not_police_dropped }}</td></tr>
+  </table>
+  <p class="note">The lights limits each camera's edge uses now ({% for camera, l in lights.limits|dictsort %}{{ camera }}: blue {{ l.min_bar_fraction }}, red {{ l.min_red_fraction }}{% if not loop.last %}; {% endif %}{% endfor %}), replayed over the {{ lights.labeled }} sightings made by flashing blue alone that are labeled. A dropped "police" is a unit the limits miss; a kept "not police" is a false positive they let through. Nothing here changes the limits. Unlabeled sightings made under looser limits lose their police verdict hourly when they fail these.</p>
+  {% endif %}
+</section>
+{% endif %}
+
 <div class="pair">
 <section class="card">
   <h2>Cameras</h2>

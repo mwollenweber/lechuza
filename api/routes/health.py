@@ -6,8 +6,9 @@ page; a signed-in account without the role gets a 403.
 
 The request log, the lanes and the process are read from memory. The
 database's numbers cost a handful of queries on each view, none of which
-scans the sightings; if they fail, the page says so and still shows the
-rest, since a database in trouble is when the page is wanted.
+scans the sightings (the labeled lights-only police sightings are read,
+a few hundred); if they fail, the page says so and still shows the rest,
+since a database in trouble is when the page is wanted.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 
-from api import health, users
+from api import health, police_recheck, users
 from api.auth import get_session
 from api.routes.ui import _page  # pyright: ignore[reportPrivateUsage]
 
@@ -42,9 +43,11 @@ def health_page(
     loads = state.gate.loads()
     database: health.Database | None = None
     ingest: health.Ingest | None = None
+    lights: police_recheck.Score | None = None
     try:
         database = health.database(session)
         ingest = health.ingest(session)
+        lights = police_recheck.score(session)
     except Exception:  # pylint: disable=broad-exception-caught
         # A statement timeout, most likely; the detail is in the log.
         log.exception("could not read the database for the health page")
@@ -52,7 +55,6 @@ def health_page(
     began = time.monotonic()
     bucket_ready = state.storage.ready()
     bucket_ms = (time.monotonic() - began) * 1000
-    budget = state.visitor_images.budget
     now = datetime.now(tz=UTC)
 
     def ago(at: datetime) -> str:
@@ -75,9 +77,10 @@ def health_page(
         pool=health.pool(state.engine),
         database=database,
         ingest=ingest,
+        lights=lights,
         bucket_ready=bucket_ready,
         bucket_ms=bucket_ms,
-        images_spent_mb=budget.spent / 2**20,
-        images_allowed_mb=budget.bytes_per_day / 2**20,
+        images_spent_mb=state.visitor_images.budget.spent / 2**20,
+        images_allowed_mb=state.visitor_images.budget.bytes_per_day / 2**20,
         duration=health.duration,
     )
