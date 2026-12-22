@@ -137,6 +137,7 @@ def test_a_heartbeat_without_a_place_leaves_a_camera_the_place_it_has(
         camera = session.get(Camera, "side-alley")
         assert camera is not None
         camera.location, camera.lat, camera.lon = "New Orleans, LA", 29.9511, -90.0715
+        camera.place_is_default = True  # as migration 0029 leaves it
     client.post("/v1/agent/heartbeat", json={"cameras": [bare]}, headers=agent_headers)
     camera = _camera(app)
     assert (camera.location, camera.lat, camera.lon) == ("New Orleans, LA", 29.9511, -90.0715)
@@ -145,3 +146,29 @@ def test_a_heartbeat_without_a_place_leaves_a_camera_the_place_it_has(
     client.post("/v1/agent/heartbeat", json={"cameras": [placed]}, headers=agent_headers)
     camera = _camera(app)
     assert (camera.location, camera.lat, camera.lon) == ("Camp St alley", 29.92, -90.1)
+    assert not camera.place_is_default
+    # A real place the file then leaves out is taken off the map, not kept.
+    client.post("/v1/agent/heartbeat", json={"cameras": [bare]}, headers=agent_headers)
+    camera = _camera(app)
+    assert (camera.location, camera.lat, camera.lon) == ("", None, None)
+
+
+def test_an_id_made_from_a_name_never_brings_a_deleted_camera_back(
+    app: FastAPI, client: httpx.Client
+) -> None:
+    typed = {k: v for k, v in FORM.items() if k != "id"}
+    assert client.post("/cameras/new", data=typed, follow_redirects=False).status_code == 303
+    client.post("/cameras/side-alley/enabled", data={"enabled": "0"})
+    assert client.post("/cameras/side-alley/delete", follow_redirects=False).status_code == 303
+
+    # Another camera of the same name gets an id of its own; the deleted one stays deleted.
+    assert client.post("/cameras/new", data=typed, follow_redirects=False).status_code == 303
+    # And a third, while the second is live, is not refused over an id nobody typed.
+    assert client.post("/cameras/new", data=typed, follow_redirects=False).status_code == 303
+    with app.state.sessions() as session:
+        old = session.get_one(Camera, "side-alley")
+        assert old.deleted_at is not None
+        live = session.scalars(
+            select(Camera.id).where(Camera.deleted_at.is_(None), Camera.id.startswith("side-alley"))
+        ).all()
+    assert sorted(live) == ["side-alley-2", "side-alley-3"]

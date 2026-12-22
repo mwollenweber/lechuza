@@ -323,9 +323,8 @@ class _View:
     @property
     def narrowing(self) -> str:
         """The police view's narrowing as a link writes it: ``&who=people&cam=front-gate``."""
-        return (f"&who={self.who}" if self.who else "") + "".join(
-            f"&cam={camera}" for camera in self.picked
-        )
+        pairs = ([("who", self.who)] if self.who else []) + [("cam", c) for c in self.picked]
+        return f"&{urlencode(pairs)}" if pairs else ""
 
 
 def _timeline(  # pylint: disable=too-many-arguments
@@ -1068,13 +1067,16 @@ async def camera_create(
 ) -> Response:
     """Create the camera, or redisplay the form with the problem or the place an address is at.
 
-    A camera with no id typed gets one made from its name, and one with no
-    owner chosen belongs to the admin who onboards it.
+    A camera with no id typed gets one made from its name, with a number
+    added if a camera, deleted or not, already has it. One with no owner
+    chosen belongs to the admin who onboards it.
     """
     admin = users.require_admin(request)
     raw = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
     if not raw.get("id", "").strip():
-        raw["id"] = _slug(raw.get("name", ""))
+        # Made from the name: never one a camera, deleted or not, already has.
+        slug = _slug(raw.get("name", ""))
+        raw["id"] = queries.free_camera_id(session, slug) if slug else ""
     if not raw.get("owner_id", "").strip():
         raw["owner_id"] = str(admin.id)
     error, found = "", None

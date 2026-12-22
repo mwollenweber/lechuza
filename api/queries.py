@@ -477,6 +477,27 @@ def _check_owner(session: Session, fields: Mapping[str, object]) -> None:
         raise ValueError(msg)
 
 
+def free_camera_id(session: Session, base: str) -> str:
+    """``base``, or ``base-2``, ``base-3``…: the first id no camera has ever had.
+
+    An id made from a name must not bring back a deleted camera's row and
+    the sightings it made, as onboarding a typed id does on purpose.
+    """
+    taken = set(
+        session.scalars(select(Camera.id).where(Camera.id.startswith(base, autoescape=True)))
+    ) | set(
+        session.scalars(
+            select(DeletedCamera.id).where(DeletedCamera.id.startswith(base, autoescape=True))
+        )
+    )
+    candidate, n = base, 1
+    while candidate in taken:
+        n += 1
+        suffix = f"-{n}"
+        candidate = base[: 63 - len(suffix)].rstrip("-") + suffix
+    return candidate
+
+
 def create_camera(session: Session, fields: dict[str, object]) -> Camera:
     """Onboard a camera from the form.
 

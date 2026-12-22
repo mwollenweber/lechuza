@@ -42,7 +42,7 @@
 {% if kind == 'police' and not query %}
 {# Narrowing the police view: vehicles or people, and (off a camera's own page) which cameras. #}
 {% set here = ('/camera/' ~ camera) if camera_obj else '/timeline' %}
-{% set cams = ('&cam=' ~ (picked | join('&cam='))) if picked else '' %}
+{% set cams = namespace(q='') %}{% for c in picked %}{% set cams.q = cams.q ~ '&cam=' ~ (c | urlencode) %}{% endfor %}{% set cams = cams.q %}
 {% set also = ('&camera=' ~ camera) if camera and not camera_obj else '' %}
 <form class="card police-filter" method="get" action="{{ here }}">
   <input type="hidden" name="show" value="{{ show }}">

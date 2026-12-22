@@ -2379,10 +2379,16 @@ cameras.
   the pin and its popup says the place is the default, as does the
   configuration page. Any new latitude or longitude, from a form or a
   config file, clears the mark (`Camera._placed`). A heartbeat whose
-  config file gives no place no longer clears the row's, or the next one
-  would undo it; a config file that does give one still decides. Nor can
-  a config file now clear a camera's description or coordinates by leaving
-  them out: the row keeps the last ones it had.
+  config file gives no place keeps the default one, or the next heartbeat
+  would undo it; a config file that does give one still decides. A real
+  place the file then leaves out is cleared, so leaving the coordinates out
+  still takes a camera off the map.
+- **An id made from a name is never one a camera has had.** Onboarding a
+  typed id that was deleted brings that camera and its sightings back, on
+  purpose. An id nobody typed gets `-2`, `-3`… instead
+  (`queries.free_camera_id`), so a new "Front gate" does not inherit a
+  deleted one's sightings, and a second camera of the same name is not
+  refused over a field hidden under the advanced settings.
 
 Not done: an owner has no rights of their own yet. Only admins can
 onboard or change a camera, so self-onboarding still needs a decision on

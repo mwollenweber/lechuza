@@ -139,12 +139,18 @@ def heartbeat(
             continue
         if not row.details_from_ui:
             row.name = cam.name
-            # A config file that gives no place leaves the row its own: the default
-            # an existing camera was given (migration 0029) is not taken away again.
-            row.location = cam.location.description or row.location or ""
             if cam.location.lat is not None and cam.location.lon is not None:
                 row.lat = cam.location.lat
                 row.lon = cam.location.lon
+                row.location = cam.location.description
+            elif row.place_is_default:
+                # The default place an existing camera was given (migration 0029)
+                # is not taken away again by a file that gives none.
+                row.location = cam.location.description or row.location or ""
+            else:
+                # The file decides: leaving the place out takes the camera off the map.
+                row.lat = row.lon = None
+                row.location = cam.location.description
         row.adapter = cam.adapter
         row.agent_id = agent.id
         row.analytics_alpr = cam.analytics_alpr
