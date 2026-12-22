@@ -7,7 +7,7 @@ Search is in ``api.search`` and tags are in ``api.tags``.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -32,6 +32,7 @@ from api.models import (
     PlateRead,
     PlateRule,
     PoliceMatch,
+    User,
 )
 from api.police import labeled_not_police
 
@@ -51,6 +52,17 @@ TIMELINE_KINDS = ("vehicle", "person", "police")
 """What a timeline can narrow to; any other ``kind`` lists everything.
 
 ``police`` is every sighting with a police verdict: vehicles, officers and their faces."""
+
+POLICE_SUBJECTS: dict[str, tuple[str, ...]] = {
+    "vehicles": ("vehicle",),
+    "people": ("person", "face"),
+}
+"""What the police timeline can narrow to, with the ``PoliceMatch.subject`` values of each.
+
+``people`` is the officers and the faces found on them."""
+
+MAX_TIMELINE_CAMERAS = 50
+"""Most cameras one police timeline may be narrowed to."""
 
 TIMELINE_SHOWS = ("all", "unlabeled", "hidden")
 """The timeline views; see ``timeline``."""
@@ -214,8 +226,13 @@ def timeline(  # pylint: disable=too-many-arguments
     before: Event | None = None,
     limit: int = PAGE_SIZE,
     not_police: bool = True,
+    who: str | None = None,
+    camera_ids: Sequence[str] = (),
 ) -> list[Event]:
     """One page of a timeline view, newest first: ``all``, ``unlabeled`` or ``hidden``.
+
+    ``who`` narrows the police view to one of ``POLICE_SUBJECTS``, and
+    ``camera_ids`` narrows any view to those cameras; an empty one is every camera.
 
     ``all`` is every sighting, verified or not, except hidden plates and faces,
     plates marked as errors, and detections labeled "not a plate"; ``hidden``
@@ -227,10 +244,13 @@ def timeline(  # pylint: disable=too-many-arguments
     stmt = select(Event).outerjoin(PlateRead)
     if camera_id:
         stmt = stmt.where(Event.camera_id == camera_id)
+    if camera_ids:
+        stmt = stmt.where(Event.camera_id.in_(camera_ids))
     if kind == "police":
-        stmt = stmt.where(
-            exists(select(1).select_from(PoliceMatch).where(PoliceMatch.event_id == Event.id))
-        )
+        judged = select(1).select_from(PoliceMatch).where(PoliceMatch.event_id == Event.id)
+        if who in POLICE_SUBJECTS:
+            judged = judged.where(PoliceMatch.subject.in_(POLICE_SUBJECTS[who]))
+        stmt = stmt.where(exists(judged))
     elif kind in TIMELINE_KINDS:
         stmt = stmt.where(Event.kind == kind)
     if not not_police:
@@ -409,6 +429,8 @@ def delete_camera(session: Session, camera_id: str) -> None:
     camera.main_url_env = ""
     camera.device_id = ""
     camera.video_id = ""
+    camera.address = ""
+    camera.owner_id = None
     camera.settings = {}
     camera.face_cluster_unknowns = False
     camera.details_from_ui = False
@@ -443,6 +465,18 @@ def deleted_cameras(
     return list(session.scalars(query))
 
 
+def _check_owner(session: Session, fields: Mapping[str, object]) -> None:
+    """Refuse a camera form whose owner is not an account.
+
+    Raises:
+        ValueError: If ``fields`` names an owner that does not exist.
+    """
+    owner_id = fields.get("owner_id")
+    if owner_id is not None and session.get(User, owner_id) is None:
+        msg = "owner_id: no such account"
+        raise ValueError(msg)
+
+
 def create_camera(session: Session, fields: dict[str, object]) -> Camera:
     """Onboard a camera from the form.
 
@@ -454,8 +488,9 @@ def create_camera(session: Session, fields: dict[str, object]) -> Camera:
         The new row.
 
     Raises:
-        ValueError: If the id is taken.
+        ValueError: If the id is taken, or the owner is not an account.
     """
+    _check_owner(session, fields)
     camera_id = str(fields["id"])
     camera = session.get(Camera, camera_id)
     if camera is not None and camera.deleted_at is None:
@@ -576,6 +611,7 @@ def update_camera(session: Session, camera_id: str, fields: dict[str, object]) -
     if camera.source != "ui":
         msg = "this camera is defined in its edge config file; edit it there"
         raise ValueError(msg)
+    _check_owner(session, fields)
     detection = _detection(camera)
     _check_detection(
         enabled=detection.get("enabled", True) is not False,
@@ -683,15 +719,17 @@ def update_camera_settings(
 
 
 def update_camera_details(session: Session, camera_id: str, fields: dict[str, object]) -> Camera:
-    """Edit the name and location of a camera from an edge config file.
+    """Edit the name, location, address and owner of a camera from an edge config file.
 
-    Heartbeats stop overwriting them from then on.
+    Heartbeats stop overwriting the name and location from then on; they
+    never carry an address or an owner.
 
     Raises:
-        ValueError: If the camera does not exist.
+        ValueError: If the camera does not exist, or the owner is not an account.
     """
     camera = _camera(session, camera_id)
-    for key in ("name", "location", "lat", "lon"):
+    _check_owner(session, fields)
+    for key in ("name", "location", "address", "lat", "lon", "owner_id"):
         setattr(camera, key, fields.get(key))
     camera.details_from_ui = True
     return camera

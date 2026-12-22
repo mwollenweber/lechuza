@@ -3,7 +3,7 @@
 {% from "_tags.html" import chips, editor %}
 {% from "_pick.html" import same_person %}
 {% block main %}
-<h2>{{ identity.label }}{% if identity.nicknames %} <span class="stat">“{{ identity.nicknames }}”</span>{% endif %} <span class="stat">{% if signed_in and identity.hidden %}· <span class="badge wrong">hidden</span> {% endif %}· {{ identity.kind }} · {{ sightings | length }} sighting{{ '' if sightings | length == 1 else 's' }} · {{ identity.embeddings | length }} exemplar{{ '' if identity.embeddings | length == 1 else 's' }}{% if identity.expires_at %} · expires {{ identity.expires_at | local('%Y-%m-%d') }} unless named{% endif %}</span>{% if not identity.hidden %}<a class="tile-link" href="/map?subject=face&identity={{ identity.id }}&days=30">on the map</a>{% endif %}</h2>
+<h2>{{ identity.label }}{% if identity.nicknames %} <span class="stat">“{{ identity.nicknames }}”</span>{% endif %} <span class="stat">{% if signed_in and identity.hidden %}· <span class="badge wrong">hidden</span> {% endif %}· {{ identity.kind }} · {{ sightings | length }} sighting{{ '' if sightings | length == 1 else 's' }} · {{ identity.embeddings | length }} exemplar{{ '' if identity.embeddings | length == 1 else 's' }}{% if identity.expires_at %} · expires {{ identity.expires_at | local('%Y-%m-%d') }} unless named{% endif %}</span>{% if signed_in and not identity.hidden %}<a class="tile-link" href="/map?subject=face&identity={{ identity.id }}&days=30">on the map</a>{% endif %}</h2>
 <section class="card">
   {# The profile (job, phone, email, consent note, notes) is for accounts. A
      visitor gets the name and nicknames in the heading above and nothing else

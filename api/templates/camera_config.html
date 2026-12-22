@@ -19,7 +19,7 @@
     {% else %}
     <span class="stat">unknown-face grouping {{ 'on' if camera_obj.face_cluster_unknowns else 'off' }}{% if can_sign_in %} · <a href="/login?next={{ path | urlencode }}">sign in</a> as an admin to change this camera{% endif %}</span>
     {% endif %}
-    <span class="stat">source: {{ 'onboarded in this UI' if camera_obj.source == 'ui' else 'edge config file' }}{% if signed_in %} · agent: {{ camera_obj.agent_id or 'any' }}{% endif %} · last heartbeat: {% if camera_obj.last_seen_at %}{{ camera_obj.last_seen_at | local('%Y-%m-%d %H:%M %Z') }}{% else %}never{% endif %}</span>
+    <span class="stat">source: {{ 'onboarded in this UI' if camera_obj.source == 'ui' else 'edge config file' }}{% if signed_in %} · owner: {{ camera_obj.owner.username if camera_obj.owner else 'nobody' }} · agent: {{ camera_obj.agent_id or 'any' }}{% endif %} · last heartbeat: {% if camera_obj.last_seen_at %}{{ camera_obj.last_seen_at | local('%Y-%m-%d %H:%M %Z') }}{% else %}never{% endif %}</span>
   </div>
 </section>
 {# How a camera is reached (its LAN address, ports, the names of the variables
@@ -32,12 +32,13 @@
     <legend>Identity</legend>
     <label>Camera id <input type="text" value="{{ camera_obj.id }}" disabled><small>fixed once onboarded</small></label>
     <label>Name <input type="text" name="name" value="{{ form.name }}"></label>
-    <label>Location <input type="text" name="location" value="{{ form.location }}"></label>
+    <label>Location <input type="text" name="location" value="{{ form.location }}" maxlength="256" required><small>Required: where the camera is and what it faces.</small></label>
     {% include "_camera_address.html" %}
     <div class="row">
       <label>Latitude <input type="text" name="lat" value="{{ form.lat }}"></label>
       <label>Longitude <input type="text" name="lon" value="{{ form.lon }}"></label>
     </div>
+    {% with nobody = 'nobody' %}{% include "_camera_owner.html" %}{% endwith %}
   </fieldset>
   {% include "_camera_connection.html" %}
   <fieldset>
@@ -96,12 +97,13 @@
     <legend>Identity</legend>
     <label>Camera id <input type="text" value="{{ camera_obj.id }}" disabled><small>set in the edge config file</small></label>
     <label>Name <input type="text" name="name" value="{{ form.name }}"></label>
-    <label>Location <input type="text" name="location" value="{{ form.location }}"></label>
+    <label>Location <input type="text" name="location" value="{{ form.location }}" maxlength="256" required><small>Required: where the camera is and what it faces.</small></label>
     {% include "_camera_address.html" %}
     <div class="row">
       <label>Latitude <input type="text" name="lat" value="{{ form.lat }}"></label>
       <label>Longitude <input type="text" name="lon" value="{{ form.lon }}"></label>
     </div>
+    {% with nobody = 'nobody' %}{% include "_camera_owner.html" %}{% endwith %}
   </fieldset>
   <div class="row"><button class="ok" type="submit">Save</button></div>
   <p class="stat">{% if camera_obj.details_from_ui %}Name and location were set here; the edge config file no longer overrides them.{% else %}Name and location come from the edge config file until saved here; after that, its values are ignored.{% endif %}</p>

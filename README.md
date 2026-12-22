@@ -65,8 +65,10 @@ beside the map. The map opens on New Orleans and frames the cameras once
 there are some to draw; set `LECHUZA_MAP_CENTER` to another
 `latitude,longitude` to open it elsewhere.
 
-Anyone may open the map. A signed-in account sees each camera at its
-coordinates. A visitor is not told where a camera is: the server sends
+Anyone may open the map. A signed-in account may map plates, faces or the
+police, and sees each camera at its coordinates. A visitor's map shows the
+police only: the server answers a visitor's request for a plate or a
+person with the police sightings. A visitor is not told where a camera is: the server sends
 them each camera at the nearest point of a grid 0.01 degrees apart, and
 the page draws the square of about a kilometre the camera is somewhere
 inside. Cameras in one square share a pin. A visitor's map looks back 30
@@ -83,11 +85,12 @@ page says so.
 A camera's latitude and longitude can be typed, or looked up from a street
 address. The lookup is off until `LECHUZA_GEOCODER_URL` names the search
 endpoint of a [Nominatim](https://nominatim.org) server, such as
-`https://nominatim.openstreetmap.org/search`. The camera forms then take a
-street address above the coordinates. An admin who saves with one is shown
+`https://nominatim.openstreetmap.org/search`. Every camera form asks for
+the camera's street address, which is kept with the camera and shown to
+admins only. With a server named, an admin who saves a new address is shown
 the form again with the place the server found and its latitude and
 longitude filled in; nothing is stored until they save that. The address
-goes to the server and is not stored or logged by lechuza. With it go the
+goes to the server and is not logged by lechuza. With it go the
 area the map opens on, so that a match near the site is preferred, and a
 User-Agent that names lechuza. Before pointing it at the public server,
 read its [usage policy](https://operations.osmfoundation.org/policies/nominatim/):
@@ -101,9 +104,12 @@ Open http://127.0.0.1:8001/. A visitor gets the explanation page (also at
 `/about`): what the site is, what it has collected and what it keeps. A
 signed-in account gets the navigation page, with the timeline, search,
 per-plate and per-camera pages, hot list hits and the camera registry
-one click away. Cameras can be onboarded at `/cameras/new` (secrets are
-named by environment variable on the edge host, never typed in) and
-enabled or disabled at `/cameras`. Their settings are stored in the API's
+one click away. Cameras are onboarded at `/cameras/new`, one workflow for
+every kind: pick the kind of camera, connect it (secrets are named by
+environment variable on the edge host, never typed in), say where it is,
+and choose what it looks for. A camera must have a location and a street
+address, and belongs to the account that onboards it unless an admin names
+another. Cameras are enabled or disabled at `/cameras`. Their settings are stored in the API's
 database (RDS on AWS); the edge polls the registry with each heartbeat,
 starts or stops streams accordingly, and restarts a camera whose settings
 were edited at `/camera/<id>/config`. A camera assigned to another agent
@@ -128,7 +134,8 @@ reach on the LAN. Google sends their video from its own servers over
 WebRTC, set up through its Smart Device Management (SDM) API. The edge
 handles this with code ported from
 [nest-rtc](https://github.com/mwollenweber/nest-rtc). Everything is done in
-the UI, as an admin, at **Cameras → + Google Nest camera** (`/cameras/nest`).
+the UI, as an admin: **Cameras → + onboard a camera → Google Nest camera**,
+whose first step links to the Google account page (`/cameras/nest`).
 Nothing is added to `.env` on either host.
 
 1. **Device Access project and OAuth client** (once per Google account).
@@ -146,7 +153,7 @@ Nothing is added to `.env` on either host.
    API exchanges the code for a refresh token and adds it to the same
    secret.
 3. **Onboard.** The page lists the cameras Google shares. *Onboard* opens
-   the usual form with the camera picked and an id suggested, and the
+   the usual onboarding steps with the camera picked and named, and the
    camera starts on the edge within one heartbeat.
 
 The edge holds no Nest credentials and never sees a Google token: an SDM
@@ -187,7 +194,7 @@ current playlist URL from it, and opens that URL with the page as Referer.
 Nothing secret is involved and nothing goes in `.env`. EarthCam owns these
 feeds; use them only as its terms or its permission allow.
 
-Onboard it at `/cameras/new`: choose **EarthCam public webcam**, paste
+Onboard it at `/cameras/new`: choose **EarthCam webcam**, paste
 the camera's link (with its `?cam=` part, for example
 `https://www.earthcam.com/usa/louisiana/neworleans/bourbonstreet/?cam=bourbonstreet`),
 and pick the agent that should run it. The edge starts it within one

@@ -14,6 +14,7 @@
   .mapview .choice { display:flex; flex-wrap:wrap; gap:6px; }
   .mapview .choice button { padding:5px 11px; font-weight:400; }
   .mapview .choice button[aria-pressed=true] { border-color:var(--accent); color:var(--accent); }
+  .mapview .choice button:disabled { opacity:.45; cursor:not-allowed; }
   .mapview select, .mapview input[type=datetime-local] { width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--line); background:#0f1216; color:var(--fg); font:14px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
   .mapview input[type=text] { font-size:15px; letter-spacing:1px; }
   .mapview [hidden] { display:none !important; }
@@ -49,11 +50,13 @@
       <fieldset>
         <legend>Show</legend>
         <div class="choice" id="map-subjects">
-          <button type="button" data-subject="plate" aria-pressed="true">Plates</button>
-          <button type="button" data-subject="face" aria-pressed="false">Faces</button>
-          <button type="button" data-subject="police" aria-pressed="false">Police</button>
+          {# A visitor's map is the police only (api/routes/sightmap.py): the other two are shown switched off. #}
+          {% for subject, label in (('plate', 'Plates'), ('face', 'Faces'), ('police', 'Police')) %}
+          <button type="button" data-subject="{{ subject }}" aria-pressed="{{ 'true' if subject == subjects[0] else 'false' }}"{% if subject not in subjects %} disabled title="for signed-in accounts"{% endif %}>{{ label }}</button>
+          {% endfor %}
         </div>
-        <label data-for="plate">License plate
+        {% if subjects | length == 1 %}<span class="stat">Plates and faces are mapped for signed-in accounts only{% if can_sign_in %}; <a href="/login?next={{ path | urlencode }}">sign in</a>{% endif %}.</span>{% endif %}
+        <label data-for="plate"{{ '' if subjects[0] == 'plate' else ' hidden' }}>License plate
           <input type="text" name="q" maxlength="32" placeholder="all plates" title="part of a plate; ? is one character, * any run" spellcheck="false">
         </label>
         <label data-for="face" hidden>Person
@@ -62,7 +65,7 @@
             {% for id, label in people %}<option value="{{ id }}">{{ label }}</option>{% endfor %}
           </select>
         </label>
-        <p class="stat" data-for="police" id="map-police-note" hidden>Vehicles and people judged police, without those labeled not police.</p>
+        <p class="stat" data-for="police" id="map-police-note"{{ '' if subjects[0] == 'police' else ' hidden' }}>Vehicles and people judged police, without those labeled not police.</p>
       </fieldset>
       <fieldset>
         <legend>Period</legend>
@@ -82,5 +85,5 @@
   <div id="map" role="application" aria-label="Map of where the sightings were logged"></div>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/5.6.0/maplibre-gl.min.js" integrity="sha384-/fkW0eF+JadmqTh/3DP/LoBDPsacir3SNbnZ8aD7sozuTkUVhgCNHPSBfJura3aL" crossorigin="anonymous"></script>
-<script src="/static/map.js" data-style="{{ map_style }}" data-lat="{{ map_center[0] }}" data-lon="{{ map_center[1] }}" data-days="{{ default_days }}" data-admin="{{ '1' if is_admin else '' }}"></script>
+<script src="/static/map.js" data-style="{{ map_style }}" data-lat="{{ map_center[0] }}" data-lon="{{ map_center[1] }}" data-days="{{ default_days }}" data-admin="{{ '1' if is_admin else '' }}" data-subjects="{{ subjects | join(' ') }}"></script>
 {% endblock %}

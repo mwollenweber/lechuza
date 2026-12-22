@@ -1,10 +1,10 @@
 {% extends "base.html" %}
 {% block main %}
-<h2>Google Nest <a class="tile-link" href="/cameras">all cameras</a></h2>
+<h2>Google Nest account <a class="tile-link" href="/cameras/new?adapter=nest">back to onboarding a camera</a></h2>
 {% if error %}<div class="card" style="border-color:var(--bad)">{{ error }}</div>{% endif %}
 
 <section class="card">
-  <p style="margin-top:0">Nest cameras have no RTSP feed and nothing to reach on the LAN. Google sends their video from its servers over WebRTC, set up through its Smart Device Management API. Connect the Google account that owns the cameras once, in three steps; after that each camera is one click to onboard.</p>
+  <p style="margin-top:0">Nest cameras have no RTSP feed and nothing to reach on the LAN. Google sends their video from its servers over WebRTC, set up through its Smart Device Management API. This page is part of <a href="/cameras/new?adapter=nest">onboarding a Nest camera</a>: connect the Google account that owns the cameras once, in the two steps below, and then pick each camera from the list.</p>
   <p class="stat">Status:
     {% if account and account.authorized %}<span class="badge correct">connected</span> project <span class="mono">{{ account.project_id }}</span>
     {% elif account %}<span class="badge not_a_plate">credentials saved, not yet authorized</span>
@@ -52,7 +52,7 @@
 
 {% if account and account.authorized %}
 <section class="card">
-  <h3 style="margin:0 0 8px">3 · Onboard a camera</h3>
+  <h3 style="margin:0 0 8px">3 · Pick a camera to onboard</h3>
   {% if device_error %}<p style="color:var(--bad)">{{ device_error }}</p>{% endif %}
   {% if devices %}
   <table>

@@ -1,38 +1,125 @@
 {% extends "base.html" %}
 {% block main %}
-<h2>Onboard a camera</h2>
-{% if error %}<div class="card" style="border-color:var(--bad)">{{ error }}</div>{% endif %}
+<h2>Onboard a camera <a class="tile-link" href="/cameras">all cameras</a></h2>
+{% if error %}<div class="card" style="border-color:var(--bad)" role="alert">{{ error }}</div>{% endif %}
+{% if not chosen %}
+{# Step 1 on a page of its own: every kind of camera starts here and takes the same steps after it. #}
+<section class="card">
+  <h3 class="step"><span>1</span> What kind of camera is it?</h3>
+  <p class="stat">Pick one. The next page asks only what that kind needs: how to reach it, where it is, and what it should look for.</p>
+  <div class="tiles">
+    {% for key, (label, what) in kinds.items() %}
+    <a class="tile" href="/cameras/new?adapter={{ key }}"><h3>{{ label }}</h3><p>{{ what }}</p></a>
+    {% endfor %}
+  </div>
+</section>
+{% else %}
 <form class="card onboard" method="post" action="/cameras/new">
+  <input type="hidden" name="adapter" value="{{ chosen }}">
   <fieldset>
-    <legend>Identity</legend>
-    <label>Camera id <input type="text" name="id" value="{{ form.id }}" placeholder="front-gate" pattern="[a-z0-9][a-z0-9-]{0,62}" required><small>lowercase letters, digits, dashes; used in paths and events</small></label>
-    <label>Name <input type="text" name="name" value="{{ form.name }}" placeholder="Front gate"></label>
-    <label>Location <input type="text" name="location" value="{{ form.location }}" placeholder="Eleonore St at Camp St, facing the intersection"></label>
-    {% include "_camera_address.html" %}
-    <div class="row">
-      <label>Latitude <input type="text" name="lat" value="{{ form.lat }}" placeholder="optional"></label>
-      <label>Longitude <input type="text" name="lon" value="{{ form.lon }}" placeholder="optional"></label>
-    </div>
+    <legend class="step"><span>1</span> Kind of camera</legend>
+    <p style="margin:0"><b>{{ kinds[chosen][0] }}</b> <a class="tile-link" href="/cameras/new">change</a></p>
+    <small>{{ kinds[chosen][1] }}</small>
   </fieldset>
-  {% include "_camera_connection.html" %}
+
   <fieldset>
-    <legend>Processing</legend>
-    <label>Agent
+    <legend class="step"><span>2</span> Connect it</legend>
+    {% if chosen == 'dahua' %}
+    <label>Camera's address on your network <input type="text" name="host" value="{{ form.host }}" placeholder="192.168.1.52" required><small>The IP address the camera has on your network. Your router's list of devices shows it, and so does the camera's own app.</small></label>
+    <label>Name of its sign-in on the edge <input type="text" name="credentials_env" value="{{ form.credentials_env }}" placeholder="DAHUA" pattern="[A-Z][A-Z0-9_]{0,62}" required><small>Never type the camera's password here. On the computer that runs the edge, put the camera's user name and password in its <code>.env</code> file as <code>DAHUA_USER</code> and <code>DAHUA_PASS</code>, then restart the edge. For a second camera with another password, pick another word here (capitals, digits and <code>_</code>), such as <code>GARAGE</code>, and set <code>GARAGE_USER</code> and <code>GARAGE_PASS</code>.</small></label>
+    {% elif chosen == 'generic' %}
+    <label>Name of its stream address on the edge <input type="text" name="sub_url_env" value="{{ form.sub_url_env }}" placeholder="SIDE_RTSP_SUB" pattern="[A-Z][A-Z0-9_]{0,62}" required><small>Never type the stream's address here: it holds the camera's password. On the computer that runs the edge, put the address of the camera's low-resolution stream in its <code>.env</code> file under a name of your choosing (capitals, digits and <code>_</code>), such as <code>SIDE_RTSP_SUB=rtsp://user:password@192.168.1.60/stream2</code>, then restart the edge. Type that name here. The camera's manual gives its RTSP address.</small></label>
+    <label>Name of its full-resolution stream address <input type="text" name="main_url_env" value="{{ form.main_url_env }}" placeholder="optional, such as SIDE_RTSP_MAIN" pattern="([A-Z][A-Z0-9_]{0,62})?"><small>Optional. Plates are read from this stream, so leave it out only if the camera has one stream.</small></label>
+    {% elif chosen == 'nest' %}
+    {% if nest_devices %}
+    <label>Which camera
+      <select name="device_id" required>
+        {% for d in nest_devices if d.supports_webrtc %}<option value="{{ d.device_id }}" {{ 'selected' if form.device_id == d.device_id else '' }}>{{ d.display_name }} ({{ d.device_type.rsplit('.', 1)[-1] | lower }})</option>{% endfor %}
+      </select>
+      <small>The cameras your Google account shares with lechuza. If one is missing, <a href="/cameras/nest">authorize again</a> and tick it on Google's page.</small>
+    </label>
+    {% else %}
+    <div class="nest-guide">
+      {% if nest_error %}<p style="color:var(--warn); margin:0 0 6px">{{ nest_error }}</p>{% endif %}
+      <p style="margin:0 0 6px">A Nest camera's video comes from Google, so first connect the Google account that owns the camera. It is done once, and every Nest camera after that is picked from a list here.</p>
+      <p style="margin:0"><a href="/cameras/nest"><strong>Connect your Google account</strong></a>, then come back to this page.</p>
+    </div>
+    <input type="hidden" name="device_id" value="{{ form.device_id }}">
+    {% endif %}
+    <small>The edge needs outbound internet access, including UDP. It needs no Nest password of its own.</small>
+    {% elif chosen == 'youtube' %}
+    <label>Link to the live stream <input type="text" name="video_id" value="{{ form.video_id }}" placeholder="https://www.youtube.com/watch?v=xqdukYhcGEU" required><small>Paste the link from your browser's address bar while the stream plays. The stream must be public and live.</small></label>
+    <label>Tallest picture
+      <select name="max_height">
+        {% for h in (1080, 720, 480, 360) %}<option value="{{ h }}" {{ 'selected' if form.max_height | string == h | string else '' }}>{{ h }}p</option>{% endfor %}
+      </select>
+      <small>Lower it to save processing and bandwidth on the edge.</small>
+    </label>
+    <small>There is no password. The edge needs outbound internet access, and Google sees its address.</small>
+    {% elif chosen == 'earthcam' %}
+    <label>Link to the camera's page <input type="text" name="earthcam_link" value="{{ form.earthcam_link }}" placeholder="https://www.earthcam.com/usa/louisiana/neworleans/bourbonstreet/?cam=bourbonstreet" required><small>Paste the link from your browser's address bar while the camera plays; it ends in <code>?cam=</code> and a name.</small></label>
+    <small>There is no password. The edge needs outbound internet access, and EarthCam sees its address. EarthCam owns these feeds; use them only as its terms or its permission allow.</small>
+    {% endif %}
+    <label>Which edge runs it
       <select name="agent_id">
-        <option value="" {{ 'selected' if not form.agent_id else '' }}>any agent</option>
+        <option value="" {{ 'selected' if not form.agent_id else '' }}>any edge</option>
         {% for a in agents %}<option value="{{ a.id }}" {{ 'selected' if form.agent_id == a.id else '' }}>{{ a.name or a.id }}</option>{% endfor %}
       </select>
+      <small>The edge is the computer that watches the camera's video.{% if chosen in ('dahua', 'generic') %} Pick the one on the same network as the camera.{% else %} Any one with internet access will do.{% endif %}{% if not agents %} None has reported in yet: start one before the camera can run (see the README).{% endif %}</small>
     </label>
-    <label class="check"><input type="checkbox" name="analytics_alpr" value="1" {{ 'checked' if form.analytics_alpr in ('1', 'on', 'true') else '' }}> Plate recognition (off by default)</label>
-    <label class="check"><input type="checkbox" name="face_cluster_unknowns" value="1" {{ 'checked' if form.face_cluster_unknowns in ('1', 'on', 'true') else '' }}> Group unknown faces into auto identities (keeps embeddings of unenrolled people for a limited time; off by design)</label>
-    <label class="check"><input type="checkbox" name="analytics_face" value="1" data-face-off-for="youtube earthcam" {{ 'checked' if form.analytics_face in ('1', 'on', 'true') else '' }}> Face recognition (on by default; off by default for a YouTube live stream or an EarthCam webcam)</label>
-    <label class="check"><input type="checkbox" name="analytics_police" value="1" {{ 'checked' if form.analytics_police in ('1', 'on', 'true') else '' }}> Police vehicle and officer detection (on by default; skipped on a camera that cannot run it)</label>
-    <label>Retention, days <input type="text" name="retention_days" value="{{ form.retention_days }}"></label>
   </fieldset>
+
+  <fieldset>
+    <legend class="step"><span>3</span> Say where it is</legend>
+    <label>Name <input type="text" name="name" value="{{ form.name }}" placeholder="Front gate" maxlength="128" required><small>What the camera is called on every page.</small></label>
+    {% include "_camera_address.html" %}
+    <label>Location <input type="text" name="location" value="{{ form.location }}" placeholder="Eleonore St at Camp St, facing the intersection" maxlength="256" required><small>Required: where the camera is and what it faces, in your own words. Signed-in accounts see it; visitors see only the city.</small></label>
+    <div class="row">
+      <label>Latitude <input type="text" name="lat" value="{{ form.lat }}" placeholder="{{ 'filled in from the address' if geocoder_host else 'optional, such as 29.9511' }}"></label>
+      <label>Longitude <input type="text" name="lon" value="{{ form.lon }}" placeholder="{{ 'filled in from the address' if geocoder_host else 'optional, such as -90.0715' }}"></label>
+    </div>
+    <small>The latitude and longitude put the camera on the map. Visitors are shown only the square of about a kilometre it is in.</small>
+    {% with nobody = 'me' %}{% include "_camera_owner.html" %}{% endwith %}
+  </fieldset>
+
+  <fieldset>
+    <legend class="step"><span>4</span> Choose what it looks for</legend>
+    <label class="check"><input type="checkbox" name="analytics_police" value="1" {{ 'checked' if form.analytics_police in ('1', 'on', 'true') else '' }}> Police vehicles and officers</label>
+    <label class="check"><input type="checkbox" name="analytics_alpr" value="1" {{ 'checked' if form.analytics_alpr in ('1', 'on', 'true') else '' }}> License plates</label>
+    <label class="check"><input type="checkbox" name="analytics_face" value="1" {{ 'checked' if form.analytics_face in ('1', 'on', 'true') else '' }}> Faces{% if chosen in ('youtube', 'earthcam') %} <small>(off to begin with on a public stream, which watches passers-by)</small>{% endif %}</label>
+    <small>Each can be changed later on the camera's configuration page.</small>
+  </fieldset>
+
+  <details class="reads">
+    <summary>Advanced settings</summary>
+    <fieldset style="margin-top:10px">
+      <legend>Most cameras need none of these</legend>
+      <label>Camera id <input type="text" name="id" value="{{ form.id }}" placeholder="made from the name, such as front-gate" pattern="[a-z0-9][a-z0-9-]{0,62}"><small>Lowercase letters, digits and dashes; used in links and file names, and fixed once the camera is onboarded.</small></label>
+      <label>Keep sightings for, days <input type="text" name="retention_days" value="{{ form.retention_days }}"></label>
+      <label class="check"><input type="checkbox" name="face_cluster_unknowns" value="1" {{ 'checked' if form.face_cluster_unknowns in ('1', 'on', 'true') else '' }}> Group unknown faces into auto identities (keeps embeddings of unenrolled people for a limited time; off by design)</label>
+      {% if chosen == 'dahua' %}
+      <div class="row">
+        <label>RTSP port <input type="text" name="rtsp_port" value="{{ form.rtsp_port }}"></label>
+        <label>HTTP port <input type="text" name="http_port" value="{{ form.http_port }}"></label>
+        <label>Channel <input type="text" name="channel" value="{{ form.channel }}"></label>
+      </div>
+      {% endif %}
+      {% if chosen in ('dahua', 'generic') %}
+      <label>Full-resolution stream
+        <select name="main_stream">
+          <option value="always" {{ 'selected' if form.main_stream == 'always' else '' }}>always open (needed to read plates)</option>
+          <option value="on_demand" {{ 'selected' if form.main_stream == 'on_demand' else '' }}>opened on demand</option>
+        </select>
+      </label>
+      {% endif %}
+    </fieldset>
+  </details>
+
   <div class="row">
     <button class="ok" type="submit">Onboard camera</button>
     <a href="/cameras" class="tile-link">cancel</a>
   </div>
-  <p class="stat">The camera is stored here and starts on its edge agent within one heartbeat; nothing needs to change on the edge. Pick the agent that should run it: a camera left on "any agent" is offered to every site.</p>
+  <p class="stat">The camera starts on its edge within a minute, and its first sightings show on the timeline soon after. Nothing needs to change on the edge beyond what step 2 asks for.</p>
 </form>
+{% endif %}
 {% endblock %}

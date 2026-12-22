@@ -2254,3 +2254,56 @@ Not done: the address is not offered in the edge config file, a plain
 nothing was asked of the public server while this was written. The tests
 use a stand-in, over a real connection on the loopback for the request
 itself.
+
+## 2026-12-22 Four pages for everyone, a police-only map for visitors, and one way to onboard a camera
+
+The owner asked for a set of changes with one aim behind most of them:
+onboarding simple enough that other people could one day add their own
+cameras.
+
+- **Navigation.** Everyone's top level is about, timeline, map and stats.
+  The plates and faces links are gone from it: the timeline narrows to
+  vehicles, faces or police by itself. An account's other pages follow
+  those four.
+- **A visitor's map shows the police only.** Where one plate or one person
+  was seen, place by place, is now an account's to look up. The server
+  decides (`api/routes/sightmap.py`): a visitor who asks for plates or
+  faces is answered with the police, no plate or name is looked up for
+  them, and no person is listed on their page. The page shows the two
+  buttons switched off, and a plate's and a person's "on the map" links
+  are shown to accounts only.
+- **The police timeline narrows.** `who=vehicles` or `who=people` (officers
+  and the faces found on them, by `PoliceMatch.subject`), and `cam=` for
+  each camera to keep. Both are links and a plain form, so the page needs
+  no script for them, and neither is sent to Google Analytics, which
+  keeps only the query values `api/analytics.py` lists.
+- **The prohibition is repeated on every page**, under the header, after
+  the license banner that states it first. It names what the license
+  names: law enforcement agencies, ICE and DHS, and Project NOLA and
+  Flock Safety. The license does not prohibit surveillance companies as a
+  class, so the strip does not say it does.
+- **One onboarding workflow.** `/cameras/new` first asks what kind of
+  camera it is, then shows one form in numbered steps with only that
+  kind's fields: connect it, say where it is, choose what it looks for.
+  The separate Google Nest button is gone; the Google account page is the
+  Nest kind's first step and links back. The camera id is made from the
+  name unless one is typed under the advanced settings. Credentials are
+  still named by environment variable on the edge and never typed here,
+  which is the one step that is not yet simple enough for a stranger.
+- **A location and a street address are required, and a camera has an
+  owner** (migration 0029: `camera.address`, `camera.owner_id`). This
+  reverses part of the 2026-12-21 decision above: the address is now
+  stored. It is shown to admins only, never to visitors or to the
+  view-only role, and it is not sent to the edge. With a geocoder named, an
+  address is looked up once, when it is new: the form comes back with the
+  place found and a hidden mark of the address it was looked up from, and
+  the next save stores it without asking again. The owner is the account
+  that onboards the camera unless an admin picks another; deleting the
+  account leaves the camera without one. Cameras from an edge config file,
+  and those that existed before, have neither until an admin saves their
+  configuration page, which then asks for both.
+
+Not done: an owner has no rights of their own yet. Only admins can
+onboard or change a camera, so self-onboarding still needs a decision on
+what an owner may do, and a way to give an edge its camera credentials
+without a shell on the edge host.

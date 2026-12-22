@@ -1,0 +1,11 @@
+{# Whose camera it is (camera.owner_id): an account, picked by an admin. A new
+   camera with nobody picked belongs to the admin who onboards it. #}
+{% if is_admin %}
+<label>Owner
+  <select name="owner_id">
+    <option value="" {{ 'selected' if not form.owner_id else '' }}>{{ nobody }}</option>
+    {% for a in accounts %}<option value="{{ a.id }}" {{ 'selected' if form.owner_id | string == a.id | string else '' }}>{{ a.username }}{% if user and a.id == user.id %} (you){% endif %}</option>{% endfor %}
+  </select>
+  <small>The account this camera belongs to.</small>
+</label>
+{% endif %}

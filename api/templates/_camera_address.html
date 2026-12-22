@@ -1,11 +1,10 @@
-{# A street address in place of typed coordinates, above the latitude and
-   longitude on every camera form (api/geocode.py). Offered to admins, and only
-   when a geocoder is named, since the address is sent to it; the label says
-   where. Saving with an address looks it up and shows the form again with the
-   match, so an admin sees what the geocoder answered before any of it is stored. #}
-{% if is_admin and geocoder_host %}
-<label>Street address <input type="text" name="address" value="{{ form.address }}" maxlength="{{ max_address }}" autocomplete="off" placeholder="optional, such as 1300 Perdido St, New Orleans, LA"><small>In place of a latitude and longitude: saving looks the address up at {{ geocoder_host }} and fills them in below for you to check, then save again. The address is sent there and is not stored here.</small></label>
+{# The street address every camera form asks for (camera.address), above the
+   latitude and longitude. It is an admin's to see and to type: nobody else is
+   shown it. While a geocoder is named, saving a form whose address is new looks
+   the address up there and shows the form again with the match, so an admin sees
+   what the geocoder answered before any of it is stored (api/routes/ui.py). #}
+{% if is_admin %}
+<label>Street address <input type="text" name="address" value="{{ form.address }}" maxlength="{{ max_address }}" autocomplete="off" placeholder="1300 Perdido St, New Orleans, LA" required><small>Required, and shown to admins only.{% if geocoder_host %} Saving a new address looks it up at {{ geocoder_host }}, which is sent it, and fills in the latitude and longitude below for you to check before you save again.{% else %} To have the latitude and longitude filled in from it, name a geocoder in <code>LECHUZA_GEOCODER_URL</code> (see the README).{% endif %}</small></label>
+<input type="hidden" name="address_checked" value="{{ form.address_checked }}">
 {% if found %}<p class="stat" id="found">Found <b>{{ found.name or 'a match' }}</b>. Its latitude and longitude are filled in below and nothing is saved yet: check them, then save.{% if found.credit %} <small>{{ found.credit }}</small>{% endif %}</p>{% endif %}
-{% elif is_admin %}
-<small>To fill in the latitude and longitude from a street address, name a geocoder in <code>LECHUZA_GEOCODER_URL</code> (see the README).</small>
 {% endif %}

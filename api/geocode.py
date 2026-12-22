@@ -1,23 +1,24 @@
 """A street address to a latitude and longitude, for the camera forms.
 
 The map needs coordinates, and coordinates are not what anyone knows a
-place by, so the camera forms take a street address as well. Turning one
+place by, so the camera forms ask for a street address as well and keep
+it with the camera (``camera.address``, shown to admins only). Turning one
 into a point means asking a geocoder, and lechuza has none of its own: the
 address is sent to the service named by ``LECHUZA_GEOCODER_URL``, the
 search endpoint of a Nominatim server (https://nominatim.org). Unset,
-which is the default, nothing is sent anywhere and the forms take
-coordinates only.
+which is the default, nothing is sent anywhere: the address is kept as
+typed and the coordinates are an admin's to type.
 
 The service is told the address an admin typed, the area the map opens on
 (so a match near the deployment is preferred), and that the request comes
-from lechuza. The address is not stored and not logged here; what is kept
-is the latitude and longitude the admin then saves.
+from lechuza. The address is not logged here; it is kept on the camera's
+row, with the latitude and longitude, once the admin saves the form.
 
 The public server at nominatim.openstreetmap.org has a usage policy:
 https://operations.osmfoundation.org/policies/nominatim/. The parts this
 module is responsible for are at most one request a second, a User-Agent
 that names the application, no lookup that nobody asked for (one for each
-form an admin submits with an address in it, and none while they type),
+new address an admin submits on a form, and none while they type),
 and a way to stop using the service without a new release (unset the
 variable). The policy also asks that no personal data be sent; whether a
 camera's address is that is for whoever runs the site to decide.

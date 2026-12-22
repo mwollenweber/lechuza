@@ -38,8 +38,17 @@ class Camera(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     name: Mapped[str] = mapped_column(String(128), default="")
     location: Mapped[str] = mapped_column(String(256), default="")
+    address: Mapped[str] = mapped_column(String(200), default="")
+    """The street address the camera is at, asked for on the camera forms. Shown to
+    admins only, and never sent to the edge. Empty for a camera no form has been saved for."""
     lat: Mapped[float | None] = mapped_column(Float)
     lon: Mapped[float | None] = mapped_column(Float)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL"), index=True
+    )
+    """The account the camera belongs to: whoever onboarded it, or whom an admin named.
+    None for a camera from an edge config file until an admin names one."""
+    owner: Mapped[User | None] = relationship(lazy="selectin")
     adapter: Mapped[str] = mapped_column(String(16), default="")
     agent_id: Mapped[str | None] = mapped_column(ForeignKey("agent.id", ondelete="SET NULL"))
     analytics_alpr: Mapped[bool] = mapped_column(Boolean, default=False)

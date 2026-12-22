@@ -9,6 +9,8 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from api.geocode import MAX_ADDRESS
+
 _NOT_PLATE = re.compile(r"[^A-Za-z0-9 ._-]")
 """Characters a plate read may not carry: it is shown in pages and confirm prompts."""
 _NOT_LETTERING = re.compile(r"[^A-Za-z0-9 .,'&#/_-]")
@@ -556,11 +558,30 @@ def earthcam_camera(value: str) -> tuple[str, str] | None:
     return (match["page"], match["cam"]) if match else None
 
 
+def _where(raw: dict[str, str]) -> dict[str, str]:
+    """A camera form's location and street address, tidied, both of which it must have.
+
+    Raises:
+        ValueError: If either is missing. The message is shown on the form.
+    """
+    location = " ".join(raw.get("location", "").split())
+    address = " ".join(raw.get("address", "").split())
+    if not location:
+        msg = "location: required; say where the camera is and what it faces"
+        raise ValueError(msg)
+    if not address:
+        msg = "address: required; the street address the camera is at"
+        raise ValueError(msg)
+    return {"location": location, "address": address}
+
+
 class CameraForm(BaseModel):
     """The onboarding form, validated before it becomes a camera row.
 
     Credentials are named by environment variable on the edge host; the
-    form never accepts a password or a URL with one in it.
+    form never accepts a password or a URL with one in it. A camera must
+    have a location and a street address; its owner is an account's id,
+    which the routes check and fill in.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -568,9 +589,11 @@ class CameraForm(BaseModel):
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
     name: str = Field(default="", max_length=128)
     adapter: Literal["dahua", "generic", "nest", "earthcam", "youtube"] = "dahua"
-    location: str = Field(default="", max_length=256)
+    location: str = Field(min_length=1, max_length=256)
+    address: str = Field(min_length=1, max_length=MAX_ADDRESS)
     lat: float | None = Field(default=None, ge=-90, le=90)
     lon: float | None = Field(default=None, ge=-180, le=180)
+    owner_id: int | None = Field(default=None, ge=1)
     host: str = Field(default="", max_length=128)
     rtsp_port: int = Field(default=554, ge=1, le=65535)
     http_port: int = Field(default=80, ge=1, le=65535)
@@ -623,10 +646,13 @@ class CameraForm(BaseModel):
             "name": "",
             "adapter": "dahua",
             "location": "",
-            # A box on the form and not a column: the routes look it up and never save it.
             "address": "",
+            # Not a column: the address the coordinates on the form were looked up from
+            # (api.routes.ui), so that saving what was found does not ask again.
+            "address_checked": "",
             "lat": "",
             "lon": "",
+            "owner_id": "",
             "host": "",
             "rtsp_port": "554",
             "http_port": "80",
@@ -704,6 +730,8 @@ class CameraForm(BaseModel):
         if cleaned.get("adapter") == "generic" and not cleaned.get("sub_url_env"):
             msg = "sub_url_env: required for a generic camera"
             raise ValueError(msg)
+        # After the connection, as on the form: how to reach the camera, then where it is.
+        cleaned.update(_where(raw))
         return cls.model_validate(cleaned)
 
     def to_columns(self) -> dict[str, object]:
@@ -712,7 +740,7 @@ class CameraForm(BaseModel):
 
 
 class CameraDetailsForm(BaseModel):
-    """Name and location of a camera from an edge config file, edited in the UI.
+    """Name, location, address and owner of a camera from an edge config file, edited in the UI.
 
     The connection, analytics and retention stay in the edge config file;
     these fields are registry-only and the edge does not read them back.
@@ -721,16 +749,21 @@ class CameraDetailsForm(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     name: str = Field(default="", max_length=128)
-    location: str = Field(default="", max_length=256)
+    location: str = Field(min_length=1, max_length=256)
+    address: str = Field(min_length=1, max_length=MAX_ADDRESS)
     lat: float | None = Field(default=None, ge=-90, le=90)
     lon: float | None = Field(default=None, ge=-180, le=180)
+    owner_id: int | None = Field(default=None, ge=1)
 
     @classmethod
     def from_form(cls, raw: dict[str, str]) -> CameraDetailsForm:
-        """Parse urlencoded form fields; an empty latitude or longitude means "unset"."""
-        return cls.model_validate(
-            {k: v for k, v in raw.items() if v != "" or k in ("name", "location")}
-        )
+        """Parse urlencoded form fields; an empty latitude, longitude or owner means "unset".
+
+        Raises:
+            ValueError: If the location or the street address is missing.
+        """
+        raw = {**raw, **_where(raw)}
+        return cls.model_validate({k: v for k, v in raw.items() if v != "" or k == "name"})
 
 
 MAX_ZONE_POINTS = 64

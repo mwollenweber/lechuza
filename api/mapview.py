@@ -49,7 +49,10 @@ from api.search import SearchTerms
 from vision.plates import normalize_plate
 
 SUBJECTS = ("plate", "face", "police")
-"""What the map can show; any other ``subject`` is read as ``plate``."""
+"""What the map can show an account; any other ``subject`` is read as the first."""
+
+VISITOR_SUBJECTS = ("police",)
+"""What the map shows a visitor who is not signed in: the police, and no plate or person."""
 
 PRESETS = (1, 7, 30, 90)
 """The periods offered as buttons, in days back from now."""

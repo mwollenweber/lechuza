@@ -43,18 +43,22 @@ def _police_event(
     police: dict[str, object] | None = None,
     camera: str = "front-gate",
     more: tuple[str, ...] = (),
+    at: datetime | None = None,
 ) -> str:
-    """Post a vehicle sighting carrying a police verdict and the vehicle crop; returns its id."""
+    """Post a vehicle sighting carrying a police verdict and the vehicle crop; returns its id.
+
+    It is at ``STARTED`` unless ``at`` gives the moment.
+    """
     event_id = str(uuid.uuid7())
-    started = datetime.fromisoformat(STARTED)
+    started = at or datetime.fromisoformat(STARTED)
     body = {
         "event_id": event_id,
         "camera_id": camera,
         "kind": "vehicle",
         "motion": "passing",
         "track_id": 7,
-        "started_at": STARTED,
-        "ended_at": "2026-12-04T15:00:04+00:00",
+        "started_at": started.isoformat(),
+        "ended_at": (started + timedelta(seconds=4)).isoformat(),
         "stream": "main",
         "frame_seq": 88,
         "hits": 6,

@@ -1,12 +1,14 @@
-"""Tests for how the camera form reads a YouTube live stream or an EarthCam webcam."""
+"""Tests for how the camera form reads a stream's link, and what it asks about the place."""
 
 from __future__ import annotations
 
 import pytest
 
-from api.schemas import CameraForm, earthcam_camera, youtube_video_id
+from api.schemas import CameraDetailsForm, CameraForm, earthcam_camera, youtube_video_id
 
 VIDEO_ID = "xqdukYhcGEU"
+# What every camera form must say about where the camera is.
+WHERE = {"location": "Bourbon at St Peter", "address": "701 Bourbon St, New Orleans, LA"}
 
 
 @pytest.mark.parametrize(
@@ -48,6 +50,7 @@ def test_form_stores_the_bare_id_and_the_rendition_limit() -> None:
             "adapter": "youtube",
             "video_id": f"https://youtu.be/{VIDEO_ID}",
             "max_height": "720",
+            **WHERE,
         }
     )
     assert (form.adapter, form.video_id, form.max_height) == ("youtube", VIDEO_ID, 720)
@@ -65,7 +68,13 @@ def test_form_needs_a_video_for_youtube_and_keeps_refusing_links_elsewhere() -> 
         )
     with pytest.raises(ValueError, match="max_height"):
         CameraForm.from_form(
-            {"id": "street", "adapter": "youtube", "video_id": VIDEO_ID, "max_height": "90"}
+            {
+                "id": "street",
+                "adapter": "youtube",
+                "video_id": VIDEO_ID,
+                "max_height": "90",
+                **WHERE,
+            }
         )
 
 
@@ -112,7 +121,7 @@ def test_other_earthcam_links_are_refused(typed: str) -> None:
 
 def test_an_earthcam_form_stores_page_and_cam() -> None:
     form = CameraForm.from_form(
-        {"id": "nola-bourbon", "adapter": "earthcam", "earthcam_link": EARTHCAM_LINK}
+        {"id": "nola-bourbon", "adapter": "earthcam", "earthcam_link": EARTHCAM_LINK, **WHERE}
     )
     columns = form.to_columns()
     assert (columns["adapter"], columns["page"], columns["cam"]) == (
@@ -132,7 +141,7 @@ def test_an_earthcam_form_starts_with_faces_off_and_police_on() -> None:
 
 
 def test_an_unticked_police_box_turns_police_off() -> None:
-    base = {"id": "nola-bourbon", "adapter": "earthcam", "earthcam_link": EARTHCAM_LINK}
+    base = {"id": "nola-bourbon", "adapter": "earthcam", "earthcam_link": EARTHCAM_LINK, **WHERE}
     assert CameraForm.from_form(base).analytics_police is False
     assert CameraForm.from_form({**base, "analytics_police": "1"}).analytics_police is True
 
@@ -192,3 +201,27 @@ def test_an_unticked_box_stays_unticked_when_the_form_is_shown_again() -> None:
         "",
         "",
     )
+
+
+@pytest.mark.parametrize(
+    ("missing", "message"), [("location", "location: required"), ("address", "address: required")]
+)
+def test_a_camera_form_needs_a_location_and_a_street_address(missing: str, message: str) -> None:
+    form = {"id": "gate", "adapter": "dahua", "host": "192.168.1.52", **WHERE}
+    assert CameraForm.from_form(form).address == WHERE["address"]
+    with pytest.raises(ValueError, match=message):
+        CameraForm.from_form({**form, missing: "   "})
+    with pytest.raises(ValueError, match=message):
+        CameraDetailsForm.from_form({"name": "Gate", **WHERE, missing: ""})
+    # How to reach the camera is asked first, as on the form.
+    with pytest.raises(ValueError, match="host: required"):
+        CameraForm.from_form({"id": "gate", "adapter": "dahua"})
+
+
+def test_a_typed_address_is_stored_without_stray_spacing() -> None:
+    form = CameraForm.from_form(
+        {"id": "gate", "host": "192.168.1.52", **WHERE, "address": "  701  Bourbon St "}
+    )
+    assert form.address == "701 Bourbon St"
+    details = CameraDetailsForm.from_form({**WHERE, "lat": "", "lon": "", "owner_id": ""})
+    assert (details.lat, details.lon, details.owner_id) == (None, None, None)

@@ -11,6 +11,7 @@ DAHUA = {
     "name": "Side alley",
     "adapter": "dahua",
     "location": "Camp St alley",
+    "address": "1300 Perdido St, New Orleans, LA",
     "host": "192.168.86.52",
     "rtsp_port": "8554",
     "http_port": "8080",
@@ -25,6 +26,8 @@ NEST = {
     "name": "Back yard",
     "adapter": "nest",
     "device_id": "AVPHwEuNESTDEVICEID0123456789",
+    "location": "Back yard, facing the gate",
+    "address": "1340 Poydras St, New Orleans, LA",
     "retention_days": "30",
 }
 SECRETS = (
@@ -35,6 +38,8 @@ SECRETS = (
     "AVPHwEuNESTDEVICEID0123456789",
     "Camp St alley",
     "Eleonore at Camp",
+    "1300 Perdido St",
+    "1340 Poydras St",
 )
 
 

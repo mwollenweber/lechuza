@@ -24,8 +24,8 @@
     </label>
     {% else %}
     {% if nest_error %}<p style="color:var(--warn); margin:0">{{ nest_error }}</p>{% endif %}
-    <p style="margin:4px 0">Nest cameras are onboarded from the <a href="/cameras/nest"><strong>Google Nest</strong></a> page: connect the Google account there once, then pick a camera from its list.</p>
-    <label>Nest device ID <input type="text" name="device_id" value="{{ form.device_id }}" placeholder="AVPHwEu…" pattern="[A-Za-z0-9_-]{1,256}"><small>Filled in for you when you come from the Google Nest page.</small></label>
+    <p style="margin:4px 0">Connect the <a href="/cameras/nest"><strong>Google account</strong></a> that owns the camera once, then pick the camera from its list.</p>
+    <label>Nest device ID <input type="text" name="device_id" value="{{ form.device_id }}" placeholder="AVPHwEu…" pattern="[A-Za-z0-9_-]{1,256}"><small>Filled in for you when you pick the camera from the Google account's list.</small></label>
     {% endif %}
     <p class="stat" style="margin:4px 0">Video comes from Google, not the LAN, so the edge needs outbound internet access, including UDP. It gets short-lived access tokens from this API and needs no Nest credentials of its own. Nest has one stream, used for detection, plates and faces alike.</p>
   </div>

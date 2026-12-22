@@ -270,6 +270,9 @@ def _block(client: httpx.Client, headers: dict[str, str]) -> None:
     assert client.post("/v1/agent/heartbeat", json=body, headers=headers).status_code == 200
     seen(client, headers, 0, at=_just_now(), plate="XYZ9876", camera="side-door")
     seen(client, headers, 1, plate="XYZ9876", camera="alley")
+    # What a visitor's map shows: the police, at the same two cameras.
+    _police_event(client, headers, camera="side-door", at=_just_now())
+    _police_event(client, headers, camera="alley", at=_just_now() - timedelta(days=1))
 
 
 def test_a_visitor_is_shown_each_camera_within_a_square_not_at_its_place(
@@ -280,7 +283,7 @@ def test_a_visitor_is_shown_each_camera_within_a_square_not_at_its_place(
     for headers in ({}, {users.VIEW_ONLY_HEADER: "1"}):
         page = anon.get("/map", headers=headers)
         assert page.status_code == 200
-        response = anon.get("/map/sightings?subject=plate", headers=headers)
+        response = anon.get("/map/sightings?subject=police", headers=headers)
         assert response.status_code == 200
         assert response.headers["cache-control"] == "no-store"
         for secret in EXACT:
@@ -305,6 +308,37 @@ def test_a_visitor_is_shown_each_camera_within_a_square_not_at_its_place(
             (-90.06, 29.96),
             (-90.1, 29.9),
         }, query
+
+
+def test_a_visitors_map_shows_the_police_and_no_plate_or_person(
+    client: httpx.Client, viewer: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    _block(client, agent_headers)
+    seen(client, agent_headers, 0, at=_just_now(), face=True, camera="side-door")
+    # Whatever a visitor asks for, a plate or a person by name, the answer is the police.
+    for query in ("", "subject=plate", "subject=plate&q=XYZ9876&exact=1", "subject=face"):
+        found = anon.get(f"/map/sightings?{query}").json()
+        assert (found["subject"], found["total"]) == ("police", 2), query
+        labels = {s["label"] for f in found["features"] for s in f["properties"]["sightings"]}
+        assert labels == {"police vehicle"}, query
+        assert "XYZ9876" not in str(found), query
+    # Away from home an account is a visitor too.
+    away = viewer.get("/map/sightings?subject=plate", headers={users.VIEW_ONLY_HEADER: "1"})
+    assert away.json()["subject"] == "police"
+
+    page = anon.get("/map").text
+    assert 'data-subject="police" aria-pressed="true">' in page
+    for off in ("plate", "face"):
+        assert f'data-subject="{off}" aria-pressed="false" disabled' in page
+    assert 'data-subjects="police"' in page
+    assert page.count("<option") == 1  # "all faces": no person is offered to look up
+    # An account's page offers all three, plates first, and an account is given what it asks for.
+    for http in (viewer, client):
+        account = http.get("/map").text
+        assert 'data-subjects="plate face police"' in account
+        assert "disabled" not in account.split('id="map-subjects"')[1].split("</div>")[0]
+        assert _map(http, subject="plate")["subject"] == "plate"
+        assert _map(http, subject="face")["total"] == 1
 
 
 def test_an_account_is_shown_each_camera_where_it_is(
@@ -332,7 +366,10 @@ def test_visitors_are_linked_to_the_map(
     link = 'href="/map?subject=plate&q=XYZ9876&exact=1&days=30"'
     for http in (anon, viewer, client):
         assert 'href="/map"' in http.get("/timeline").text
+    # A plate's own map is an account's: a visitor's map shows the police only.
+    for http in (viewer, client):
         assert link in http.get("/plate/XYZ9876").text
+    assert "/map?subject=plate" not in anon.get("/plate/XYZ9876").text
     # Only an admin is told how to put a camera on the map; the script reads this.
     assert 'data-admin="1"' in client.get("/map").text
     for http in (anon, viewer):
@@ -343,15 +380,14 @@ def test_a_visitors_map_reaches_back_as_far_as_a_visitors_search(
     client: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
 ) -> None:
     _cameras(client, agent_headers)
-    seen(client, agent_headers, 0, at=_just_now(), plate="ABC1234")
-    seen(client, agent_headers, 20, plate="ABC1234")
-    seen(client, agent_headers, 45, plate="ABC1234")
-    assert _map(client, subject="plate", days=90)["total"] == 3
+    for days_ago in (0, 20, 45):
+        _police_event(client, agent_headers, at=_just_now() - timedelta(days=days_ago))
+    assert _map(client, subject="police", days=90)["total"] == 3
     # A longer preset, or an earlier From, is cut to the days a visitor may look back.
     now = datetime.now(tz=localtime.zone())
     typed = (now - timedelta(days=60)).strftime(mapview.INPUT_FORMAT)
     for params in ({"days": 90}, {"start": typed}):
-        found = _map(anon, subject="plate", **params)
+        found = _map(anon, subject="police", **params)
         assert found["total"] == 2, params
         began = datetime.strptime(found["start"], mapview.INPUT_FORMAT).replace(
             tzinfo=localtime.zone()

@@ -20,8 +20,13 @@
   const HOME_ZOOM = 11;
   const NO_PINS = 'No camera has coordinates yet, so none is on the map.';
 
+  // What this viewer may map: everything for an account, the police for a
+  // visitor. The server decides (api/routes/sightmap.py); this only keeps the
+  // page from asking for what it would not be given.
+  const ALLOWED = (tag.dataset.subjects || 'plate face police').split(' ');
+
   // What is asked for. `days` is a preset; null once From or To was typed.
-  const state = { subject: 'plate', days: Number(tag.dataset.days) || 7, exact: false };
+  const state = { subject: ALLOWED[0], days: Number(tag.dataset.days) || 7, exact: false };
   let map = null;
   let styled = false; // the basemap's style has loaded, so layers can be added to it
   let pins = [];
@@ -70,7 +75,7 @@
   // A link can say what to show: /map?subject=face&identity=<id>&days=30.
   function readLink() {
     const link = new URLSearchParams(location.search);
-    if (Object.hasOwn(NOUNS, link.get('subject') || '')) state.subject = link.get('subject');
+    if (ALLOWED.includes(link.get('subject') || '')) state.subject = link.get('subject');
     // From a plate's page: that whole plate only, until the box is edited.
     state.exact = link.get('exact') === '1';
     form.elements.q.value = link.get('q') || '';
