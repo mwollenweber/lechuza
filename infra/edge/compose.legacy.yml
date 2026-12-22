@@ -1,0 +1,9 @@
+# Only for a site set up before workers took their settings from the API:
+# it still runs from its edge.yaml until that is exported to the API's /edge
+# page and removed. edge.sh and update.sh add this file to COMPOSE_FILE in
+# .env while edge.yaml is here and take it out once it is gone, so the file is
+# never mounted when it is missing (Docker would make a directory of it).
+services:
+  edge:
+    volumes:
+      - ./edge.yaml:/config/edge.yaml:ro

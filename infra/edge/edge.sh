@@ -29,7 +29,7 @@ set -eu
 
 API_URL=https://lechuza.perdidoinstitute.com
 LOCAL_IMAGE=lechuza-edge:local
-BUNDLE="compose.yml compose.logs.yml logs.conf logs-parsers.conf update.sh edge.sh
+BUNDLE="compose.yml compose.logs.yml compose.legacy.yml logs.conf logs-parsers.conf update.sh edge.sh
 env.example pull.env.example logs.env.example README.md TROUBLESHOOTING.md MOVING.md"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -55,6 +55,32 @@ set_env() {
 }
 
 stamp() { date +%Y%m%d-%H%M%S; }
+
+# Mount edge.yaml (compose.legacy.yml) exactly while the site in $1 has one:
+# a site set up before workers took their settings from the API keeps
+# running from its file, and one whose file is gone never mounts a missing
+# path. Kept in step through COMPOSE_FILE in .env, which compose reads.
+sync_legacy() {
+  [ -f "$1/.env" ] || return 0
+  files="$(val COMPOSE_FILE "$1/.env")"
+  if [ -f "$1/edge.yaml" ]; then
+    case ":$files:" in
+      *:compose.legacy.yml:*) ;;
+      *)
+        set_env COMPOSE_FILE "${files:-compose.yml}:compose.legacy.yml" "$1/.env"
+        echo "  this site has an edge.yaml: compose.legacy.yml mounts it (COMPOSE_FILE in .env)"
+        ;;
+    esac
+  else
+    case ":$files:" in
+      *:compose.legacy.yml:*)
+        files="$(printf '%s' ":$files:" | sed 's/:compose\.legacy\.yml:/:/g; s/^://; s/:$//')"
+        set_env COMPOSE_FILE "${files:-compose.yml}" "$1/.env"
+        echo "  edge.yaml is gone: compose.legacy.yml taken out of COMPOSE_FILE in .env"
+        ;;
+    esac
+  fi
+}
 
 in_repo() { [ -f "$1/../../edge/Dockerfile" ]; }
 
@@ -112,6 +138,7 @@ check_site() {
   in_repo "$HERE" && die "run this from the site directory, or: infra/edge/edge.sh setup <dir>"
   cd "$HERE"
   [ -f compose.yml ] || die "no compose.yml in $HERE; set it up with: infra/edge/edge.sh setup $HERE"
+  sync_legacy "$HERE"
   if ! out="$(problems)"; then
     echo "$out" >&2
     die "not ready to start; fix the above in $HERE"
@@ -168,6 +195,7 @@ cmd_setup() {
     set_env LECHUZA_API_URL "$API_URL" "$dir/.env"
     echo "  LECHUZA_API_URL=$API_URL in .env"
   fi
+  sync_legacy "$dir"
   if [ -f "$dir/edge.yaml" ]; then
     echo "  this site has an edge.yaml: run ./edge.sh export there and paste it into $API_URL/edge,"
     echo "  then set LECHUZA_API_URL in .env, remove edge.yaml and ./edge.sh restart"

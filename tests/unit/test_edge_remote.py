@@ -281,3 +281,122 @@ def test_health_uses_the_watchdog_settings_the_agent_ran_on(
     write_health(health, HealthReport(True, time.time() - 9000, [], watchdog=False))
     assert cli.main(["health"]) == 0
     assert "disabled" in capsys.readouterr().out
+
+
+def test_values_with_names_that_steer_the_worker_are_not_kept(
+    worker_env: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    for name in ("HTTPS_PROXY", "LECHUZA_PROBE", "PYTHONPATH"):
+        monkeypatch.delenv(name, raising=False)
+    sent = {
+        "HTTPS_PROXY": "http://elsewhere:3128",
+        "LECHUZA_PROBE": "x",
+        "PYTHONPATH": "elsewhere",
+        "PATH": "elsewhere",  # set before the worker started
+        "lower_case": "x",
+        "SIDE_USER": "admin",
+        "SIDE_PASS": "p@ss word",
+    }
+    with caplog.at_level(logging.ERROR, logger="edge.remote"):
+        assert remote.keep(sent)
+    assert os.environ["SIDE_PASS"] == "p@ss word"
+    for name in ("HTTPS_PROXY", "LECHUZA_PROBE", "PYTHONPATH", "lower_case"):
+        assert name not in os.environ, name
+    assert os.environ["PATH"] != "elsewhere"
+    assert "values not kept" in caplog.text
+
+    # The password is masked as typed and as a URL carries it; the user name is not.
+    scrub = RedactingFilter([])
+    handler = logging.StreamHandler()
+    handler.addFilter(scrub)
+    root = logging.getLogger()
+    root.addHandler(handler)
+    try:
+        remote.keep({"SIDE_PASS": "an0ther pass/x"})
+        record = logging.LogRecord(
+            "x",
+            logging.INFO,
+            "f",
+            1,
+            "%s rtsp://admin:%s@h/",
+            ("an0ther pass/x", "an0ther%20pass%2Fx"),
+            None,
+        )
+        scrub.filter(record)
+        assert record.getMessage() == "*** rtsp://admin:***@h/"
+    finally:
+        root.removeHandler(handler)
+
+
+def test_a_cut_off_worker_stops_shared_cameras_before_another_is_given_them(
+    tmp_path: Path, worker_env: Path
+) -> None:
+    del worker_env
+    now = [0.0]
+    lost: list[bool] = []
+    beat = httpx.Response(200, json={"agent_id": "default", "cameras": 0})
+    client = _api(
+        [
+            beat,
+            httpx.Response(200, json={"cameras": []}),
+            httpx.ConnectError("down"),
+            httpx.ConnectError("down"),
+            httpx.ConnectError("down"),
+            httpx.Response(403),
+            beat,
+            httpx.Response(200, json={"cameras": []}),
+        ]
+    )
+    uplink = Uplink(
+        client,
+        EventSpool(tmp_path),
+        {"name": "t"},
+        list,
+        on_registry=lambda _rows: None,
+        on_registry_lost=lost.append,
+        heartbeat_s=60,
+        clock=lambda: now[0],
+    )
+    heartbeat = uplink._heartbeat  # pylint: disable=protected-access
+    heartbeat()  # read at 0 s
+    now[0] = 60.0
+    heartbeat()
+    assert not lost  # the next try, at 120 s, is still in time
+    now[0] = 120.0
+    heartbeat()
+    assert lost == [False]  # at 180 s the API could give them to another
+    now[0] = 180.0
+    heartbeat()
+    assert lost == [False]  # once
+    now[0] = 240.0
+    heartbeat()
+    assert lost == [False, True]  # removed on /edge: everything goes
+    now[0] = 300.0
+    heartbeat()  # back: the registry holds again
+    assert lost == [False, True]
+
+
+def test_the_cameras_another_worker_may_take_are_the_ones_stopped(worker_env: Path) -> None:
+    factory = FakeCaptureFactory([FakeCapture(1, hang_after=True) for _ in range(6)])
+    agent = _remote_agent(worker_env, factory)
+    agent.start()
+    try:
+        pinned = {**SIDE, "shared": False}
+        other = {
+            **SIDE,
+            "id": "other",
+            "shared": True,
+            "config": {**SIDE["config"], "id": "other"},  # type: ignore[dict-item]
+        }
+        agent.apply_registry([pinned, other])
+        assert {r.config.id for r in agent.runners} == {"side", "other"}
+        agent.registry_lost(False)
+        assert {r.config.id for r in agent.runners} == {"side"}
+        agent.apply_registry([pinned, other])
+        assert {r.config.id for r in agent.runners} == {"side", "other"}
+        agent.registry_lost(True)
+        assert not agent.runners
+    finally:
+        for capture in factory.captures:
+            capture.release()
+        agent.stop()

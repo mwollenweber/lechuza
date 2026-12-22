@@ -16,6 +16,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Final
 
 import httpx
 
@@ -32,6 +33,15 @@ HEALTH_RETRY_S = 3600.0
 
 NEST_TIMEOUT_S = 90.0
 """Nest calls wait on Google and on the API's per-device command quota (up to a minute)."""
+
+
+SERVER_LIVE_S: Final = 180.0
+"""How long the API waits for a silent worker before giving its shared cameras to
+another (``api.edgeconf.LIVE_S``)."""
+SAFETY_S: Final = 30.0
+"""How much sooner than that a cut-off worker stops them."""
+REFUSED_KEY: Final = frozenset({401, 403})
+"""How the API answers a key it does not know, such as a worker's removed on /edge."""
 
 
 class ApiError(RuntimeError):
@@ -208,8 +218,7 @@ class ApiClient:
             msg = f"/v1/agent/cameras: {type(exc).__name__}"
             raise ApiError(msg) from exc
         if response.status_code >= 300:
-            msg = f"/v1/agent/cameras: HTTP {response.status_code}"
-            raise ApiError(msg)
+            raise ApiRejectedError("/v1/agent/cameras", response.status_code)
         try:
             data = response.json()
         except ValueError as exc:
@@ -376,6 +385,10 @@ class Uplink(threading.Thread):
             (``edge.health_report``), or ``None`` to send none that time.
         heartbeat_s: Seconds between heartbeats.
         backoff_max_s: Longest wait after repeated failures.
+        on_registry_lost: Called once when the registry can no longer be
+            trusted: with ``True`` when the API refuses this worker's key
+            (it was removed), with ``False`` when no registry has been read
+            for so long that another worker may be given its shared cameras.
     """
 
     def __init__(
@@ -392,6 +405,7 @@ class Uplink(threading.Thread):
         heartbeat_s: float = 60.0,
         backoff_max_s: float = 60.0,
         clock: Callable[[], float] = time.monotonic,
+        on_registry_lost: Callable[[bool], None] | None = None,
     ) -> None:
         super().__init__(name="uplink", daemon=True)
         self.client = client
@@ -413,6 +427,11 @@ class Uplink(threading.Thread):
         self._sent = self._failed = self._heartbeats = 0
         self._last_error = ""
         self._next_heartbeat = 0.0
+        self._on_registry_lost = on_registry_lost
+        self._registry_at = clock()
+        """When a registry was last read (or the uplink started)."""
+        self._registry_lost: bool | None = None
+        """None while the registry holds; else whether the key was refused."""
 
     def stats(self) -> UplinkStats:
         """Counters."""
@@ -490,10 +509,59 @@ class Uplink(threading.Thread):
             )
         self._config_seen = str(answer.get("config") or "")
 
+    def _lost(self, *, revoked: bool) -> None:
+        """Tell the agent, once, that its registry no longer holds."""
+        # Once for each: a worker cut off, then refused, stops its own cameras too.
+        if self._on_registry_lost is None or self._registry_lost in (True, revoked):
+            return
+        self._registry_lost = revoked
+        log.warning(
+            "worker key refused: stopping the cameras the API gave this worker"
+            if revoked
+            else "no camera registry for too long: stopping the cameras other workers may take",
+            extra={"since_s": round(self._clock() - self._registry_at)},
+        )
+        try:
+            self._on_registry_lost(revoked)
+        except Exception:  # pylint: disable=broad-exception-caught
+            log.exception("stopping cameras failed")
+
+    def _registry_stale(self) -> None:
+        """Stop shared cameras before the API can give them to another worker.
+
+        The API takes over a worker's shared cameras once it has been silent
+        ``SERVER_LIVE_S``; the next heartbeat after this one may come too late.
+        """
+        if self._clock() - self._registry_at + self._heartbeat_s >= SERVER_LIVE_S - SAFETY_S:
+            self._lost(revoked=False)
+
+    def _poll_registry(self, apply: Callable[[list[dict[str, object]]], None]) -> None:
+        """Read the camera registry and hand it to the agent, or note that it was not read."""
+        try:
+            registry = self.client.cameras()
+        except ApiError as exc:
+            log.warning("camera registry fetch failed", extra={"error": str(exc)})
+            if isinstance(exc, ApiRejectedError) and exc.status in REFUSED_KEY:
+                self._lost(revoked=True)
+            else:
+                self._registry_stale()
+            registry = None
+        if registry is not None:
+            self._registry_at = self._clock()
+            self._registry_lost = None
+            try:
+                apply(registry)
+            except Exception:  # pylint: disable=broad-exception-caught
+                # A bad registry entry must not kill the uplink thread.
+                log.exception("applying camera registry failed")
+
     def _heartbeat(self) -> None:
         try:
             self._send_heartbeat()
         except ApiRejectedError as exc:
+            if exc.status in REFUSED_KEY:
+                self._lost(revoked=True)
+                return
             # The API is up but refused the heartbeat, perhaps over one camera
             # onboarded in the UI. Still read the registry: disabling that
             # camera there is how it leaves the heartbeat.
@@ -504,6 +572,7 @@ class Uplink(threading.Thread):
             with self._lock:
                 self._last_error = str(exc)
             log.warning("heartbeat failed", extra={"error": str(exc)})
+            self._registry_stale()
             return
         else:
             with self._lock:
@@ -512,13 +581,7 @@ class Uplink(threading.Thread):
         if self._on_config is not None and self._config_seen:
             self._on_config(self._config_seen)
         if self._on_registry is not None:
-            try:
-                self._on_registry(self.client.cameras())
-            except ApiError as exc:
-                log.warning("camera registry fetch failed", extra={"error": str(exc)})
-            except Exception:  # pylint: disable=broad-exception-caught
-                # A bad registry entry must not kill the uplink thread.
-                log.exception("applying camera registry failed")
+            self._poll_registry(self._on_registry)
         if self._on_plates is not None:
             try:
                 self._on_plates(self.client.plates())

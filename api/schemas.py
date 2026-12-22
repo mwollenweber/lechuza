@@ -485,6 +485,9 @@ class CameraOut(BaseModel):
     config: dict[str, object]
     credentials: dict[str, str] = {}
     """The secret values the camera's config refers to, by name; held in memory only."""
+    shared: bool = False
+    """Given from the cameras any worker may run, while other workers are running: one
+    of them takes it over once this one goes silent, so this one stops it first."""
 
 
 class CamerasOut(BaseModel):

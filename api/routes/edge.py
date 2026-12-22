@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import func, select
+from sqlalchemy.exc import StatementError
 from sqlalchemy.orm import Session
 
 from api import agents, edgeconf, queries, users
@@ -225,13 +226,57 @@ def value_save(
     return RedirectResponse("/edge", status_code=303)
 
 
-def _take_over(
-    session: Session, secrets: EdgeSecrets, data: object, pin: str | None
-) -> tuple[int, int]:
-    """Keep an exported edge config: its cameras, settings and values.
+def _own_names(fields: dict[str, object], values: dict[str, str], kept: dict[str, str]) -> bool:
+    """Give a camera names of its own for any of its values another site already keeps.
+
+    Every site's values share one namespace, and sites set up from the same
+    example all call their sign-in ``DAHUA_USER`` and ``DAHUA_PASS``. A second
+    site's must not replace the first's: the camera is pointed at copies
+    under its own prefix (``edgeconf.camera_prefix``) instead.
 
     Returns:
-        How many cameras and how many values were kept.
+        Whether any name was changed.
+    """
+
+    def clashes(name: object) -> bool:
+        return (
+            isinstance(name, str)
+            and name in values
+            and kept.get(name, values[name]) != values[name]
+        )
+
+    prefix = edgeconf.camera_prefix(str(fields["id"]))
+    changed = False
+    if fields["adapter"] == "dahua":
+        env = str(fields.get("credentials_env") or "DAHUA")
+        if clashes(f"{env}_USER") or clashes(f"{env}_PASS"):
+            for part in ("USER", "PASS"):
+                if f"{env}_{part}" in values:
+                    values[f"{prefix}_{part}"] = values[f"{env}_{part}"]
+            fields["credentials_env"] = prefix
+            changed = True
+    if fields["adapter"] == "generic":
+        for key, suffix in (("sub_url_env", "SUB"), ("main_url_env", "MAIN")):
+            name = fields.get(key)
+            if clashes(name):
+                values[f"{prefix}_{suffix}"] = values[str(name)]
+                fields[key] = f"{prefix}_{suffix}"
+                changed = True
+    return changed
+
+
+def _take_over(
+    session: Session, secrets: EdgeSecrets, data: object, pin: str | None
+) -> tuple[int, int, int]:
+    """Keep an exported edge config: its cameras, settings and values.
+
+    A value whose name another site already keeps with a different value is
+    never replaced: a camera that uses it is given names of its own
+    (``_own_names``), and anything else that uses it is refused.
+
+    Returns:
+        How many cameras and values were kept, and how many cameras were
+        given names of their own.
 
     Raises:
         ValueError: If any part is refused; the caller rolls back.
@@ -249,15 +294,44 @@ def _take_over(
     if pin is not None and pin not in {a.id for a in queries.agents(session)}:
         msg = "no such worker"
         raise ValueError(msg)
-    for entry in entries:
-        fields = camera_fields(entry if isinstance(entry, dict) else {})
+    values = {str(k): str(v) for k, v in values.items()}
+    kept = secrets.load(fresh=True) if values else {}
+    cameras = [camera_fields(entry if isinstance(entry, dict) else {}) for entry in entries]
+    renamed = sum(_own_names(fields, values, kept) for fields in cameras)
+    # A name a camera no longer refers to, once it has its own, is not kept.
+    referred = {n for f in cameras for n in _referred(f)} | edgeconf.alert_names(settings)
+    for name in [n for n in values if kept.get(n, values[n]) != values[n] and n not in referred]:
+        del values[name]
+    clash = sorted(n for n in values if kept.get(n, values[n]) != values[n])
+    if clash:
+        msg = (
+            f"{', '.join(clash)}: already kept with another value, by another site;"
+            " rename them in what you paste, and where the settings refer to them"
+        )
+        raise ValueError(msg)
+    for fields in cameras:
         queries.import_camera(session, {**fields, "agent_id": pin})
     if settings:
         queries.set_edge_settings(session, settings)
-    session.flush()
+    try:
+        session.flush()
+    except StatementError as exc:
+        # A value of the wrong kind, such as a port that is not a number.
+        msg = f"a camera has a value the database cannot keep ({type(exc.orig).__name__})"
+        raise ValueError(msg) from exc
     if values:
-        secrets.update({str(k): str(v) for k, v in values.items()})
-    return len(entries), len(values)
+        secrets.update(values)
+    return len(entries), len(values), renamed
+
+
+def _referred(fields: dict[str, object]) -> tuple[str, ...]:
+    """The value names an imported camera's fields refer to."""
+    if fields["adapter"] == "dahua":
+        env = str(fields.get("credentials_env") or "DAHUA")
+        return (f"{env}_USER", f"{env}_PASS")
+    if fields["adapter"] == "generic":
+        return tuple(str(fields[k]) for k in ("sub_url_env", "main_url_env") if fields.get(k))
+    return ()
 
 
 @router.post("/edge/import", response_model=None)
@@ -275,10 +349,17 @@ def config_import(
     """
     secrets = _secrets(request)
     try:
-        cameras, values = _take_over(session, secrets, json.loads(document), worker_id or None)
+        cameras, values, renamed = _take_over(
+            session, secrets, json.loads(document), worker_id or None
+        )
     except (ValueError, EdgeSecretsError) as exc:
         session.rollback()
         error = f"not JSON ({exc})" if isinstance(exc, json.JSONDecodeError) else str(exc)
         return _render(request, session, secrets, error=f"import: {error}")
     note = f"Imported {cameras} cameras and {values} values."
+    if renamed:
+        note += (
+            f" {renamed} cameras were given value names of their own: another site"
+            " already keeps theirs."
+        )
     return _render(request, session, secrets, note=note)

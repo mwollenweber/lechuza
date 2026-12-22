@@ -110,9 +110,11 @@ key stops working. A worker that is only stopped keeps its key.
 
 Before workers took their settings from the API, a site kept an
 `edge.yaml` and its camera passwords in `.env`. Such a site keeps running
-on a new image for as long as its `.env` has no `LECHUZA_API_URL` and its
-Compose file still mounts the file, and says so at every start. To move
-it over:
+on a new image for as long as its `.env` has no `LECHUZA_API_URL`, and
+says so at every start. `edge.sh` and `update.sh` mount the file
+(`compose.legacy.yml`, added to `COMPOSE_FILE` in `.env`) while it is
+there, and stop mounting it once it is gone, so re-running `setup` does not
+stop the site. To move it over:
 
 1. In the site directory: `./edge.sh export`. It prints the file's
    settings and cameras, and the passwords and webhooks `.env` holds for
@@ -120,9 +122,9 @@ it over:
 2. On `/edge`, paste it under "Take over an edge config file", pick the
    site's worker for its cameras, and press Import. The cameras become
    cameras kept by the API, pinned to that worker.
-3. Run `infra/edge/edge.sh setup <dir>` again for the new Compose file,
-   set `LECHUZA_API_URL` in `.env`, delete `edge.yaml` and the camera and
-   alert lines of `.env`, then `./edge.sh restart`.
+3. Set `LECHUZA_API_URL` in `.env`, delete `edge.yaml` and the camera and
+   alert lines of `.env`, then `./edge.sh restart`, which also takes
+   `compose.legacy.yml` out of `COMPOSE_FILE`.
 
 Hot lists kept in a `hotlist.yaml` are not exported: add them on the
 plate rules page (`/plates`).

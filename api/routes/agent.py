@@ -224,14 +224,24 @@ def cameras(
     a config file that still has it stops running it.
     """
     values = _edge_values(secrets)
-    rows = queries.cameras_for(session, agent.id, now=datetime.now(tz=UTC), live_s=edgeconf.LIVE_S)
+    now = datetime.now(tz=UTC)
+    rows = queries.cameras_for(session, agent.id, now=now, live_s=edgeconf.LIVE_S)
+    others = bool(queries.live_agents(session, now, edgeconf.LIVE_S) - {agent.id})
     listed = [
         CameraOut(
             id=row.id,
             enabled=row.enabled,
             source=row.source,
             config=row.edge_config(),
-            credentials=edgeconf.camera_credentials(row, values),
+            # Only a camera onboarded in the UI names values of the API's: a
+            # row a heartbeat made (from an edge config file, or a made-up
+            # id) names only the default prefix, and must not be sent it.
+            credentials=(
+                edgeconf.camera_credentials(row, values)
+                if row.source == "ui" and row.enabled
+                else {}
+            ),
+            shared=others and row.agent_id is None,
         )
         for row in rows
     ]

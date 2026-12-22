@@ -220,6 +220,7 @@ def build_uplink(
     on_plates: Callable[[dict[str, object]], None] | None = None,
     health: Callable[[], dict[str, object] | None] | None = None,
     on_config: Callable[[str], None] | None = None,
+    on_registry_lost: Callable[[bool], None] | None = None,
 ) -> Uplink | None:
     """Create the uplink thread when an API is configured.
 
@@ -233,6 +234,7 @@ def build_uplink(
         on_plates: Called after each heartbeat with the UI's hot lists.
         health: Returns the health report each heartbeat carries.
         on_config: Called after each heartbeat with the settings version.
+        on_registry_lost: Called when the registry no longer holds (see ``Uplink``).
 
     Returns:
         The uplink thread, not started, or None when no API is configured.
@@ -254,6 +256,7 @@ def build_uplink(
         on_plates=on_plates,
         health=health,
         heartbeat_s=api.heartbeat_s,
+        on_registry_lost=on_registry_lost,
     )
 
 
@@ -1187,6 +1190,7 @@ class Agent:
             on_plates=self.hotlists.set_remote,
             health=self.health.report,
             on_config=self._settings_version,
+            on_registry_lost=self.registry_lost,
         )
         if self.uplink is None:
             log.warning("no api configured; events stay on this host")
@@ -1217,6 +1221,8 @@ class Agent:
         self._refused: dict[str, object] = {}
         """Each camera's registry settings as last refused, so the same
         refusal is logged as an error once and not at every poll."""
+        self._last_registry: list[dict[str, object]] = []
+        """The registry as last applied."""
         self._registry_read = False
         """Whether a registry has been applied, from the API or from the file."""
         self._registry_saved = ""
@@ -1336,6 +1342,8 @@ class Agent:
         """
         if self._stop.is_set():
             return
+        with self._lock:
+            self._last_registry = list(registry)
         listed: set[str] = set()
         for row in registry:
             listed.add(str(row.get("id", "")))
@@ -1346,6 +1354,25 @@ class Agent:
             self._registry_read = True
         if remember:
             self._remember_registry(registry)
+
+    def registry_lost(self, revoked: bool) -> None:
+        """Stop the cameras the API may now give another worker.
+
+        A worker cut off from the API stops its shared cameras before the API
+        hands them to another, so no camera runs twice and no sighting is
+        posted twice; a worker alone keeps them, since no other could take
+        them. A worker whose key was refused (removed on the API's /edge
+        page) stops every camera the API gave it. The next registry read
+        starts them again.
+        """
+        with self._lock:
+            kept = (
+                set()
+                if revoked
+                else {str(r.get("id", "")) for r in self._last_registry if not r.get("shared")}
+            )
+        # Not a registry read: the watchdog still asks for one.
+        self._forget_unlisted(kept)
 
     def _apply_row(self, row: dict[str, object]) -> None:
         """Start, stop or update one camera from its registry row; call with the lock held."""

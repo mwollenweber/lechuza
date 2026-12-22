@@ -2454,6 +2454,33 @@ or removed as the video needs.
   `LECHUZA_API_URL` whose bundle still mounts `edge.yaml` runs from it and
   says so, so an image update does not stop it before it is moved over.
   `--config` stays for development.
+- **A camera's sign-in goes only to a camera onboarded here**, and only
+  while it is enabled. A row a heartbeat made names the default `DAHUA`
+  prefix, so a worker that reported a made-up camera would otherwise be
+  sent whatever another site keeps under it.
+- **A cut-off worker stops its shared cameras before another is given
+  them.** Each camera row says whether it is `shared`: any worker may run
+  it and others are running. A worker that has read no registry for so
+  long that its next heartbeat would come after the API gives up on it
+  (`LIVE_S`, 180 s) stops those, and one whose key is refused (removed on
+  `/edge`) stops every camera the API gave it. A worker alone keeps its
+  cameras through an outage: no other could take them.
+- **Importing a second site never replaces the first's values.** Every
+  site set up from the example calls its sign-in `DAHUA_USER` and
+  `DAHUA_PASS`. A camera whose value names are already kept with other
+  values is pointed at copies under its own prefix (`CAM_<ID>_…`); any
+  other clash, such as an alert's, is refused. A value the database cannot
+  keep (a port that is not a number) is refused as a form error.
+- **A worker keeps only values with a secret's name.** Names that steer the
+  process or its connections (`HTTPS_PROXY`, `PATH`, `PYTHON…`,
+  `LECHUZA_…` and the like), and anything its own environment already
+  set, are refused and logged. A password is also masked as a URL carries
+  it; a user name such as `admin` is not masked everywhere.
+- **An old site keeps mounting its edge.yaml.** `compose.yml` mounts no
+  file; `compose.legacy.yml` does, and `edge.sh` and `update.sh` add it to
+  `COMPOSE_FILE` in `.env` while `edge.yaml` is there and take it out once
+  it is gone, so re-running `setup` on an old site does not leave it with
+  neither a file nor the API's address.
 - Not done: per-worker settings, hot lists from a `hotlist.yaml` (they are
   kept in the UI), a form for the settings instead of JSON, and letting an
   owner who is not an admin onboard a camera.

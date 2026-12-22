@@ -17,10 +17,12 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Final
+from urllib.parse import quote
 
 from pydantic import ValidationError
 
@@ -35,6 +37,16 @@ KEY_ENV: Final = "LECHUZA_AGENT_KEY"
 DATA_DIR_ENV: Final = "LECHUZA_DATA_DIR"
 NAME_ENV: Final = "LECHUZA_AGENT_NAME"
 DEFAULT_DATA_DIR: Final = Path("var/edge")
+VALUE_NAME: Final = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
+"""A secret value's name, as the API keeps them."""
+RESERVED: Final = re.compile(
+    r"^(PATH|HOME|USER|SHELL|TZ|LANG|TMPDIR|HOSTNAME|EDGE_IMAGE"
+    r"|(HTTP|HTTPS|ALL|NO)_PROXY|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE"
+    r"|PYTHON.*|(LECHUZA|LD|DYLD|SSL|AWS|LC|OPENCV|OMP|MKL|CUDA|NVIDIA|GST|UV|PIP)_.*)$"
+)
+"""Names that steer the process, its libraries or its connections, never a secret value."""
+STARTED_WITH: Final = frozenset(os.environ)
+"""What the worker's own environment set: a value the API sends never replaces one."""
 RETRY_S: Final = (5.0, 15.0, 30.0, 60.0)
 """Seconds between tries while the API does not answer at start-up; the last repeats."""
 
@@ -96,13 +108,26 @@ def keep(values: Mapping[str, object]) -> bool:
         Whether any value is new or changed.
     """
     changed = False
+    kept: list[str] = []
+    refused: list[str] = []
     for name, value in values.items():
         if not isinstance(value, str) or not value:
             continue
+        if not VALUE_NAME.match(name) or RESERVED.match(name) or name in STARTED_WITH:
+            # Only a camera's sign-in or an alert channel's: never a name that
+            # would point the worker elsewhere (a proxy, the API, its libraries).
+            refused.append(name[:64])
+            continue
+        if not name.endswith("_USER"):
+            # A user name such as ``admin`` is no secret, and masking it would
+            # mask the word everywhere. A password also as a URL carries it.
+            kept += [value, quote(value, safe="")]
         if os.environ.get(name) != value:
             os.environ[name] = value
             changed = True
-    redact(str(v) for v in values.values())
+    if refused:
+        log.error("values not kept: their names are not a secret's", extra={"names": refused})
+    redact(kept)
     return changed
 
 

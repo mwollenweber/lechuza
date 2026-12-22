@@ -55,6 +55,26 @@ say() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*"; }
 [ -f .env ] || { echo "error: no .env here (copy env.example)" >&2; exit 1; }
 [ -f pull.env ] || { echo "error: no pull.env here (copy pull.env.example)" >&2; exit 1; }
 
+# Mount edge.yaml (compose.legacy.yml) exactly while this site has one, as
+# edge.sh does: a missing file must never be mounted (Docker would make a
+# directory of it).
+files="$(val COMPOSE_FILE .env)"
+case "$(test -f edge.yaml && echo y):$files:" in
+  y:*:compose.legacy.yml:*) ;;
+  y:*) files="${files:-compose.yml}:compose.legacy.yml" ;;
+  :*:compose.legacy.yml:*)
+    files="$(printf '%s' ":$files:" | sed 's/:compose\.legacy\.yml:/:/g; s/^://; s/:$//')"
+    files="${files:-compose.yml}"
+    ;;
+esac
+if [ "$files" != "$(val COMPOSE_FILE .env)" ]; then
+  tmp=".env.tmp.$$"
+  { grep -v '^COMPOSE_FILE=' .env; printf 'COMPOSE_FILE=%s\n' "$files"; } >"$tmp"
+  chmod 600 "$tmp"
+  mv "$tmp" .env
+  say "COMPOSE_FILE=$files in .env"
+fi
+
 image="$(val EDGE_IMAGE .env)"
 registry="${image%%/*}"
 

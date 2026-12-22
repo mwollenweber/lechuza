@@ -152,6 +152,10 @@ def test_cameras_any_worker_may_run_are_shared_among_the_workers_running(
     assert len(kept) == 2
     taken = _poll(client, second)
     assert taken == everything - kept
+    # Each is told which of its cameras another worker would take over, so it stops
+    # them itself once cut off from the API; never the one pinned to it.
+    listed = client.get("/v1/agent/cameras", headers=first).json()["cameras"]
+    assert {row["id"] for row in listed if row["shared"]} == kept
     # Settled: neither changes hands again, and a camera pinned to one stays there.
     assert _poll(client, first) == kept | {"garage"}
     assert _poll(client, second) == taken
@@ -271,3 +275,64 @@ def test_a_worker_cameras_are_pinned_to_is_not_removed(app: FastAPI, client: htt
     assert (
         client.post("/v1/agent/heartbeat", json={"cameras": []}, headers=headers).status_code == 403
     )
+
+
+def test_a_heartbeat_made_camera_is_never_sent_a_sign_in(
+    client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    """A row a heartbeat made names the default prefix: the values under it are not its."""
+    client.post("/edge/values", data={"name": "DAHUA_USER", "value": "admin"})
+    client.post("/edge/values", data={"name": "DAHUA_PASS", "value": "another-sites-pass"})
+    made_up = {"id": "made-up", "name": "Made up", "adapter": "dahua", "location": {}}
+    client.post("/v1/agent/heartbeat", json={"cameras": [made_up]}, headers=agent_headers)
+    listed = client.get("/v1/agent/cameras", headers=agent_headers).json()["cameras"]
+    assert listed
+    assert all(row["credentials"] == {} for row in listed)
+    assert "another-sites-pass" not in json.dumps(listed)
+
+
+def test_a_second_sites_values_never_replace_the_firsts(
+    app: FastAPI, client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    def site(camera_id: str, password: str) -> dict[str, object]:
+        return {
+            "cameras": [{"id": camera_id, "adapter": "dahua", "host": "192.168.86.52"}],
+            "values": {"DAHUA_USER": "admin", "DAHUA_PASS": password},
+        }
+
+    first = client.post("/edge/import", data={"document": json.dumps(site("one", "first-pass"))})
+    assert "Imported 1 cameras and 2 values." in first.text
+    # The same values again are no clash.
+    again = client.post("/edge/import", data={"document": json.dumps(site("one", "first-pass"))})
+    assert "given value names of their own" not in again.text
+    second = client.post("/edge/import", data={"document": json.dumps(site("two", "second-pass"))})
+    assert "1 cameras were given value names of their own" in second.text
+    listed = {
+        row["id"]: row["credentials"]
+        for row in client.get("/v1/agent/cameras", headers=agent_headers).json()["cameras"]
+    }
+    assert listed["one"] == {"DAHUA_USER": "admin", "DAHUA_PASS": "first-pass"}
+    assert listed["two"] == {"CAM_TWO_USER": "admin", "CAM_TWO_PASS": "second-pass"}
+
+    # A clash nothing can be renamed for is refused, and nothing is kept.
+    client.post("/edge/values", data={"name": "SLACK_WEBHOOK_URL", "value": WEBHOOK})
+    alerts = {
+        "settings": {"alerts": [{"type": "slack"}]},
+        "cameras": [{"id": "three", "adapter": "youtube", "video_id": "xqdukYhcGEU"}],
+        "values": {"SLACK_WEBHOOK_URL": "https://hooks.slack.example/another"},
+    }
+    refused = client.post("/edge/import", data={"document": json.dumps(alerts)})
+    assert "SLACK_WEBHOOK_URL: already kept with another value" in refused.text
+    with app.state.sessions() as session:
+        assert session.get(Camera, "three") is None
+
+
+def test_an_import_with_a_value_of_the_wrong_kind_is_refused_not_a_crash(
+    app: FastAPI, client: httpx.Client
+) -> None:
+    bad = {"cameras": [{"id": "porty", "adapter": "dahua", "host": "h", "rtsp_port": "abc"}]}
+    refused = client.post("/edge/import", data={"document": json.dumps(bad)})
+    assert refused.status_code == 200
+    assert "import: a camera has a value the database cannot keep" in refused.text
+    with app.state.sessions() as session:
+        assert session.get(Camera, "porty") is None
