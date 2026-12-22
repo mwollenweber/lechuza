@@ -1,18 +1,18 @@
 {% extends "base.html" %}
 {% block main %}
-<h2>Cameras <span class="stat">· {{ cameras | length }}</span> {% if is_admin %}<a class="tile-link" href="/cameras/new">+ onboard a camera</a> <a class="tile-link" href="/cameras/nest">+ Google Nest camera</a>{% endif %}</h2>
+<h2>Cameras <span class="stat">· {{ cameras | length }}</span> {% if is_admin %}<a class="tile-link" href="/cameras/new">+ onboard a camera</a>{% endif %}</h2>
 {% if error %}<div class="card" style="border-color:var(--bad)">{{ error }}</div>{% endif %}
 {% if not cameras %}<div class="empty">No cameras yet. {% if is_admin %}<a href="/cameras/new">Onboard one</a>, or{% else %}An admin can onboard one, or{% endif %} start an edge agent whose config lists cameras.</div>{% else %}
 <section class="card">
 <table>
-  <tr><th>camera</th><th>location</th><th>adapter</th><th>source</th>{% if signed_in %}<th>agent</th>{% endif %}<th>analytics</th><th>retention</th><th>last heartbeat</th><th>status</th><th></th></tr>
+  <tr><th>camera</th><th>location</th><th>adapter</th><th>source</th>{% if signed_in %}<th>owner</th><th>agent</th>{% endif %}<th>analytics</th><th>retention</th><th>last heartbeat</th><th>status</th><th></th></tr>
   {% for cam in cameras %}
   <tr>
     <td><a href="/camera/{{ cam.id }}">{{ cam.name or cam.id }}</a> <a class="tile-link" href="/camera/{{ cam.id }}/config">configure</a><div class="stat mono" style="font-size:12px">{{ cam.id }}{% if signed_in and cam.host %} · {{ cam.host }}{% endif %}</div></td>
-    <td>{{ place(cam) }}{% if signed_in and cam.lat is not none %}<div class="stat" style="font-size:12px">{{ cam.lat }}, {{ cam.lon }}</div>{% endif %}</td>
+    <td>{{ place(cam) }}{% if is_admin and cam.address %}<div class="stat" style="font-size:12px">{{ cam.address }}</div>{% endif %}{% if signed_in and cam.lat is not none %}<div class="stat" style="font-size:12px">{{ cam.lat }}, {{ cam.lon }}</div>{% endif %}</td>
     <td>{{ cam.adapter }}</td>
     <td>{{ 'onboarded here' if cam.source == 'ui' else 'edge config' }}</td>
-    {% if signed_in %}<td>{{ cam.agent_id or 'any' }}</td>{% endif %}
+    {% if signed_in %}<td>{{ cam.owner.username if cam.owner else '' }}</td><td>{{ cam.agent_id or 'any' }}</td>{% endif %}
     <td>{% if cam.analytics_alpr %}<span class="badge passing">alpr</span>{% endif %} {% if cam.analytics_face %}<span class="badge passing">face</span>{% endif %} {% if cam.police_runs %}<span class="badge police">police</span>{% endif %}</td>
     <td>{{ cam.retention_days }} d</td>
     <td>{% if cam.last_seen_at %}{{ cam.last_seen_at | local('%Y-%m-%d %H:%M %Z') }}{% else %}never{% endif %}</td>

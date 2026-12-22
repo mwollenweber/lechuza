@@ -18,11 +18,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from api import about, admission, csrf, images, localtime
 from api.auth import bootstrap_agent
 from api.db import STATEMENT_TIMEOUT_MS, lane_sizes, make_engine, make_session_factory
+from api.edgeconf import EdgeSecrets
 from api.geocode import Geocoder
 from api.health import RequestLog
 from api.jobs import JobQueue, NullQueue
 from api.nest import NestStore
-from api.routes import account, agent, health, sightmap, stats, ui
+from api.routes import account, agent, edge, health, sightmap, stats, ui
 from api.settings import Settings, origin
 from api.stats import StatsCache
 from api.storage import Storage
@@ -239,6 +240,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.requests = RequestLog()
     application.state.started_at = datetime.now(tz=UTC)
     application.state.nest = NestStore(settings.nest_secret_id, settings.aws_endpoint_url)
+    application.state.edge_secrets = EdgeSecrets(settings.edge_secret_id, settings.aws_endpoint_url)
     # Street addresses typed on the camera forms; off unless an endpoint is named.
     application.state.geocoder = Geocoder(settings.geocoder_url, near=settings.map_center)
     application.state.jobs = (
@@ -284,6 +286,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(account.router)
     application.include_router(account.admin_router)
     application.include_router(ui.router)
+    application.include_router(edge.router)
     application.include_router(stats.router)
     application.include_router(sightmap.router)
     application.include_router(health.router)

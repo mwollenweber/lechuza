@@ -49,7 +49,10 @@ from api.search import SearchTerms
 from vision.plates import normalize_plate
 
 SUBJECTS = ("plate", "face", "police")
-"""What the map can show; any other ``subject`` is read as ``plate``."""
+"""What the map can show an account; any other ``subject`` is read as the first."""
+
+VISITOR_SUBJECTS = ("police",)
+"""What the map shows a visitor who is not signed in: the police, and no plate or person."""
 
 PRESETS = (1, 7, 30, 90)
 """The periods offered as buttons, in days back from now."""
@@ -304,7 +307,10 @@ def sightings(  # pylint: disable=too-many-arguments,too-many-locals
         feature, with ``count`` 0 when it logged nothing that matched, so the
         map also shows where the subject was not seen; a deleted camera is
         one only while sightings of it remain. ``total`` counts every match,
-        and ``unplaced`` lists the cameras without coordinates that logged some.
+        and ``unplaced`` lists the cameras without coordinates that logged some,
+        which for a visitor includes those whose place is the default
+        (``Camera.place_is_default``); ``default_place`` marks those on an
+        account's map.
         ``grid`` is ``VISITOR_GRID`` when the points are approximate, so the
         page can draw the square each camera is in, and ``None`` when they
         are the cameras' own.
@@ -336,7 +342,9 @@ def sightings(  # pylint: disable=too-many-arguments,too-many-locals
         if camera.deleted_at is not None and not count:
             continue
         name = camera.name or camera.id
-        if camera.lat is None or camera.lon is None:
+        # A default place (migration 0029) is not where the camera is: a visitor's map
+        # does not draw it there, and an account's says so.
+        if camera.lat is None or camera.lon is None or (approximate and camera.place_is_default):
             if count:
                 unplaced.append({"camera": camera.id, "name": name, "count": count})
             continue
@@ -351,6 +359,7 @@ def sightings(  # pylint: disable=too-many-arguments,too-many-locals
                     "name": name,
                     "location": "" if approximate else camera.location,
                     "deleted": camera.deleted_at is not None,
+                    "default_place": camera.place_is_default,
                     "count": count,
                     "first_seen": localtime.show(first),
                     "last_seen": localtime.show(last),

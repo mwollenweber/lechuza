@@ -20,8 +20,13 @@
   const HOME_ZOOM = 11;
   const NO_PINS = 'No camera has coordinates yet, so none is on the map.';
 
+  // What this viewer may map: everything for an account, the police for a
+  // visitor. The server decides (api/routes/sightmap.py); this only keeps the
+  // page from asking for what it would not be given.
+  const ALLOWED = (tag.dataset.subjects || 'plate face police').split(' ');
+
   // What is asked for. `days` is a preset; null once From or To was typed.
-  const state = { subject: 'plate', days: Number(tag.dataset.days) || 7, exact: false };
+  const state = { subject: ALLOWED[0], days: Number(tag.dataset.days) || 7, exact: false };
   let map = null;
   let styled = false; // the basemap's style has loaded, so layers can be added to it
   let pins = [];
@@ -70,7 +75,7 @@
   // A link can say what to show: /map?subject=face&identity=<id>&days=30.
   function readLink() {
     const link = new URLSearchParams(location.search);
-    if (Object.hasOwn(NOUNS, link.get('subject') || '')) state.subject = link.get('subject');
+    if (ALLOWED.includes(link.get('subject') || '')) state.subject = link.get('subject');
     // From a plate's page: that whole plate only, until the box is edited.
     state.exact = link.get('exact') === '1';
     form.elements.q.value = link.get('q') || '';
@@ -232,8 +237,11 @@
     const title = el('h3');
     title.append(el('a', place.name, { href: `/camera/${encodeURIComponent(place.camera)}` }));
     part.append(title);
-    if (place.location || place.deleted) {
-      part.append(el('p', [place.location, place.deleted ? 'camera deleted' : ''].filter(Boolean).join(' · ')));
+    if (place.location || place.deleted || place.default_place) {
+      const said = [place.location, place.deleted ? 'camera deleted' : ''];
+      // Migration 0029's stand-in, not where the camera is (api/mapview.py).
+      if (place.default_place) said.push('default place, not where the camera is');
+      part.append(el('p', said.filter(Boolean).join(' · ')));
     }
     const counts = el('p');
     counts.append(el('b', plural(place.count, NOUNS[data.subject])));
@@ -347,7 +355,7 @@
     if (data.unplaced.length) {
       const names = data.unplaced.map((u) => `${u.name} (${u.count.toLocaleString()})`).join(', ');
       // With no pins at all, the line above has already said why.
-      notes.push(features.length ? `Not on the map, since these cameras have no coordinates: ${names}.` : `What they logged in this period: ${names}.`);
+      notes.push(features.length ? `Not on the map, since these cameras have not been placed yet: ${names}.` : `What they logged in this period: ${names}.`);
     }
     say(notes);
     // The period as the server read it, so a preset fills in From and To.

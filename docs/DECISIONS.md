@@ -2299,3 +2299,189 @@ limits were set on, they drop 37 of the 41 "not police" and keep 36 of the
   changes nothing. Moving a limit trades missed units against signs, and
   stays with the owner.
 
+## 2026-12-22 Four pages for everyone, a police-only map for visitors, and one way to onboard a camera
+
+The owner asked for a set of changes with one aim behind most of them:
+onboarding simple enough that other people could one day add their own
+cameras.
+
+- **Navigation.** Everyone's top level is about, timeline, map and stats.
+  The plates and faces links are gone from it: the timeline narrows to
+  vehicles, faces or police by itself. An account's other pages follow
+  those four.
+- **A visitor's map shows the police only.** Where one plate or one person
+  was seen, place by place, is now an account's to look up. The server
+  decides (`api/routes/sightmap.py`): a visitor who asks for plates or
+  faces is answered with the police, no plate or name is looked up for
+  them, and no person is listed on their page. The page shows the two
+  buttons switched off, and a plate's and a person's "on the map" links
+  are shown to accounts only.
+- **The police timeline narrows.** `who=vehicles` or `who=people` (officers
+  and the faces found on them, by `PoliceMatch.subject`), and `cam=` for
+  each camera to keep. Both are links and a plain form, so the page needs
+  no script for them, and neither is sent to Google Analytics, which
+  keeps only the query values `api/analytics.py` lists.
+- **The prohibition is repeated on every page**, under the header, after
+  the license banner that states it first: law enforcement agencies, ICE
+  and DHS, and surveillance companies, Project NOLA and Flock Safety among
+  them.
+- **License 1.2 bars surveillance companies as a class.** 1.1 barred two
+  of them by name and no others, and the owner asked for the class. A
+  "Surveillance Company" (new section 1.11) is a business that makes,
+  sells or runs systems for watching, identifying or tracking people or
+  vehicles; that trades in what such systems collect; that supplies law
+  enforcement with surveillance software, data or services; or that
+  shares its cameras' footage with law enforcement. It is treated as a
+  Law Enforcement Agency is: the company is a Prohibited Party, and so is
+  anyone while Acting For it. The rule that every employee is barred at
+  all times stays with the Named Parties alone, since a class this wide
+  has people in it who have nothing to do with the surveillance. Four
+  limits keep the class from reaching what was not meant: a unit of a
+  larger organization is the company, not the whole organization; a
+  household or business that only watches its own premises is not one,
+  nor is a general retailer, a provider of general-purpose services, or
+  anyone who studies, reports on or opposes surveillance. New section 3.6
+  says that running the software on general-purpose hosting is not
+  handing it to the host, since the largest hosts have surveillance arms.
+  Sections 1.11 to 1.13 of 1.1 are now 1.12 to 1.14. `api.terms.VERSION`
+  is 1.2, so every reader is asked to agree again, and the banner names
+  the class. The text has not been reviewed by a lawyer.
+- **One onboarding workflow.** `/cameras/new` first asks what kind of
+  camera it is, then shows one form in numbered steps with only that
+  kind's fields: connect it, say where it is, choose what it looks for.
+  The separate Google Nest button is gone; the Google account page is the
+  Nest kind's first step and links back. The camera id is made from the
+  name unless one is typed under the advanced settings. Credentials are
+  still named by environment variable on the edge and never typed here,
+  which is the one step that is not yet simple enough for a stranger.
+- **A location and a street address are required, and a camera has an
+  owner** (migration 0029: `camera.address`, `camera.owner_id`). This
+  reverses part of the 2026-12-21 decision above: the address is now
+  stored. It is shown to admins only, never to visitors or to the
+  view-only role, and it is not sent to the edge. With a geocoder named, an
+  address is looked up once, when it is new: the form comes back with the
+  place found and a hidden mark of the address it was looked up from, and
+  the next save stores it without asking again. The owner is the account
+  that onboards the camera unless an admin picks another; deleting the
+  account leaves the camera without one. Cameras from an edge config file,
+  and those that existed before, have neither until an admin saves their
+  configuration page, which then asks for both.
+- **Existing cameras without a place get the centre of New Orleans.** The
+  owner asked for it, so that every camera is on the map. Migration 0029
+  gives each live camera with no latitude and longitude the default of
+  `Settings.map_center`, and "New Orleans, LA" where it has no
+  description. No camera had coordinates when this was written, so they
+  all start on one pin until an admin places them. Each is marked
+  `camera.place_is_default`, because that pin is not where the camera is
+  and the visitor map is public: a visitor's map leaves such a camera off
+  and names it among the cameras not yet placed, rather than show police
+  sightings at a place they did not happen. An account's map draws it at
+  the pin and its popup says the place is the default, as does the
+  configuration page. Any new latitude or longitude, from a form or a
+  config file, clears the mark (`Camera._placed`). A heartbeat whose
+  config file gives no place keeps the default one, or the next heartbeat
+  would undo it; a config file that does give one still decides. A real
+  place the file then leaves out is cleared, so leaving the coordinates out
+  still takes a camera off the map.
+- **An id made from a name is never one a camera has had.** Onboarding a
+  typed id that was deleted brings that camera and its sightings back, on
+  purpose. An id nobody typed gets `-2`, `-3`… instead
+  (`queries.free_camera_id`), so a new "Front gate" does not inherit a
+  deleted one's sightings, and a second camera of the same name is not
+  refused over a field hidden under the advanced settings.
+
+Not done: an owner has no rights of their own yet. Only admins can
+onboard or change a camera, so self-onboarding still needs a decision on
+what an owner may do, and a way to give an edge its camera credentials
+without a shell on the edge host.
+
+## 2026-12-22 Edge workers store no configuration
+
+The owner asked that no edge system store configuration: every setting on
+the server or in a secret manager, the workers generic, and workers added
+or removed as the video needs.
+
+- **A worker is given two things**, in its environment: the API's address
+  and its key. It asks for its settings once (`GET /v1/agent/config`) and
+  for its cameras at every heartbeat, as it already did for cameras
+  onboarded in the UI. `edge run` takes no config file; the image's
+  command and health check name none, and the site bundle mounts none.
+- **Settings are one document for every worker** (`edge_settings`,
+  migration 0030): the `agent`, `hotlist`, `alerts` and `api` parts of the
+  old file, edited as JSON on `/edge`. The API image has no edge code, so
+  it checks only the document's shape; the edge checks each setting, and
+  one it cannot use is logged as an error and the defaults are used, so a
+  wrong setting does not stop every camera. Per-worker settings were left
+  out: a worker that needs its own would not be generic.
+- **A change of settings restarts the workers.** Each heartbeat's answer
+  carries a fingerprint of the settings; a worker that started on another
+  exits and Docker starts it again. Settings reach every part of the agent,
+  and applying them in place would be a second way to start one.
+- **Secrets are in Secrets Manager**, in one secret (`lechuza/edge`) of
+  names and values, as the Nest account is in its own. The database holds
+  names only, as the config file held the names of environment variables.
+  The camera forms now take a camera's user name and password, or its
+  stream addresses, and keep them under names made from its id; before,
+  they refused them and told the admin to edit `.env` on the edge. A value
+  is sent only with what names it: a camera's with that camera, to the
+  worker that runs it; an alert channel's with the settings. The edge puts
+  them in its process environment, where the adapters and alert senders
+  already look by name, so nothing downstream changed; they are redacted
+  from its log and written nowhere. A new sign-in restarts that camera.
+- **The API now holds camera passwords and hands them to workers.** That is
+  the cost of this change: before, a camera's password never left its
+  site. Anyone with a worker's key can read the sign-ins of the cameras
+  that worker is given, and an admin of the API can set them (not read
+  them back). `agent_cidrs` still limits where a worker's key works from.
+- **Cameras any worker may run are shared out by the server**
+  (`queries.cameras_for`, `camera.runner_id`). Before, a camera with no
+  agent was offered to every agent, and two would both have run it. Each
+  poll, a worker takes cameras no running worker has, up to an even share,
+  and gives back what it holds above that share. A worker counts as
+  running for three minutes after its last heartbeat. `agent_id` remains
+  as the pin for a camera only one worker can reach. Moving a camera costs
+  up to a heartbeat without it; nothing rebalances by load, only by count.
+- **No registry file.** A worker used to keep the cameras it last read and
+  start from them when the API was out of reach. It now waits for the API.
+  The owner's rule and the secrets both point that way: the file would
+  have to hold sign-ins to be of use.
+- **Workers are added on `/edge`**, which shows the key once, and removed
+  there. Each still has its own key: a shared key would make two workers
+  one to the API.
+- **Taking over a file.** `edge export` prints an old site's settings,
+  cameras and the values its `.env` holds for them, and `/edge` imports
+  it: the cameras become cameras kept by the API. A site with no
+  `LECHUZA_API_URL` whose bundle still mounts `edge.yaml` runs from it and
+  says so, so an image update does not stop it before it is moved over.
+  `--config` stays for development.
+- **A camera's sign-in goes only to a camera onboarded here**, and only
+  while it is enabled. A row a heartbeat made names the default `DAHUA`
+  prefix, so a worker that reported a made-up camera would otherwise be
+  sent whatever another site keeps under it.
+- **A cut-off worker stops its shared cameras before another is given
+  them.** Each camera row says whether it is `shared`: any worker may run
+  it and others are running. A worker that has read no registry for so
+  long that its next heartbeat would come after the API gives up on it
+  (`LIVE_S`, 180 s) stops those, and one whose key is refused (removed on
+  `/edge`) stops every camera the API gave it. A worker alone keeps its
+  cameras through an outage: no other could take them.
+- **Importing a second site never replaces the first's values.** Every
+  site set up from the example calls its sign-in `DAHUA_USER` and
+  `DAHUA_PASS`. A camera whose value names are already kept with other
+  values is pointed at copies under its own prefix (`CAM_<ID>_…`); any
+  other clash, such as an alert's, is refused. A value the database cannot
+  keep (a port that is not a number) is refused as a form error.
+- **A worker keeps only values with a secret's name.** Names that steer the
+  process or its connections (`HTTPS_PROXY`, `PATH`, `PYTHON…`,
+  `LECHUZA_…` and the like), and anything its own environment already
+  set, are refused and logged. A password is also masked as a URL carries
+  it; a user name such as `admin` is not masked everywhere.
+- **An old site keeps mounting its edge.yaml.** `compose.yml` mounts no
+  file; `compose.legacy.yml` does, and `edge.sh` and `update.sh` add it to
+  `COMPOSE_FILE` in `.env` while `edge.yaml` is there and take it out once
+  it is gone, so re-running `setup` on an old site does not leave it with
+  neither a file nor the API's address.
+- Not done: per-worker settings, hot lists from a `hotlist.yaml` (they are
+  kept in the UI), a form for the settings instead of JSON, and letting an
+  owner who is not an admin onboard a camera.
+

@@ -152,7 +152,9 @@ def test_the_license_bars_the_named_parties_and_their_people() -> None:
     flat = " ".join(text.split())
     for party in ("Project NOLA", "Flock Safety", "LA-SAFE", "Homeland Security"):
         assert party in flat
-    assert '"Prohibited Party" means a Law Enforcement Agency, a Named Party,' in flat
+    assert (
+        '"Prohibited Party" means a Law Enforcement Agency, a Surveillance Company, a Named Party,'
+    ) in flat
     assert (
         "Every individual who is an employee, agent or contractor of a Named Party"
         " is a Prohibited Party, whether or not acting in that capacity"
@@ -161,6 +163,23 @@ def test_the_license_bars_the_named_parties_and_their_people() -> None:
         "An organization that is a contractor of a Named Party"
         " is a Prohibited Party only while Acting For it."
     ) in flat
+
+
+def test_the_license_bars_surveillance_companies_as_a_class() -> None:
+    text = terms.text()
+    assert text is not None
+    flat = " ".join(text.split())
+    assert '1.11 "Surveillance Company" means any individual or organization' in flat
+    assert "designed or marketed to watch, identify, locate or track people or vehicles" in flat
+    # The company, and whoever acts for it, as for a law enforcement agency.
+    assert (
+        "while Acting For a Law Enforcement Agency, a Surveillance Company or a Named Party"
+    ) in flat
+    # Not those who only watch their own door, sell what others make, or report on surveillance.
+    for kept in ("solely to protect its own premises", "as a general retailer", "journalists"):
+        assert kept in flat.split('1.11 "Surveillance Company"')[1].split('1.12 "Acting For"')[0]
+    # Running the software on someone's general-purpose hosting is not handing it to them.
+    assert "3.6 Storing or carrying the Software" in flat
 
 
 def test_the_licensor_may_revoke_the_license_at_any_time() -> None:

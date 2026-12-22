@@ -7,7 +7,7 @@ from datetime import datetime
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, func
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, validates
 
 
 class Base(DeclarativeBase):
@@ -30,18 +30,56 @@ class Agent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class EdgeSettings(Base):
+    """The settings every edge worker runs on: one row, one document (``api.edgeconf``)."""
+
+    __tablename__ = "edge_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    """Always 1."""
+    settings: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
+    """The ``agent``, ``hotlist``, ``alerts`` and ``api`` parts of the edge config. No secrets:
+    an alert channel names the value that holds its address."""
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Camera(Base):
-    """A camera as registered by its agent's heartbeat."""
+    """A camera as onboarded in the UI, or as registered by an agent's heartbeat."""
 
     __tablename__ = "camera"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     name: Mapped[str] = mapped_column(String(128), default="")
     location: Mapped[str] = mapped_column(String(256), default="")
+    address: Mapped[str] = mapped_column(String(200), default="")
+    """The street address the camera is at, asked for on the camera forms. Shown to
+    admins only, and never sent to the edge. Empty for a camera no form has been saved for."""
     lat: Mapped[float | None] = mapped_column(Float)
     lon: Mapped[float | None] = mapped_column(Float)
+    place_is_default: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    """``lat`` and ``lon`` are the default map centre that migration 0029 gave a camera
+    with no place, not where the camera is. A visitor's map does not draw such a camera
+    at that point (``api.mapview.sightings``); a new latitude or longitude clears it."""
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL"), index=True
+    )
+    """The account the camera belongs to: whoever onboarded it, or whom an admin named.
+    None for a camera from an edge config file until an admin names one."""
+    owner: Mapped[User | None] = relationship(lazy="selectin")
+
+    @validates("lat", "lon")
+    def _placed(self, key: str, value: float | None) -> float | None:
+        """A latitude or longitude that changes is a real place: it is no longer the default."""
+        if value != getattr(self, key):
+            self.place_is_default = False
+        return value
+
     adapter: Mapped[str] = mapped_column(String(16), default="")
     agent_id: Mapped[str | None] = mapped_column(ForeignKey("agent.id", ondelete="SET NULL"))
+    """The one worker that may run the camera, for a camera only that worker can reach
+    (one on its network). None lets any worker run it."""
+    runner_id: Mapped[str | None] = mapped_column(ForeignKey("agent.id", ondelete="SET NULL"))
+    """The worker a camera any worker may run is given to for now (``queries.cameras_for``)."""
     analytics_alpr: Mapped[bool] = mapped_column(Boolean, default=False)
     analytics_face: Mapped[bool] = mapped_column(Boolean, default=True)
     analytics_police: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -57,7 +95,8 @@ class Camera(Base):
     http_port: Mapped[int] = mapped_column(Integer, default=80)
     channel: Mapped[int] = mapped_column(Integer, default=1)
     credentials_env: Mapped[str] = mapped_column(String(64), default="DAHUA")
-    """Environment-variable prefix on the edge host; never a credential."""
+    """Start of the names its user name and password are kept under (``api.edgeconf``);
+    never a credential. So are the two stream address names below."""
     sub_url_env: Mapped[str] = mapped_column(String(64), default="")
     main_url_env: Mapped[str] = mapped_column(String(64), default="")
     main_stream: Mapped[str] = mapped_column(String(16), default="always")

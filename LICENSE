@@ -1,5 +1,5 @@
 Lechuza Community License
-Version 1.1
+Version 1.2
 
 Required Notice: Copyright (c) 2026 Matthew Wollenweber. Lechuza:
 https://github.com/mwollenweber/lechuza
@@ -15,10 +15,14 @@ noncommercial purposes, as long as you credit its author and pass on
 these same terms. You may not use it to make money, and no police
 department, sheriff's office, immigration agency or other law
 enforcement agency may use it, nor anyone working for one or supplying
-one with it or with what it produces. Nor may Project NOLA, Flock
-Safety, LA-SAFE or the Department of Homeland Security, nor any person
-who works for one of them as an employee, agent or contractor. The
-author may revoke this license at any time, for anyone or for everyone.
+one with it or with what it produces. Nor may any surveillance
+company: a business that makes, sells or runs systems for watching,
+identifying or tracking people or vehicles, or that trades in what such
+systems collect; nor anyone working for one or supplying one. Nor may
+Project NOLA, Flock Safety, LA-SAFE or the Department of Homeland
+Security, nor any person who works for one of them as an employee,
+agent or contractor. The author may revoke this license at any time,
+for anyone or for everyone.
 
 The numbered sections below are the license. Where this summary and the
 sections disagree, the sections govern.
@@ -131,8 +135,52 @@ sections disagree, the sections govern.
     (e) any successor of, or renamed, reorganized or merged form of,
         a body described above.
 
-1.11 "Acting For" a Law Enforcement Agency or a Named Party means doing
-    any of the following:
+1.11 "Surveillance Company" means any individual or organization,
+    other than a government body, whose business includes any of the
+    following, for payment or for other commercial gain:
+    (a) making, selling, leasing, licensing, installing, hosting or
+        operating for others any camera network, automated license
+        plate reader, facial recognition or other biometric
+        identification system, gunshot or other audio detection
+        system, surveillance drone, cell-site simulator, or other
+        product or service designed or marketed to watch, identify,
+        locate or track people or vehicles;
+    (b) collecting, aggregating, analyzing, selling, licensing or
+        brokering information about where people or vehicles are or
+        have been, or about who people are, that comes from such a
+        product or service or is gathered for the same ends,
+        including license plate readings, face and other biometric
+        data, location data and the monitoring of social media;
+    (c) providing software, analytics, data or services to a Law
+        Enforcement Agency for surveillance, investigation,
+        intelligence or the prediction of crime; or
+    (d) operating cameras or sensors whose footage or data it shares
+        with, or makes searchable by, a Law Enforcement Agency.
+
+    Any successor of, or renamed, reorganized or merged form of, a
+    Surveillance Company is one too. Where a division, subsidiary or
+    unit of a larger organization does any of the things listed above,
+    that division, subsidiary or unit is the Surveillance Company, and
+    the rest of the larger organization is not one for that reason
+    alone. This paragraph does not narrow section 1.10.
+
+    An individual or organization is not a Surveillance Company only
+    because it:
+    (i) uses cameras or other such systems solely to protect its own
+        premises, property, staff or household, and does not do what
+        (d) describes;
+    (ii) sells to the public, as a general retailer and unmodified,
+        products made by others;
+    (iii) provides general-purpose goods or services, such as
+        internet access, computing, storage or payment processing,
+        that are not designed or marketed for the ends listed above;
+        or
+    (iv) studies, tests, audits, reports on or opposes surveillance,
+        as researchers, journalists, news organizations, and civil
+        rights and privacy organizations do.
+
+1.12 "Acting For" a Law Enforcement Agency, a Surveillance Company or a
+    Named Party means doing any of the following:
     (a) acting as its officer, director, member, deputy, agent,
         employee, reserve or auxiliary member, task force member,
         detailee, liaison officer or volunteer, in that capacity;
@@ -144,15 +192,16 @@ sections disagree, the sections govern.
         with the Software, a Modified Version, access to either, or
         any Output, whether for payment or not.
 
-1.12 "Prohibited Party" means a Law Enforcement Agency, a Named Party,
-    or any individual or organization while Acting For a Law
-    Enforcement Agency or a Named Party. Every individual who is an
+1.13 "Prohibited Party" means a Law Enforcement Agency, a Surveillance
+    Company, a Named Party, or any individual or organization while
+    Acting For a Law Enforcement Agency, a Surveillance Company or a
+    Named Party. Every individual who is an
     employee, agent or contractor of a Named Party is a Prohibited
     Party, whether or not acting in that capacity at the time. An
     organization that is a contractor of a Named Party is a Prohibited
     Party only while Acting For it.
 
-1.13 "Including" means "including without limitation".
+1.14 "Including" means "including without limitation".
 
 2. License grant
 
@@ -187,7 +236,8 @@ sections disagree, the sections govern.
     granted by anyone else under this license.
 
 3.2 You may not Use the Software, a Modified Version or Output while
-    Acting For a Law Enforcement Agency or a Named Party, and You may
+    Acting For a Law Enforcement Agency, a Surveillance Company or a
+    Named Party, and You may
     not knowingly give, sell, share or make available the Software, a
     Modified Version, access to either, or Output, to a Prohibited
     Party.
@@ -216,6 +266,13 @@ sections disagree, the sections govern.
     data, feature, notice or help that the general public does not
     get, and it does not let a Prohibited Party Use anything it
     obtains this way.
+
+3.6 Storing or carrying the Software, a Modified Version or Output on
+    general-purpose hosting, computing, storage, network or code
+    distribution services, in the ordinary course of those services,
+    is not by itself a breach of section 3.2, even if their provider
+    or an affiliate of it is a Prohibited Party. This section does not
+    let a Prohibited Party Use anything it stores or carries this way.
 
 4. Attribution
 

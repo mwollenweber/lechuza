@@ -7,9 +7,9 @@ Search is in ``api.search`` and tags are in ``api.tags``.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import ColumnElement, Select, exists, func, not_, select, tuple_
 from sqlalchemy import delete as sa_delete
@@ -23,6 +23,7 @@ from api.models import (
     Agent,
     Camera,
     DeletedCamera,
+    EdgeSettings,
     Embedding,
     Event,
     FaceMatch,
@@ -32,6 +33,7 @@ from api.models import (
     PlateRead,
     PlateRule,
     PoliceMatch,
+    User,
 )
 from api.police import labeled_not_police
 
@@ -51,6 +53,17 @@ TIMELINE_KINDS = ("vehicle", "person", "police")
 """What a timeline can narrow to; any other ``kind`` lists everything.
 
 ``police`` is every sighting with a police verdict: vehicles, officers and their faces."""
+
+POLICE_SUBJECTS: dict[str, tuple[str, ...]] = {
+    "vehicles": ("vehicle",),
+    "people": ("person", "face"),
+}
+"""What the police timeline can narrow to, with the ``PoliceMatch.subject`` values of each.
+
+``people`` is the officers and the faces found on them."""
+
+MAX_TIMELINE_CAMERAS = 50
+"""Most cameras one police timeline may be narrowed to."""
 
 TIMELINE_SHOWS = ("all", "unlabeled", "hidden")
 """The timeline views; see ``timeline``."""
@@ -214,8 +227,13 @@ def timeline(  # pylint: disable=too-many-arguments
     before: Event | None = None,
     limit: int = PAGE_SIZE,
     not_police: bool = True,
+    who: str | None = None,
+    camera_ids: Sequence[str] = (),
 ) -> list[Event]:
     """One page of a timeline view, newest first: ``all``, ``unlabeled`` or ``hidden``.
+
+    ``who`` narrows the police view to one of ``POLICE_SUBJECTS``, and
+    ``camera_ids`` narrows any view to those cameras; an empty one is every camera.
 
     ``all`` is every sighting, verified or not, except hidden plates and faces,
     plates marked as errors, and detections labeled "not a plate"; ``hidden``
@@ -227,10 +245,13 @@ def timeline(  # pylint: disable=too-many-arguments
     stmt = select(Event).outerjoin(PlateRead)
     if camera_id:
         stmt = stmt.where(Event.camera_id == camera_id)
+    if camera_ids:
+        stmt = stmt.where(Event.camera_id.in_(camera_ids))
     if kind == "police":
-        stmt = stmt.where(
-            exists(select(1).select_from(PoliceMatch).where(PoliceMatch.event_id == Event.id))
-        )
+        judged = select(1).select_from(PoliceMatch).where(PoliceMatch.event_id == Event.id)
+        if who in POLICE_SUBJECTS:
+            judged = judged.where(PoliceMatch.subject.in_(POLICE_SUBJECTS[who]))
+        stmt = stmt.where(exists(judged))
     elif kind in TIMELINE_KINDS:
         stmt = stmt.where(Event.kind == kind)
     if not not_police:
@@ -369,6 +390,73 @@ def agents(session: Session) -> list[Agent]:
     return list(session.scalars(select(Agent).order_by(Agent.id)))
 
 
+def edge_settings(session: Session) -> dict[str, object]:
+    """The settings document every edge worker runs on; empty until one is saved."""
+    row = session.get(EdgeSettings, 1)
+    return dict(row.settings or {}) if row is not None else {}
+
+
+def set_edge_settings(session: Session, document: dict[str, object]) -> None:
+    """Replace the settings document; the workers restart on it at their next heartbeat."""
+    row = session.get(EdgeSettings, 1)
+    if row is None:
+        row = EdgeSettings(id=1)
+        session.add(row)
+    row.settings = document
+    row.updated_at = datetime.now(tz=UTC)
+
+
+def live_agents(session: Session, now: datetime, live_s: float) -> set[str]:
+    """Ids of the workers heard from within ``live_s`` seconds."""
+    since = now - timedelta(seconds=live_s)
+    return set(session.scalars(select(Agent.id).where(Agent.last_seen_at >= since)))
+
+
+def cameras_for(session: Session, agent_id: str, *, now: datetime, live_s: float) -> list[Camera]:
+    """The cameras one worker is to run now, sharing out those any worker may run.
+
+    A camera with an ``agent_id`` is that worker's alone. The rest, while
+    enabled, are divided among the workers heard from lately: each takes
+    cameras nobody running has, up to an even share, and gives back what it
+    holds above that share, which the others then take. So a worker that is
+    added takes load at the others' next poll, and the cameras of one that
+    is removed or stops are taken over once it has been silent ``live_s``
+    seconds. A camera is never given to two running workers: the rows are
+    locked while they are shared out.
+
+    Returns:
+        The worker's cameras by id: its own, enabled or not, and its share.
+    """
+    rows = list(
+        session.scalars(
+            select(Camera)
+            .where((Camera.agent_id == agent_id) | (Camera.agent_id.is_(None)))
+            .where(Camera.deleted_at.is_(None))
+            .order_by(Camera.id)
+            .with_for_update(key_share=True)
+        )
+    )
+    live = live_agents(session, now, live_s) | {agent_id}
+    pool = [row for row in rows if row.agent_id is None and row.enabled]
+    share = -(-len(pool) // len(live))
+    mine = [row for row in pool if row.runner_id == agent_id]
+    for row in mine[share:]:
+        row.runner_id = None
+    mine = mine[:share]
+    for row in pool:
+        if len(mine) >= share:
+            break
+        if row.runner_id is None or row.runner_id not in live:
+            row.runner_id = agent_id
+            mine.append(row)
+    for row in rows:
+        if row.runner_id == agent_id and row not in mine:
+            # Its own now, or switched off: no longer one of its share.
+            row.runner_id = None
+    held = {row.id for row in mine}
+    return [row for row in rows if row.agent_id == agent_id or row.id in held]
+
+
 def set_camera_enabled(session: Session, camera_id: str, enabled: bool) -> Camera:
     """Flip a camera's enabled flag.
 
@@ -409,6 +497,8 @@ def delete_camera(session: Session, camera_id: str) -> None:
     camera.main_url_env = ""
     camera.device_id = ""
     camera.video_id = ""
+    camera.address = ""
+    camera.owner_id = None
     camera.settings = {}
     camera.face_cluster_unknowns = False
     camera.details_from_ui = False
@@ -443,6 +533,39 @@ def deleted_cameras(
     return list(session.scalars(query))
 
 
+def _check_owner(session: Session, fields: Mapping[str, object]) -> None:
+    """Refuse a camera form whose owner is not an account.
+
+    Raises:
+        ValueError: If ``fields`` names an owner that does not exist.
+    """
+    owner_id = fields.get("owner_id")
+    if owner_id is not None and session.get(User, owner_id) is None:
+        msg = "owner_id: no such account"
+        raise ValueError(msg)
+
+
+def free_camera_id(session: Session, base: str) -> str:
+    """``base``, or ``base-2``, ``base-3``…: the first id no camera has ever had.
+
+    An id made from a name must not bring back a deleted camera's row and
+    the sightings it made, as onboarding a typed id does on purpose.
+    """
+    taken = set(
+        session.scalars(select(Camera.id).where(Camera.id.startswith(base, autoescape=True)))
+    ) | set(
+        session.scalars(
+            select(DeletedCamera.id).where(DeletedCamera.id.startswith(base, autoescape=True))
+        )
+    )
+    candidate, n = base, 1
+    while candidate in taken:
+        n += 1
+        suffix = f"-{n}"
+        candidate = base[: 63 - len(suffix)].rstrip("-") + suffix
+    return candidate
+
+
 def create_camera(session: Session, fields: dict[str, object]) -> Camera:
     """Onboard a camera from the form.
 
@@ -454,8 +577,9 @@ def create_camera(session: Session, fields: dict[str, object]) -> Camera:
         The new row.
 
     Raises:
-        ValueError: If the id is taken.
+        ValueError: If the id is taken, or the owner is not an account.
     """
+    _check_owner(session, fields)
     camera_id = str(fields["id"])
     camera = session.get(Camera, camera_id)
     if camera is not None and camera.deleted_at is None:
@@ -566,6 +690,34 @@ def plate_lists(session: Session) -> tuple[list[tuple[str, list[str], str]], lis
     return [(name, plates, "; ".join(notes)) for name, (plates, notes) in hotlists.items()], ignore
 
 
+def import_camera(session: Session, fields: dict[str, object]) -> Camera:
+    """Make a camera from an edge config file one that is kept here, or add it.
+
+    The row's name, place, address and owner are kept where the entry gives
+    none, and a deleted camera stays deleted until it is onboarded again.
+
+    Raises:
+        ValueError: If the camera was deleted here.
+    """
+    camera_id = str(fields["id"])
+    camera = session.get(Camera, camera_id)
+    if camera is not None and camera.deleted_at is not None:
+        msg = f"{camera_id}: deleted here; onboard it again instead"
+        raise ValueError(msg)
+    if camera is None:
+        camera = Camera(id=camera_id, enabled=True)
+        session.add(camera)
+    kept = ("name", "location", "lat", "lon")
+    for key, value in fields.items():
+        if key == "id" or (key in kept and value in (None, "") and getattr(camera, key)):
+            continue
+        setattr(camera, key, value)
+    camera.source = "ui"
+    camera.runner_id = None
+    camera.updated_at = datetime.now(tz=UTC)
+    return camera
+
+
 def update_camera(session: Session, camera_id: str, fields: dict[str, object]) -> Camera:
     """Edit a camera onboarded in the UI.
 
@@ -576,6 +728,7 @@ def update_camera(session: Session, camera_id: str, fields: dict[str, object]) -
     if camera.source != "ui":
         msg = "this camera is defined in its edge config file; edit it there"
         raise ValueError(msg)
+    _check_owner(session, fields)
     detection = _detection(camera)
     _check_detection(
         enabled=detection.get("enabled", True) is not False,
@@ -683,15 +836,17 @@ def update_camera_settings(
 
 
 def update_camera_details(session: Session, camera_id: str, fields: dict[str, object]) -> Camera:
-    """Edit the name and location of a camera from an edge config file.
+    """Edit the name, location, address and owner of a camera from an edge config file.
 
-    Heartbeats stop overwriting them from then on.
+    Heartbeats stop overwriting the name and location from then on; they
+    never carry an address or an owner.
 
     Raises:
-        ValueError: If the camera does not exist.
+        ValueError: If the camera does not exist, or the owner is not an account.
     """
     camera = _camera(session, camera_id)
-    for key in ("name", "location", "lat", "lon"):
+    _check_owner(session, fields)
+    for key in ("name", "location", "address", "lat", "lon", "owner_id"):
         setattr(camera, key, fields.get(key))
     camera.details_from_ui = True
     return camera

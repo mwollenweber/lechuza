@@ -13,12 +13,13 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from dataclasses import replace
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from jinja2 import pass_context
@@ -29,9 +30,10 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
 from api import about as about_facts
-from api import analytics, facefilter, images, queries, tags, terms, users
+from api import analytics, edgeconf, facefilter, images, queries, tags, terms, users
 from api import search as finder
 from api.auth import get_session
+from api.edgeconf import EdgeSecretsError
 from api.geocode import MAX_ADDRESS, Geocoder, Place
 from api.jobs import JobQueue, NullQueue
 from api.kept import NotCountedError
@@ -149,11 +151,15 @@ def _page(request: Request, session: Session, name: str, **context: object) -> H
         "camera_obj": None,
         "section": "",
         "kind": "",
+        "who": "",
+        "picked": (),
+        "narrowing": "",
         "identities": [],
         "faces": [],
         # Where a street address typed on a camera form is sent; "" when nowhere (api.geocode).
         "geocoder_host": request.app.state.geocoder.host,
         "found": None,
+        "accounts": [],
     }
     response = templates.TemplateResponse(request, name, {**base, **context})
     if ga_id is not None:
@@ -301,19 +307,56 @@ def _pickers(request: Request, session: Session, kind: str) -> dict[str, object]
     }
 
 
-def _timeline(  # pylint: disable=too-many-arguments
-    request: Request, session: Session, *, camera_id: str | None, kind: str, show: str, after: str
-) -> tuple[str, str, list[Event], Event | None]:
-    """A timeline view's ``show`` and ``kind`` as understood, its rows, and where they start.
+@dataclass(frozen=True)
+class _View:
+    """A timeline view as understood from its link, with its rows."""
 
-    The rows are one more than a page when there is an older page; see
-    ``queries.timeline`` for what each view lists.
+    show: str
+    kind: str
+    who: str
+    """On the police view, ``vehicles`` or ``people``; empty for both, and on every other view."""
+    picked: tuple[str, ...]
+    """The cameras the police view is narrowed to; empty for every camera."""
+    rows: list[Event]
+    """One more than a page when there is an older page."""
+    start: Event | None
+
+    @property
+    def narrowing(self) -> str:
+        """The police view's narrowing as a link writes it: ``&who=people&cam=front-gate``."""
+        pairs = ([("who", self.who)] if self.who else []) + [("cam", c) for c in self.picked]
+        return f"&{urlencode(pairs)}" if pairs else ""
+
+
+def _timeline(  # pylint: disable=too-many-arguments
+    request: Request,
+    session: Session,
+    *,
+    camera_id: str | None,
+    kind: str,
+    show: str,
+    after: str,
+    who: str = "",
+    cams: Sequence[str] = (),
+) -> _View:
+    """A timeline view's rows, with ``show``, ``kind`` and the police narrowing as understood.
+
+    ``who`` and ``cams`` narrow the police view only, to vehicles or to
+    people and to a set of cameras; any other view ignores them, as does a
+    camera's own page the cameras. A camera that is not listed is dropped
+    from ``cams``. See ``queries.timeline`` for what each view lists.
     """
     if show == "hidden":
         users.require_user(request)
     elif show not in queries.TIMELINE_SHOWS:
         show = "all"
     kind = kind if kind in queries.TIMELINE_KINDS else ""
+    who = who if kind == "police" and who in queries.POLICE_SUBJECTS else ""
+    picked: tuple[str, ...] = ()
+    if kind == "police" and camera_id is None and cams:
+        asked = set(cams)
+        listed = [c.id for c in queries.cameras(session) if c.id in asked]
+        picked = tuple(listed[: queries.MAX_TIMELINE_CAMERAS])
     start = _after(session, after)
     user = users.current_user(request)
     rows = queries.timeline(
@@ -325,8 +368,10 @@ def _timeline(  # pylint: disable=too-many-arguments
         limit=_page_size(request) + 1,
         # A police sighting labeled a false positive stays on the admin's timeline only.
         not_police=user is not None and user.role == "admin",
+        who=who or None,
+        camera_ids=picked,
     )
-    return show, kind, rows, start
+    return _View(show, kind, who, picked, rows, start)
 
 
 @router.get("/license", response_class=PlainTextResponse)
@@ -346,21 +391,34 @@ def timeline(  # pylint: disable=too-many-arguments
     show: str = "all",
     kind: str = "",
     after: str = "",
+    who: str = "",
+    cam: list[str] = Query(default_factory=list),  # noqa: B008
     session: Session = Depends(get_session),  # noqa: B008
 ) -> HTMLResponse:
     """A page of events newest first, with verdict buttons; ``kind`` narrows to vehicles or people.
 
-    ``after`` is the last event of the page before this one.
+    ``after`` is the last event of the page before this one. On the police
+    view, ``who`` is ``vehicles`` or ``people`` and each ``cam`` a camera to
+    keep: ``/timeline?kind=police&who=people&cam=front-gate&cam=side``.
     """
     if camera and not _CAMERA.match(camera):
         raise HTTPException(400)
-    show, kind, rows, start = _timeline(
-        request, session, camera_id=camera or None, kind=kind, show=show, after=after
+    view = _timeline(
+        request,
+        session,
+        camera_id=camera or None,
+        kind=kind,
+        show=show,
+        after=after,
+        who=who,
+        cams=cam,
     )
+    kind = view.kind
     base = (
-        f"/timeline?show={show}"
+        f"/timeline?show={view.show}"
         + (f"&camera={camera}" if camera else "")
         + (f"&kind={kind}" if kind else "")
+        + view.narrowing
     )
     return _page(
         request,
@@ -368,9 +426,12 @@ def timeline(  # pylint: disable=too-many-arguments
         "timeline.html",
         title={"person": "Faces", "vehicle": "Vehicles", "police": "Police"}.get(kind, "Timeline"),
         camera=camera or None,
-        show=show,
+        show=view.show,
         kind=kind,
-        **_one_page(request, rows, base, start, police=kind == "police"),
+        who=view.who,
+        picked=view.picked,
+        narrowing=view.narrowing,
+        **_one_page(request, view.rows, base, view.start, police=kind == "police"),
         **_pickers(request, session, kind),
     )
 
@@ -513,14 +574,16 @@ def camera_page(  # pylint: disable=too-many-arguments
     show: str = "all",
     kind: str = "",
     after: str = "",
+    who: str = "",
     session: Session = Depends(get_session),  # noqa: B008
 ) -> HTMLResponse:
     """A camera's default view: its timeline, a page at a time."""
     cam = _camera_or_404(session, camera_id)
-    show, kind, rows, start = _timeline(
-        request, session, camera_id=camera_id, kind=kind, show=show, after=after
+    view = _timeline(
+        request, session, camera_id=camera_id, kind=kind, show=show, after=after, who=who
     )
-    base = f"/camera/{camera_id}?show={show}" + (f"&kind={kind}" if kind else "")
+    show, kind, rows, start = view.show, view.kind, view.rows, view.start
+    base = f"/camera/{camera_id}?show={show}" + (f"&kind={kind}" if kind else "") + view.narrowing
     return _page(
         request,
         session,
@@ -531,6 +594,8 @@ def camera_page(  # pylint: disable=too-many-arguments
         section="timeline",
         show=show,
         kind=kind,
+        who=view.who,
+        narrowing=view.narrowing,
         **_one_page(request, rows, base, start, police=kind == "police"),
         **_pickers(request, session, kind),
     )
@@ -576,6 +641,7 @@ def camera_config(
         agents=queries.agents(session) if signed_in else [],
         form=_form_values(cam) if signed_in else CameraForm.blank(),
         settings_form=_settings_values(request, cam),
+        accounts=_accounts(request, session),
         error="",
     )
 
@@ -586,27 +652,31 @@ async def camera_config_save(
     camera_id: str,
     session: Session = Depends(get_session),  # noqa: B008
 ) -> Response:
-    """Save edits: every setting of a UI-onboarded camera, name and location of an edge one.
+    """Save edits: every setting of a UI-onboarded camera; an edge one's name, place and owner.
 
-    A form with a street address in it is not saved: the address is looked
-    up and the form shown again with the place found (``_with_place``).
+    A form whose street address is new is not saved while a geocoder is
+    named: the address is looked up and the form shown again with the place
+    found (``_with_place``).
     """
     cam = _camera_or_404(session, camera_id)
     raw = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
     raw["id"] = camera_id
     error, found = "", None
     try:
-        found = await _looked_up(request, raw)
+        found = await _looked_up(request, raw, stored=cam.address)
         if found is None:
             if cam.source == "ui":
-                form = CameraForm.from_form(raw)
+                fields, values = edgeconf.connection(raw, cam)
+                form = CameraForm.from_form(fields)
                 queries.update_camera(session, camera_id, form.to_columns())
+                session.flush()
+                _keep_values(request, session, values)
             else:
                 details = CameraDetailsForm.from_form(raw)
                 queries.update_camera_details(session, camera_id, details.model_dump())
             return RedirectResponse(f"/camera/{camera_id}/config", status_code=303)
         raw = _with_place(raw, found)
-    except (ValidationError, ValueError) as exc:
+    except (ValidationError, ValueError, EdgeSecretsError) as exc:
         error = _explain(exc)
     # A problem to put right, or a place to check: nothing was saved either way.
     return _page(
@@ -619,26 +689,61 @@ async def camera_config_save(
         agents=queries.agents(session),
         form={**_form_values(cam), **raw, **CameraForm.flags(raw)},
         settings_form=_settings_values(request, cam),
+        accounts=_accounts(request, session),
         error=error,
         found=found,
     )
 
 
-async def _looked_up(request: Request, raw: dict[str, str]) -> Place | None:
-    """Where the street address typed on a camera form is; ``None`` when none was typed.
+def _keep_values(request: Request, session: Session, values: dict[str, str]) -> None:
+    """Keep a camera's sign-in as secret values; the camera is not saved if they cannot be.
 
-    The address goes to the geocoder and nowhere else: it is not stored, and
-    ``api.geocode`` does not log it. The lookup can take seconds, so it runs
-    in the thread pool and not on the event loop.
+    Raises:
+        EdgeSecretsError: If Secrets Manager refuses. The session is rolled back.
+        ValueError: If a value cannot be kept.
+    """
+    if not values:
+        return
+    try:
+        request.app.state.edge_secrets.update(values)
+    except EdgeSecretsError, ValueError:
+        session.rollback()
+        raise
+
+
+def _accounts(request: Request, session: Session) -> list[User]:
+    """The accounts a camera's owner is picked from; an admin's page only."""
+    user = users.current_user(request)
+    return users.list_users(session) if user is not None and user.role == "admin" else []
+
+
+def _tidy(text: str) -> str:
+    """A typed address without stray spacing, as the camera forms store it."""
+    return " ".join(text.split())
+
+
+async def _looked_up(request: Request, raw: dict[str, str], *, stored: str = "") -> Place | None:
+    """Where the street address typed on a camera form is; ``None`` when there is nothing to ask.
+
+    Nothing is asked when no geocoder is named (the address is then stored
+    as typed and the coordinates are the admin's to type), when the address
+    is the one the camera already has (``stored``), or when it is the one
+    the form's coordinates were just looked up from (``address_checked``,
+    set by ``_with_place``): each address is looked up once, when it is new.
+    The address goes to the geocoder, which ``api.geocode`` does not log.
+    The lookup can take seconds, so it runs in the thread pool and not on
+    the event loop.
 
     Raises:
         GeocodeError: If the address was not found or the geocoder could not
             be asked. It is a ``ValueError`` whose message the form shows.
     """
-    address = raw.get("address", "").strip()
-    if not address:
-        return None
+    address = _tidy(raw.get("address", ""))
     geocoder: Geocoder = request.app.state.geocoder
+    if not address or not geocoder.host:
+        return None
+    if address in (stored, _tidy(raw.get("address_checked", ""))):
+        return None
     return await run_in_threadpool(geocoder.lookup, address)
 
 
@@ -647,9 +752,17 @@ def _with_place(raw: dict[str, str], place: Place) -> dict[str, str]:
 
     The form is shown again in place of being saved, so that nothing a
     geocoder answered is stored before an admin has seen it. The address
-    box comes back empty: saving the form then asks the geocoder nothing.
+    stays in its box and is marked as looked up: saving the form then asks
+    the geocoder nothing.
     """
-    return {**raw, "address": "", "lat": str(place.lat), "lon": str(place.lon)}
+    address = _tidy(raw.get("address", ""))
+    return {
+        **raw,
+        "address": address,
+        "address_checked": address,
+        "lat": str(place.lat),
+        "lon": str(place.lon),
+    }
 
 
 def _settings_values(request: Request, cam: Camera) -> dict[str, str]:
@@ -687,6 +800,7 @@ async def camera_settings_save(
             section="config",
             agents=queries.agents(session),
             form=_form_values(cam),
+            accounts=_accounts(request, session),
             # As submitted, an unticked box included, so nothing typed is lost.
             settings_form={
                 **CameraSettingsForm.blank(cam.settings),
@@ -705,8 +819,10 @@ def _form_values(cam: Camera) -> dict[str, str]:
         name=cam.name,
         adapter=cam.adapter or "dahua",
         location=cam.location,
+        address=cam.address,
         lat="" if cam.lat is None else str(cam.lat),
         lon="" if cam.lon is None else str(cam.lon),
+        owner_id="" if cam.owner_id is None else str(cam.owner_id),
         host=cam.host,
         rtsp_port=str(cam.rtsp_port),
         http_port=str(cam.http_port),
@@ -767,26 +883,77 @@ def camera_new(
     session: Session = Depends(get_session),  # noqa: B008
     nest: NestStore = Depends(get_nest),  # noqa: B008
 ) -> HTMLResponse:
-    """Onboarding form (admins only: nobody else could submit it).
+    """Onboarding, one workflow for every kind of camera (admins only: nobody else could submit it).
 
-    ``/cameras/nest`` links here with ``adapter=nest`` and the chosen device.
+    Without an ``adapter`` the page asks what kind of camera it is. With
+    one it is the form for that kind, in numbered steps: connect it, say
+    where it is, choose what it looks for. A Nest camera's first step is
+    the Google account, connected at ``/cameras/nest``, which links back
+    here with the chosen device.
     """
-    users.require_admin(request)
+    admin = users.require_admin(request)
+    adapter = adapter if adapter in ADAPTERS else ""
     prefill = {k: v for k, v in {"adapter": adapter, "device_id": device_id}.items() if v}
     if name:
-        prefill["name"] = name
-        prefill["id"] = _slug(name)
-    devices, nest_error = _nest_devices(nest) if adapter == "nest" else ([], "")
+        prefill["name"] = name[:128]
+    prefill["owner_id"] = str(admin.id)
+    return _onboarding(request, session, nest, form=CameraForm.blank(**prefill), chosen=adapter)
+
+
+ADAPTERS: dict[str, tuple[str, str]] = {
+    "dahua": (
+        "Dahua camera",
+        "A Dahua or Dahua-made camera (Amcrest, Lorex, EmpireTech) on the same network as the "
+        "computer that runs lechuza's edge.",
+    ),
+    "generic": (
+        "Another network camera",
+        "Any camera or recorder that offers an RTSP stream: Hikvision, Reolink, Axis, Ubiquiti "
+        "and most others.",
+    ),
+    "nest": (
+        "Google Nest camera",
+        "A Nest Cam or Nest Doorbell. Its video comes from Google, through the Google account "
+        "that owns it.",
+    ),
+    "youtube": (
+        "YouTube live stream",
+        "A camera that is already broadcast live and in public on YouTube.",
+    ),
+    "earthcam": (
+        "EarthCam webcam",
+        "A public webcam on earthcam.com.",
+    ),
+}
+"""The kinds of camera the onboarding page offers, each with its name and what it is for."""
+
+
+def _onboarding(  # pylint: disable=too-many-arguments
+    request: Request,
+    session: Session,
+    nest: NestStore,
+    *,
+    form: dict[str, str],
+    chosen: str,
+    error: str = "",
+    found: Place | None = None,
+) -> HTMLResponse:
+    """The onboarding page: the kinds of camera, or the form for the ``chosen`` one."""
+    devices, nest_error = _nest_devices(nest) if chosen == "nest" else ([], "")
     return _page(
         request,
         session,
         "camera_new.html",
         title="Onboard a camera",
+        kinds=ADAPTERS,
+        chosen=chosen,
         agents=queries.agents(session),
-        form=CameraForm.blank(**prefill),
+        accounts=_accounts(request, session),
+        form=form,
         nest_devices=devices,
         nest_error=nest_error,
-        error="",
+        error=error,
+        found=found,
     )
 
 
@@ -918,31 +1085,44 @@ async def camera_create(
     request: Request,
     session: Session = Depends(get_session),  # noqa: B008
 ) -> Response:
-    """Create the camera, or redisplay the form with the problem or the place an address is at."""
+    """Create the camera, or redisplay the form with the problem or the place an address is at.
+
+    A camera with no id typed gets one made from its name, with a number
+    added if a camera, deleted or not, already has it. One with no owner
+    chosen belongs to the admin who onboards it.
+    """
+    admin = users.require_admin(request)
     raw = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
+    if not raw.get("id", "").strip():
+        # Made from the name: never one a camera, deleted or not, already has.
+        slug = _slug(raw.get("name", ""))
+        raw["id"] = queries.free_camera_id(session, slug) if slug else ""
+    if not raw.get("owner_id", "").strip():
+        raw["owner_id"] = str(admin.id)
     error, found = "", None
     try:
+        if not raw["id"]:
+            msg = "name: give the camera a name, in letters or digits"
+            raise ValueError(msg)
         found = await _looked_up(request, raw)
         if found is None:
-            form = CameraForm.from_form(raw)
+            fields, values = edgeconf.connection(raw, None)
+            form = CameraForm.from_form(fields)
             queries.create_camera(session, form.to_columns())
+            session.flush()
+            _keep_values(request, session, values)
             return RedirectResponse("/cameras", status_code=303)
         raw = _with_place(raw, found)
-    except (ValidationError, ValueError) as exc:
+    except (ValidationError, ValueError, EdgeSecretsError) as exc:
         error = _explain(exc)
     # A problem to put right, or a place to check: no camera was created either way.
-    devices, nest_error = (
-        _nest_devices(request.app.state.nest) if raw.get("adapter") == "nest" else ([], "")
-    )
-    return _page(
+    chosen = raw.get("adapter", "")
+    return _onboarding(
         request,
         session,
-        "camera_new.html",
-        title="Onboard a camera",
-        agents=queries.agents(session),
+        request.app.state.nest,
         form=CameraForm.blank(**{**raw, **CameraForm.flags(raw)}),
-        nest_devices=devices,
-        nest_error=nest_error,
+        chosen=chosen if chosen in ADAPTERS else "",
         error=error,
         found=found,
     )
@@ -986,6 +1166,7 @@ def camera_cluster(
 
 @router.post("/cameras/{camera_id}/delete")
 def camera_delete(
+    request: Request,
     camera_id: str,
     session: Session = Depends(get_session),  # noqa: B008
 ) -> RedirectResponse:
@@ -999,7 +1180,15 @@ def camera_delete(
     cam = _camera_or_404(session, camera_id)
     if cam.enabled:
         raise HTTPException(409, "disable the camera before deleting it")
+    names = edgeconf.own_names(cam)
     queries.delete_camera(session, camera_id)
+    session.flush()
+    if names:
+        try:
+            request.app.state.edge_secrets.update(dict.fromkeys(names))
+        except EdgeSecretsError as exc:
+            # The camera is gone either way; its sign-in can be removed on the edge page.
+            log.warning("deleted camera's values not removed", extra={"error": str(exc)})
     return RedirectResponse("/cameras", status_code=303)
 
 

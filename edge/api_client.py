@@ -16,6 +16,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Final
 
 import httpx
 
@@ -32,6 +33,15 @@ HEALTH_RETRY_S = 3600.0
 
 NEST_TIMEOUT_S = 90.0
 """Nest calls wait on Google and on the API's per-device command quota (up to a minute)."""
+
+
+SERVER_LIVE_S: Final = 180.0
+"""How long the API waits for a silent worker before giving its shared cameras to
+another (``api.edgeconf.LIVE_S``)."""
+SAFETY_S: Final = 30.0
+"""How much sooner than that a cut-off worker stops them."""
+REFUSED_KEY: Final = frozenset({401, 403})
+"""How the API answers a key it does not know, such as a worker's removed on /edge."""
 
 
 class ApiError(RuntimeError):
@@ -150,12 +160,38 @@ class ApiClient:
         agent: dict[str, str],
         cameras: list[dict[str, object]],
         health: dict[str, object] | None = None,
-    ) -> None:
-        """Register cameras, mark the agent seen, and report its health when given."""
+    ) -> dict[str, object]:
+        """Register cameras, mark the agent seen, and report its health when given.
+
+        Returns:
+            The API's answer; ``config`` in it is the version of the settings
+            a worker would be sent now.
+        """
         body: dict[str, object] = {"agent": agent, "cameras": cameras}
         if health is not None:
             body["health"] = health
-        self._post("/v1/agent/heartbeat", body)
+        answer = self._post("/v1/agent/heartbeat", body)
+        return answer if isinstance(answer, dict) else {}
+
+    def config(self) -> dict[str, object]:
+        """The settings every worker runs on, with the values the alert channels need."""
+        try:
+            response = self._client.get(f"{self.base_url}/v1/agent/config", headers=self._headers)
+        except httpx.HTTPError as exc:
+            msg = f"/v1/agent/config: {type(exc).__name__}"
+            raise ApiError(msg) from exc
+        if response.status_code >= 300:
+            msg = f"/v1/agent/config: HTTP {response.status_code}"
+            raise ApiError(msg)
+        try:
+            data = response.json()
+        except ValueError as exc:
+            msg = "/v1/agent/config: body is not JSON"
+            raise ApiError(msg) from exc
+        if not isinstance(data, dict):
+            msg = "/v1/agent/config: not an object"
+            raise ApiError(msg)
+        return data
 
     def plates(self) -> dict[str, object]:
         """Hot lists and ignore entries decided in the UI."""
@@ -182,8 +218,7 @@ class ApiClient:
             msg = f"/v1/agent/cameras: {type(exc).__name__}"
             raise ApiError(msg) from exc
         if response.status_code >= 300:
-            msg = f"/v1/agent/cameras: HTTP {response.status_code}"
-            raise ApiError(msg)
+            raise ApiRejectedError("/v1/agent/cameras", response.status_code)
         try:
             data = response.json()
         except ValueError as exc:
@@ -342,12 +377,18 @@ class Uplink(threading.Thread):
         cameras: Callable returning the camera list to register.
         on_registry: Called after each heartbeat with the registry's camera
             list so the agent can start, stop or add cameras.
+        on_config: Called after each heartbeat with the version of the
+            settings the API would send a worker now.
         on_plates: Called after each heartbeat with the UI's hot lists and
             ignore entries.
         health: Returns the health report each heartbeat carries
             (``edge.health_report``), or ``None`` to send none that time.
         heartbeat_s: Seconds between heartbeats.
         backoff_max_s: Longest wait after repeated failures.
+        on_registry_lost: Called once when the registry can no longer be
+            trusted: with ``True`` when the API refuses this worker's key
+            (it was removed), with ``False`` when no registry has been read
+            for so long that another worker may be given its shared cameras.
     """
 
     def __init__(
@@ -358,11 +399,13 @@ class Uplink(threading.Thread):
         cameras: Callable[[], list[dict[str, object]]],
         *,
         on_registry: Callable[[list[dict[str, object]]], None] | None = None,
+        on_config: Callable[[str], None] | None = None,
         on_plates: Callable[[dict[str, object]], None] | None = None,
         health: Callable[[], dict[str, object] | None] | None = None,
         heartbeat_s: float = 60.0,
         backoff_max_s: float = 60.0,
         clock: Callable[[], float] = time.monotonic,
+        on_registry_lost: Callable[[bool], None] | None = None,
     ) -> None:
         super().__init__(name="uplink", daemon=True)
         self.client = client
@@ -370,6 +413,8 @@ class Uplink(threading.Thread):
         self._agent = agent
         self._cameras = cameras
         self._on_registry = on_registry
+        self._on_config = on_config
+        self._config_seen = ""
         self._on_plates = on_plates
         self._health = health
         self._health_refused_at: float | None = None
@@ -382,6 +427,11 @@ class Uplink(threading.Thread):
         self._sent = self._failed = self._heartbeats = 0
         self._last_error = ""
         self._next_heartbeat = 0.0
+        self._on_registry_lost = on_registry_lost
+        self._registry_at = clock()
+        """When a registry was last read (or the uplink started)."""
+        self._registry_lost: bool | None = None
+        """None while the registry holds; else whether the key was refused."""
 
     def stats(self) -> UplinkStats:
         """Counters."""
@@ -447,21 +497,74 @@ class Uplink(threading.Thread):
         cameras = self._cameras()
         health = self._health_report()
         try:
-            self.client.heartbeat(self._agent, cameras, health)
+            answer = self.client.heartbeat(self._agent, cameras, health)
         except ApiRejectedError as exc:
             if health is None or exc.status != UNPROCESSABLE:
                 raise
-            self.client.heartbeat(self._agent, cameras)
+            answer = self.client.heartbeat(self._agent, cameras)
             self._health_refused_at = self._clock()
             log.warning(
                 "the API refused the health report; heartbeats go without it for a while",
                 extra={"retry_in_s": HEALTH_RETRY_S},
             )
+        self._config_seen = str(answer.get("config") or "")
+
+    def _lost(self, *, revoked: bool) -> None:
+        """Tell the agent, once, that its registry no longer holds."""
+        # Once for each: a worker cut off, then refused, stops its own cameras too.
+        if self._on_registry_lost is None or self._registry_lost in (True, revoked):
+            return
+        self._registry_lost = revoked
+        log.warning(
+            "worker key refused: stopping the cameras the API gave this worker"
+            if revoked
+            else "no camera registry for too long: stopping the cameras other workers may take",
+            extra={"since_s": round(self._clock() - self._registry_at)},
+        )
+        try:
+            self._on_registry_lost(revoked)
+        except Exception:  # pylint: disable=broad-exception-caught
+            log.exception("stopping cameras failed")
+
+    def _registry_stale(self) -> None:
+        """Stop shared cameras before the API can give them to another worker.
+
+        The API takes over a worker's shared cameras once it has been silent
+        ``SERVER_LIVE_S``; the next heartbeat after this one may come too late.
+        """
+        if self._clock() - self._registry_at + self._heartbeat_s >= SERVER_LIVE_S - SAFETY_S:
+            self._lost(revoked=False)
+
+    def _poll_registry(self, apply: Callable[[list[dict[str, object]]], None]) -> None:
+        """Read the camera registry and hand it to the agent, or note that it was not read."""
+        registry: list[dict[str, object]] | None = None
+        try:
+            registry = self.client.cameras()
+        except ApiRejectedError as exc:
+            log.warning("camera registry fetch failed", extra={"error": str(exc)})
+            if exc.status in REFUSED_KEY:
+                self._lost(revoked=True)
+            else:
+                self._registry_stale()
+        except ApiError as exc:
+            log.warning("camera registry fetch failed", extra={"error": str(exc)})
+            self._registry_stale()
+        if registry is not None:
+            self._registry_at = self._clock()
+            self._registry_lost = None
+            try:
+                apply(registry)
+            except Exception:  # pylint: disable=broad-exception-caught
+                # A bad registry entry must not kill the uplink thread.
+                log.exception("applying camera registry failed")
 
     def _heartbeat(self) -> None:
         try:
             self._send_heartbeat()
         except ApiRejectedError as exc:
+            if exc.status in REFUSED_KEY:
+                self._lost(revoked=True)
+                return
             # The API is up but refused the heartbeat, perhaps over one camera
             # onboarded in the UI. Still read the registry: disabling that
             # camera there is how it leaves the heartbeat.
@@ -472,19 +575,16 @@ class Uplink(threading.Thread):
             with self._lock:
                 self._last_error = str(exc)
             log.warning("heartbeat failed", extra={"error": str(exc)})
+            self._registry_stale()
             return
         else:
             with self._lock:
                 self._heartbeats += 1
             log.debug("heartbeat sent")
+        if self._on_config is not None and self._config_seen:
+            self._on_config(self._config_seen)
         if self._on_registry is not None:
-            try:
-                self._on_registry(self.client.cameras())
-            except ApiError as exc:
-                log.warning("camera registry fetch failed", extra={"error": str(exc)})
-            except Exception:  # pylint: disable=broad-exception-caught
-                # A bad registry entry must not kill the uplink thread.
-                log.exception("applying camera registry failed")
+            self._poll_registry(self._on_registry)
         if self._on_plates is not None:
             try:
                 self._on_plates(self.client.plates())

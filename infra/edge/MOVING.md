@@ -1,5 +1,10 @@
 # Moving a site's edge to another host
 
+Written for a site that keeps an `edge.yaml`. A worker that takes its
+settings from the API (`README.md`) has nothing to move but the events it
+has not sent: add a worker on the new box, pin the site's cameras to it,
+and stop the old one once `./edge.sh status` shows nothing unsent.
+
 How to move a running edge from one Mac to another on the same LAN, for
 example the front gate from this MacBook Pro to a second one. The site
 keeps its agent, its key, its cameras and its events; only the box

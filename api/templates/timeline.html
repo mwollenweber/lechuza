@@ -18,7 +18,8 @@
   {% if not query %}
   <nav>
     {% if camera_obj %}{% set base = '/camera/' ~ camera ~ '?' %}{% elif camera %}{% set base = '/timeline?camera=' ~ camera ~ '&' %}{% else %}{% set base = '/timeline?' %}{% endif %}
-    {% set k = ('&kind=' ~ kind) if kind else '' %}
+    {# The police view's narrowing (vehicles or people, and the cameras) stays while only the view changes. #}
+    {% set k = (('&kind=' ~ kind) if kind else '') ~ narrowing %}
     <a href="{{ base }}show=all{{ k }}" class="{{ 'on' if show == 'all' else '' }}" title="verified and unverified sightings">all</a>
     <a href="{{ base }}show=unlabeled{{ k }}" class="{{ 'on' if show == 'unlabeled' else '' }}" title="sightings still waiting for a verdict">unlabeled</a>
     {% if signed_in %}<a href="{{ base }}show=hidden{{ k }}" class="{{ 'on' if show == 'hidden' else '' }}" title="hidden plates and faces, plates marked as errors, and not-a-plate detections">hidden</a>{% endif %}
@@ -38,6 +39,34 @@
   {% endif %}
 {% endblock %}
 {% block main %}
+{% if kind == 'police' and not query %}
+{# Narrowing the police view: vehicles or people, and (off a camera's own page) which cameras. #}
+{% set here = ('/camera/' ~ camera) if camera_obj else '/timeline' %}
+{% set cams = namespace(q='') %}{% for c in picked %}{% set cams.q = cams.q ~ '&cam=' ~ (c | urlencode) %}{% endfor %}{% set cams = cams.q %}
+{% set also = ('&camera=' ~ camera) if camera and not camera_obj else '' %}
+<form class="card police-filter" method="get" action="{{ here }}">
+  <input type="hidden" name="show" value="{{ show }}">
+  <input type="hidden" name="kind" value="police">
+  {% if camera and not camera_obj %}<input type="hidden" name="camera" value="{{ camera }}">{% endif %}
+  {% if who %}<input type="hidden" name="who" value="{{ who }}">{% endif %}
+  <div class="toggle" role="group" aria-label="Police sightings of">
+    <span class="stat">Police</span>
+    {% for value, label, hint in (('', 'Both', 'police vehicles and police people'), ('vehicles', 'Vehicles', 'police vehicles only'), ('people', 'People', 'officers and agents, and their faces, only')) %}
+    <a href="{{ here }}?show={{ show }}&kind=police{{ also }}{{ ('&who=' ~ value) if value else '' }}{{ cams }}" class="{{ 'on' if who == value else '' }}" title="{{ hint }}"{% if who == value %} aria-current="true"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </div>
+  {% if not camera and cameras | length > 1 %}
+  <fieldset>
+    <legend>Cameras <span class="stat">· {{ 'all' if not picked else (picked | length) ~ ' of ' ~ (cameras | length) }}</span></legend>
+    {% for c in cameras %}
+    <label><input type="checkbox" name="cam" value="{{ c.id }}" {{ 'checked' if c.id in picked else '' }}> {{ c.name or c.id }}</label>
+    {% endfor %}
+    <button type="submit">Show these cameras</button>
+    {% if picked %}<a href="{{ here }}?show={{ show }}&kind=police{{ ('&who=' ~ who) if who else '' }}">all cameras</a>{% endif %}
+  </fieldset>
+  {% endif %}
+</form>
+{% endif %}
 {% if query %}<h2>{% if newest or older %}Sightings{% else %}{{ events | length }} sighting{{ '' if events | length == 1 else 's' }}{% endif %} matching <span class="mono">{{ query }}</span>{% if newest or older %} <span class="stat">· {{ events | length }} on this page</span>{% endif %}</h2>
 <div class="meta">Plates match on any part of the best read or a frame read, <span class="mono">?</span> for one character and <span class="mono">*</span> for any run, or with one character wrong; people match on name, nickname or tag.{% if search_days %} Only the last {{ search_days }} days are searched{% if can_sign_in %}; <a href="/login?next={{ path | urlencode }}">sign in</a> to search further back{% endif %}.{% endif %}</div>{% endif %}
 {% if not events %}<div class="empty">{% if query %}Nothing matches.{% else %}No events to show.{% endif %}</div>{% endif %}

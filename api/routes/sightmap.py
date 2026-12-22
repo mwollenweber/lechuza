@@ -1,12 +1,15 @@
 """The map page: where a plate, a person or the police were seen over a chosen period.
 
-Anyone may open it, as with the other pages. What differs is where the
-cameras are drawn. A signed-in account sees each at its coordinates. A
+Anyone may open it, as with the other pages. What differs is what it shows
+and where the cameras are drawn. A signed-in account may map plates, faces
+or the police; a visitor may map the police only (``_subjects``): where one
+plate or one person was seen, place by place, is an account's to look up.
+A signed-in account sees each camera at its coordinates. A
 visitor is never told those (``HIDDEN_LOCATION`` in ``api.routes.ui``):
 their cameras are drawn at the nearest point of a grid about a kilometre
 apart, with no location named (``api.mapview.grid_point``), and their
-period reaches back only as far as a visitor's search does. Both are
-decided here, by the server; the page is sent nothing more exact.
+period reaches back only as far as a visitor's search does. All of it is
+decided here, by the server; the page is sent nothing more.
 
 The page is drawn by MapLibre GL JS over a basemap from
 ``Settings.map_style``, the stack the Retina camera map uses; it gets a
@@ -39,6 +42,11 @@ def _reach(request: Request) -> int | None:
     return None if users.current_user(request) else VISITOR_SEARCH_DAYS
 
 
+def _subjects(request: Request) -> tuple[str, ...]:
+    """What this viewer's map may show: everything for an account, the police for a visitor."""
+    return mapview.SUBJECTS if users.current_user(request) else mapview.VISITOR_SUBJECTS
+
+
 @router.get("/map", response_class=HTMLResponse)
 def map_page(
     request: Request,
@@ -49,7 +57,8 @@ def map_page(
 
     A link may say what to show first, with the query parameters
     ``/map/sightings`` takes: ``/map?subject=plate&q=ABC123``. A person
-    named in the link is offered in the dropdown even if unnamed.
+    named in the link is offered in the dropdown even if unnamed. A
+    visitor's page offers the police only, and lists no people.
     """
     try:
         linked = uuid.UUID(identity) if identity else None
@@ -57,12 +66,14 @@ def map_page(
         linked = None
     settings = request.app.state.settings
     reach = _reach(request)
+    subjects = _subjects(request)
     page = _page(
         request,
         session,
         "map.html",
         title="Map",
-        people=mapview.people(session, also=linked),
+        subjects=subjects,
+        people=mapview.people(session, also=linked) if "face" in subjects else [],
         presets=mapview.presets(reach),
         default_days=mapview.DEFAULT_DAYS,
         reach_days=reach,
@@ -94,9 +105,10 @@ def map_sightings(  # pylint: disable=too-many-arguments
     read is a 400 that says why. ``exact`` matches ``q`` as a whole plate,
     as the plate page's "on the map" link asks.
 
-    A visitor's cameras are at approximate points and their period is cut
-    to the days a visitor may look back; a period wholly before those is a
-    400 too.
+    A visitor is shown the police whatever ``subject`` asks for, and no
+    plate or person is looked up for them. Their cameras are at approximate
+    points and their period is cut to the days a visitor may look back; a
+    period wholly before those is a 400 too.
     """
     user = users.current_user(request)
     try:
@@ -104,9 +116,13 @@ def map_sightings(  # pylint: disable=too-many-arguments
         identity_id = uuid.UUID(identity) if identity else None
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+    allowed = _subjects(request)
+    if subject not in allowed:
+        # An old link, or a visitor's to a plate or a person: what this viewer may see.
+        subject, q, identity_id, exact = allowed[0], "", None, False
     found = mapview.sightings(
         session,
-        subject=subject if subject in mapview.SUBJECTS else "plate",
+        subject=subject,
         query=q.strip()[:32],
         identity_id=identity_id,
         span=span,

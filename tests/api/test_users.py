@@ -88,8 +88,6 @@ def test_anyone_can_view_without_signing_in(
     assert links == [
         "/about",
         "/timeline",
-        "/timeline?kind=vehicle",
-        "/timeline?kind=person&show=all",
         "/map",
         "/stats",
     ]

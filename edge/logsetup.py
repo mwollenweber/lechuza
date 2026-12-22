@@ -31,6 +31,12 @@ class RedactingFilter(logging.Filter):
         super().__init__()
         self._secrets = [s for s in secrets if s]
 
+    def add(self, secrets: Iterable[str]) -> None:
+        """Redact these values too, from now on."""
+        known = set(self._secrets)
+        # A new list, not an append: a record being scrubbed keeps reading the old one.
+        self._secrets = self._secrets + [s for s in secrets if s and s not in known]
+
     def _scrub(self, value: object) -> object:
         if isinstance(value, str):
             for secret in self._secrets:
@@ -94,6 +100,26 @@ class TextFormatter(logging.Formatter):
         return base
 
 
+_late: list[str] = []
+"""Values to redact that arrived after start-up, kept for a handler installed later."""
+
+
+def redact(secrets: Iterable[str]) -> None:
+    """Keep these values out of the log from now on.
+
+    A worker is sent its cameras' sign-ins while it runs, after the log was
+    set up. They are added to every redacting filter already installed.
+    """
+    new = [s for s in secrets if s and s not in _late]
+    if not new:
+        return
+    _late.extend(new)
+    for handler in logging.getLogger().handlers:
+        for installed in handler.filters:
+            if isinstance(installed, RedactingFilter):
+                installed.add(new)
+
+
 def configure_logging(
     level: str = "INFO", *, json_lines: bool = True, secrets: Iterable[str] = ()
 ) -> None:
@@ -106,7 +132,7 @@ def configure_logging(
     """
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(JsonFormatter() if json_lines else TextFormatter())
-    handler.addFilter(RedactingFilter(secrets))
+    handler.addFilter(RedactingFilter([*secrets, *_late]))
     root = logging.getLogger()
     root.handlers.clear()
     root.addHandler(handler)

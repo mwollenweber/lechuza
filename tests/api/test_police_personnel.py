@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import html
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -22,6 +23,7 @@ from api.storage import event_key
 from tests.api.conftest import BUCKET
 from tests.api.test_agent_api import CAMERAS, EVENT
 from tests.api.test_faces import _crop, _face_key, _match, jobs  # noqa: F401
+from tests.api.test_police import _police_event
 from worker.face import FaceJobs
 
 STARTED = "2026-12-08T15:00:00+00:00"
@@ -560,3 +562,55 @@ def test_an_unconfirmed_face_loses_its_verdict_with_its_officer(
         stays = session.get(Event, uuid.UUID(late_face))
         assert stays is not None
         assert stays.police is None
+
+
+def test_the_police_view_narrows_to_vehicles_or_people_and_to_chosen_cameras(
+    client: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    more = [{**CAMERAS[0], "id": name, "name": name} for name in ("back-yard", "alley")]
+    client.post("/v1/agent/heartbeat", json={"cameras": [*CAMERAS, *more]}, headers=agent_headers)
+    officer = _officer(client, agent_headers)  # at the front gate
+    cruiser = _police_event(client, agent_headers)  # at the front gate
+    patrol = _police_event(client, agent_headers, camera="back-yard")
+
+    def listed(http: httpx.Client, query: str) -> set[str]:
+        page = http.get(f"/timeline?kind=police{query}").text
+        return {event for event in (officer, cruiser, patrol) if f'id="{event}"' in page}
+
+    for http in (client, anon):
+        assert listed(http, "") == {officer, cruiser, patrol}
+        assert listed(http, "&who=vehicles") == {cruiser, patrol}
+        assert listed(http, "&who=people") == {officer}
+        assert listed(http, "&who=dogs") == {officer, cruiser, patrol}  # not a choice: both
+        assert listed(http, "&cam=back-yard") == {patrol}
+        assert listed(http, "&cam=front-gate&cam=back-yard") == {officer, cruiser, patrol}
+        assert listed(http, "&cam=alley") == set()
+        assert listed(http, "&who=vehicles&cam=front-gate") == {cruiser}
+        # A camera that is not listed is no narrowing at all.
+        assert listed(http, "&cam=nowhere") == {officer, cruiser, patrol}
+
+    # The toggle and the cameras, with what is chosen marked, and each keeping the other.
+    page = html.unescape(anon.get("/timeline?kind=police&who=people&cam=front-gate").text)
+    form = page.split('class="card police-filter"')[1].split("</form>")[0]
+    assert 'href="/timeline?show=all&kind=police&who=people&cam=front-gate" class="on"' in form
+    assert 'href="/timeline?show=all&kind=police&who=vehicles&cam=front-gate" class=""' in form
+    assert 'href="/timeline?show=all&kind=police&cam=front-gate" class=""' in form
+    assert 'name="cam" value="front-gate" checked' in form
+    assert 'name="cam" value="back-yard" >' in form
+    assert 'name="who" value="people"' in form
+    assert 'href="/timeline?show=all&kind=police&who=people">all cameras</a>' in form
+    # The view links and an admin's forms come back to the same narrowing.
+    assert "show=unlabeled&kind=police&who=people&cam=front-gate" in page
+    page = html.unescape(client.get("/timeline?kind=police&who=people&cam=front-gate").text)
+    assert 'name="back" value="/timeline?show=all&kind=police&who=people&cam=front-gate"' in page
+
+    # Only the police view narrows: the others have no such controls and ignore the link.
+    page = client.get("/timeline?who=people&cam=back-yard").text
+    assert 'class="card police-filter"' not in page
+    assert f'id="{cruiser}"' in page
+    # A camera's own page narrows to vehicles or people, and has no cameras to pick.
+    page = html.unescape(client.get("/camera/front-gate?kind=police&who=vehicles").text)
+    assert f'id="{cruiser}"' in page
+    assert f'id="{officer}"' not in page
+    assert 'href="/camera/front-gate?show=all&kind=police&who=people"' in page
+    assert 'name="cam"' not in page

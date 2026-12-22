@@ -78,6 +78,19 @@ data "aws_iam_policy_document" "host" {
     resources = ["arn:aws:secretsmanager:${var.region}:${data.aws_caller_identity.current.account_id}:secret:${var.name}/nest-*"]
   }
 
+  # What the edge workers are sent: camera credentials and alert channels,
+  # written from the UI (api/edgeconf.py).
+  statement {
+    sid = "EdgeSecret"
+    actions = [
+      "secretsmanager:GetSecretValue",
+      "secretsmanager:PutSecretValue",
+      "secretsmanager:CreateSecret",
+      "secretsmanager:DescribeSecret",
+    ]
+    resources = ["arn:aws:secretsmanager:${var.region}:${data.aws_caller_identity.current.account_id}:secret:${var.name}/edge-*"]
+  }
+
   statement {
     sid       = "CropsObjects"
     actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]

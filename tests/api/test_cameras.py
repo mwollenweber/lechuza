@@ -32,13 +32,15 @@ FORM = {
     "name": "Side alley",
     "adapter": "dahua",
     "location": "Camp St alley",
+    "address": "1300 Perdido St, New Orleans, LA",
     "lat": "29.9",
     "lon": "-90.1",
     "host": "192.168.86.60",
     "rtsp_port": "554",
     "http_port": "80",
     "channel": "1",
-    "credentials_env": "SIDE",
+    "username": "admin",
+    "password": "camera-test-pass",
     "main_stream": "always",
     "retention_days": "14",
     "analytics_alpr": "1",
@@ -65,7 +67,14 @@ def test_onboard_list_toggle(client: httpx.Client, agent_headers: dict[str, str]
     assert side["enabled"] is True
     assert side["source"] == "ui"
     assert side["config"]["host"] == "192.168.86.60"
-    assert side["config"]["credentials_env"] == "SIDE"
+    # The sign-in typed on the form is kept as secret values under the camera's own
+    # names, and sent with the camera to the worker that runs it.
+    assert side["config"]["credentials_env"] == "CAM_SIDE_ALLEY"
+    assert side["credentials"] == {
+        "CAM_SIDE_ALLEY_USER": "admin",
+        "CAM_SIDE_ALLEY_PASS": "camera-test-pass",
+    }
+    assert "camera-test-pass" not in client.get("/camera/side-alley/config").text
     # The form did not tick police, so the edge is told to leave it off.
     assert side["config"]["analytics"] == {"alpr": True, "face": False, "police": False}
     assert side["config"]["retention_days"] == 14
@@ -224,7 +233,7 @@ def test_onboard_nest_camera_in_the_ui(
     # 3: the camera is picked from Google's list and onboarded.
     form = client.get("/cameras/new?adapter=nest&device_id=AVPH-back_1&name=Backyard").text
     assert '<option value="AVPH-back_1" selected>Backyard (camera)</option>' in form
-    assert 'value="backyard"' in form
+    assert 'name="name" value="Backyard"' in form
     missing = client.post("/cameras/new", data={**FORM, "id": "door", "adapter": "nest"})
     assert "device_id" in missing.text
     created = client.post(
@@ -245,9 +254,11 @@ def test_onboard_nest_camera_in_the_ui(
 def test_onboard_youtube_live_stream_in_the_ui(
     client: httpx.Client, agent_headers: dict[str, str]
 ) -> None:
-    page = client.get("/cameras/new").text
-    assert '<option value="youtube"' in page
+    assert 'href="/cameras/new?adapter=youtube"' in client.get("/cameras/new").text
+    page = client.get("/cameras/new?adapter=youtube").text
+    assert 'name="adapter" value="youtube"' in page
     assert 'name="video_id"' in page
+    assert 'name="host"' not in page  # only what a YouTube stream needs is asked for
     stream = {**FORM, "id": "street", "adapter": "youtube", "host": ""}
 
     missing = client.post("/cameras/new", data=stream)
@@ -299,8 +310,9 @@ def test_onboard_youtube_live_stream_in_the_ui(
 def test_onboard_earthcam_webcam_in_the_ui(
     client: httpx.Client, agent_headers: dict[str, str]
 ) -> None:
-    page = client.get("/cameras/new").text
-    assert '<option value="earthcam"' in page
+    assert 'href="/cameras/new?adapter=earthcam"' in client.get("/cameras/new").text
+    page = client.get("/cameras/new?adapter=earthcam").text
+    assert 'name="adapter" value="earthcam"' in page
     assert 'name="earthcam_link"' in page
     webcam = {**FORM, "id": "nola-bourbon", "adapter": "earthcam", "host": ""}
     webcam.pop("analytics_alpr")
@@ -311,7 +323,7 @@ def test_onboard_earthcam_webcam_in_the_ui(
     assert "paste the camera&#39;s link" in wrong.text
     # The form comes back as it was sent: police, left unticked, is not ticked again.
     assert 'name="analytics_police" value="1" checked' not in wrong.text
-    assert 'name="analytics_police" value="1" checked' in client.get("/cameras/new").text
+    assert 'name="analytics_police" value="1" checked' in page
 
     link = "https://www.earthcam.com/usa/louisiana/neworleans/bourbonstreet/?cam=bourbonstreet"
     created = client.post(
@@ -506,9 +518,11 @@ def test_nest_pages_need_an_admin(anon: httpx.Client) -> None:
 
 
 def test_form_rejects_secrets_and_duplicates(client: httpx.Client) -> None:
-    bad = client.post("/cameras/new", data={**FORM, "credentials_env": "rtsp://u:p@cam/x"})
+    bad = client.post("/cameras/new", data={**FORM, "host": "rtsp://u:p@cam/x"})
     assert bad.status_code == 200
-    assert "environment variable" in bad.text
+    assert "does not belong in this field" in bad.text
+    unsigned = client.post("/cameras/new", data={**FORM, "password": ""})
+    assert "type the camera&#39;s user name and password" in unsigned.text
     assert "rtsp://u:p@cam" not in bad.text.replace("rtsp://u:p@cam/x", "")  # not echoed elsewhere
     assert client.post("/cameras/new", data={**FORM, "id": "Bad Id"}).status_code == 200
     assert client.post("/cameras/new", data=FORM, follow_redirects=False).status_code == 303
@@ -517,13 +531,18 @@ def test_form_rejects_secrets_and_duplicates(client: httpx.Client) -> None:
     generic = client.post(
         "/cameras/new", data={**FORM, "id": "gen", "adapter": "generic", "host": ""}
     )
-    assert "sub_url_env" in generic.text
-    ok = client.post(
-        "/cameras/new",
-        data={**FORM, "id": "gen", "adapter": "generic", "host": "", "sub_url_env": "GEN_SUB"},
-        follow_redirects=False,
-    )
+    assert "sub_url: type the camera&#39;s stream address" in generic.text
+    web = {**FORM, "id": "gen", "adapter": "generic", "host": "", "sub_url": "http://cam/x"}
+    assert "a stream address starts rtsp://" in client.post("/cameras/new", data=web).text
+    address = "rtsp://viewer:stream-test-pass@192.168.86.70/stream2"
+    ok = client.post("/cameras/new", data={**web, "sub_url": address}, follow_redirects=False)
     assert ok.status_code == 303
+    listed = client.get("/v1/agent/cameras", headers={"X-Agent-Key": AGENT_KEY}).json()["cameras"]
+    gen = next(c for c in listed if c["id"] == "gen")
+    assert gen["config"]["sub_url_env"] == "CAM_GEN_SUB_URL"
+    assert gen["config"]["main_url_env"] is None
+    assert gen["credentials"] == {"CAM_GEN_SUB_URL": address}
+    assert "stream-test-pass" not in client.get("/camera/gen/config").text
 
 
 def test_camera_views_navbar_and_config(
@@ -535,16 +554,8 @@ def test_camera_views_navbar_and_config(
     # The navbar has one cameras entry with a dropdown, not a link per camera.
     nav = home.split("<nav>")[1].split("</nav>")[0]
     links = [a.split('"')[0] for a in nav.split('href="')[1:]]
-    assert links[:8] == [
-        "/about",
-        "/timeline",
-        "/timeline?kind=vehicle",
-        "/timeline?kind=person&show=all",
-        "/map",
-        "/hits",
-        "/stats",
-        "/plates",
-    ]
+    # The four pages everyone gets come first, then an account's own.
+    assert links[:6] == ["/about", "/timeline", "/map", "/stats", "/hits", "/plates"]
     assert 'href="/cameras">cameras' in nav
     assert 'class="dropdown"' in nav
     assert nav.count('href="/camera/') == 2  # both cameras, inside the dropdown
@@ -573,8 +584,8 @@ def test_camera_views_navbar_and_config(
     assert side["config"]["host"] == "192.168.86.61"
     assert side["config"]["retention_days"] == 9
     assert "Side alley (renamed)" in client.get("/cameras").text
-    bad = client.post("/camera/side-alley/config", data={**FORM, "credentials_env": "http://x"})
-    assert "environment variable" in bad.text
+    bad = client.post("/camera/side-alley/config", data={**FORM, "host": "http://x"})
+    assert "does not belong in this field" in bad.text
     # Edge-config cameras: name and location are editable, the rest is read-only.
     front = client.get("/camera/front-gate/config").text
     assert "edge config file" in front
@@ -588,6 +599,14 @@ def test_camera_views_navbar_and_config(
     assert "disabled" in client.get("/camera/front-gate/config").text
 
 
+# The edge camera's details as an admin saves them on its configuration page.
+GATE = {
+    "name": "Front gate",
+    "location": "Gate on Camp St",
+    "address": "1340 Poydras St, New Orleans, LA",
+}
+
+
 def test_edge_camera_details_editable(client: httpx.Client, agent_headers: dict[str, str]) -> None:
     client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
     page = client.get("/camera/front-gate/config").text
@@ -595,7 +614,7 @@ def test_edge_camera_details_editable(client: httpx.Client, agent_headers: dict[
     assert "until saved here" in page
     saved = client.post(
         "/camera/front-gate/config",
-        data={"name": "Front gate", "location": "Gate on Camp St", "lat": "29.95", "lon": ""},
+        data={**GATE, "lat": "29.95", "lon": ""},
         follow_redirects=False,
     )
     assert saved.status_code == 303
@@ -606,10 +625,17 @@ def test_edge_camera_details_editable(client: httpx.Client, agent_headers: dict[
     assert 'name="lat" value="29.95"' in page
     assert 'name="lon" value=""' in page
     assert "no longer overrides" in page
-    bad = client.post("/camera/front-gate/config", data={"name": "x", "lat": "200"})
+    assert 'name="address" value="1340 Poydras St, New Orleans, LA"' in page
+    bad = client.post("/camera/front-gate/config", data={**GATE, "name": "x", "lat": "200"})
     assert bad.status_code == 200
-    assert "lat" in bad.text
+    assert "lat: Input should be less than or equal to 90" in bad.text
     assert 'name="lat" value="29.95"' in client.get("/camera/front-gate/config").text
+    # A camera must have a location and a street address; nothing is saved without them.
+    for missing in ("location", "address"):
+        refused = client.post("/camera/front-gate/config", data={**GATE, "name": "x", missing: ""})
+        assert refused.status_code == 200
+        assert f"{missing}: required" in refused.text
+    assert 'name="name" value="Front gate"' in client.get("/camera/front-gate/config").text
     assert client.post("/camera/nope/config", data={"name": "x"}).status_code == 404
 
 
@@ -701,7 +727,7 @@ def test_visitors_see_no_camera_location(
         "/camera/side-alley/config",
     ):
         page = anon.get(path).text
-        for secret in ("Eleonore at Camp", "Camp St alley", "29.9", "-90.1"):
+        for secret in ("Eleonore at Camp", "Camp St alley", "1300 Perdido St", "29.9", "-90.1"):
             assert secret not in page, (path, secret)
         # A visitor's home page is the explanation, which names no camera's location.
         assert (hidden in page) == (path != "/"), path

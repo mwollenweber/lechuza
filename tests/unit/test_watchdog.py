@@ -388,7 +388,10 @@ def test_watchdog_disabled_starts_no_thread(tmp_path: Path) -> None:
         assert agent.watchdog is None
     finally:
         agent.stop()
-    assert not (tmp_path / HEALTH_FILE).exists()
+    # The health file says the watchdog is off, for an `edge health` without the settings.
+    report = read_health(tmp_path / HEALTH_FILE)
+    assert report is not None
+    assert (report.ok, report.watchdog) == (True, False)
 
 
 @pytest.fixture(autouse=True)
