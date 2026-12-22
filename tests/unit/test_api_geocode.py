@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import http.client
+import io
 import json
 import logging
 import re
@@ -197,6 +199,9 @@ def test_an_answer_that_is_not_a_place_is_refused(answer: object) -> None:
         (urllib.error.URLError("name not known"), "could not be reached"),
         (TimeoutError("timed out"), "could not be reached"),
         (ConnectionResetError(), "could not be reached"),
+        (http.client.IncompleteRead(b"[{", 500), "could not be reached"),
+        (http.client.BadStatusLine("garbage"), "could not be reached"),
+        (http.client.LineTooLong("header line"), "could not be reached"),
     ],
 )
 def test_a_service_that_refuses_or_is_down_is_named_and_the_address_stays_out_of_the_error(
@@ -213,6 +218,20 @@ def test_a_service_that_refuses_or_is_down_is_named_and_the_address_stays_out_of
     assert _logged(caplog)
     assert ADDRESS not in _logged(caplog)
     assert "secret" not in _logged(caplog)
+
+
+def test_a_refusal_closes_the_answer_it_came_with() -> None:
+    class Answer(io.BytesIO):
+        closed_by_lookup = False
+
+        def close(self) -> None:
+            Answer.closed_by_lookup = True
+            super().close()
+
+    error = urllib.error.HTTPError(URL, 503, "Busy", Message(), Answer(b"busy"))
+    with pytest.raises(GeocodeError, match="HTTP 503"):
+        Geocoder(URL, send=Sender(error=error)).lookup(ADDRESS)
+    assert Answer.closed_by_lookup
 
 
 def _logged(caplog: pytest.LogCaptureFixture) -> str:

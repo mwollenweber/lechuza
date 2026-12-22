@@ -30,6 +30,7 @@ Calls block, so the async routes run them in the thread pool.
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import math
@@ -252,11 +253,14 @@ class Geocoder:
         try:
             place = _read(self._send(self._request(address), TIMEOUT_S))
         except urllib.error.HTTPError as exc:
+            # Its answer is still open; nothing more is read from it.
+            exc.close()
             log.warning("address lookup refused", extra={"geocoder": self.host, "status": exc.code})
             msg = f"address: {self.host} refused the lookup (HTTP {exc.code}); {fallback}"
             raise GeocodeError(msg) from None
-        except OSError as exc:
-            # No answer: DNS, TLS, a reset, a timeout.
+        except (OSError, http.client.HTTPException) as exc:
+            # No answer, or none that HTTP can read: DNS, TLS, a reset, a timeout,
+            # a garbled status line or headers, a body cut short.
             log.warning(
                 "address lookup failed", extra={"geocoder": self.host, "error": type(exc).__name__}
             )
