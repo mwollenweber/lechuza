@@ -37,11 +37,14 @@
     <label>Channel <input type="text" name="channel" value="{{ form.channel }}"></label>
   </div>
 
-  <label data-adapters="dahua">Credentials variable prefix <input type="text" name="credentials_env" value="{{ form.credentials_env }}" placeholder="DAHUA"><small>Dahua: the edge reads <code>&lt;PREFIX&gt;_USER</code> and <code>&lt;PREFIX&gt;_PASS</code> from its environment; never type a password here.</small></label>
+  <div class="row" data-adapters="dahua">
+    <label>Camera's user name <input type="text" name="username" autocomplete="off" placeholder="leave blank to keep it"></label>
+    <label>Camera's password <input type="password" name="password" autocomplete="new-password" placeholder="leave blank to keep it"><small>Dahua: kept in Secrets Manager as <code>{{ form.credentials_env or 'CAM_…' }}_USER</code> and <code>_PASS</code>, and never shown. Saving a new one restarts the camera.</small></label>
+  </div>
 
   <div class="row" data-adapters="generic">
-    <label>Sub stream URL variable <input type="text" name="sub_url_env" value="{{ form.sub_url_env }}" placeholder="SIDE_RTSP_SUB"><small>Generic: name of the variable holding the RTSP URL</small></label>
-    <label>Main stream URL variable <input type="text" name="main_url_env" value="{{ form.main_url_env }}" placeholder="optional"></label>
+    <label>Stream address <input type="password" name="sub_url" autocomplete="off" placeholder="leave blank to keep it"><small>Generic: the RTSP address of the low-resolution stream, with its password. Kept in Secrets Manager and never shown.</small></label>
+    <label>Full-resolution stream address <input type="password" name="main_url" autocomplete="off" placeholder="optional; blank keeps it"></label>
   </div>
 
   <div data-adapters="youtube">

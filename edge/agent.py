@@ -77,6 +77,7 @@ from edge.police import (
     TextBackendFactory,
     default_text_backend,
 )
+from edge.remote import keep as keep_values
 from edge.thumbnail import ThumbnailWriter
 from edge.watchdog import HEALTH_FILE, Activity, Watchdog
 
@@ -218,6 +219,7 @@ def build_uplink(
     on_registry: Callable[[list[dict[str, object]]], None] | None = None,
     on_plates: Callable[[dict[str, object]], None] | None = None,
     health: Callable[[], dict[str, object] | None] | None = None,
+    on_config: Callable[[str], None] | None = None,
 ) -> Uplink | None:
     """Create the uplink thread when an API is configured.
 
@@ -230,6 +232,7 @@ def build_uplink(
         on_registry: Called after each heartbeat with the API's cameras.
         on_plates: Called after each heartbeat with the UI's hot lists.
         health: Returns the health report each heartbeat carries.
+        on_config: Called after each heartbeat with the settings version.
 
     Returns:
         The uplink thread, not started, or None when no API is configured.
@@ -247,6 +250,7 @@ def build_uplink(
         {"name": name, "version": agent_version()},
         lambda: [camera_payload(c) for c in listed()],
         on_registry=on_registry,
+        on_config=on_config,
         on_plates=on_plates,
         health=health,
         heartbeat_s=api.heartbeat_s,
@@ -1149,8 +1153,18 @@ class Agent:
         face_backend_factory: FaceBackendFactory = default_face_backend,
         text_backend_factory: TextBackendFactory = default_text_backend,
         senders: list[AlertSender] | None = None,
+        config_version: str = "",
+        stored: bool = True,
     ) -> None:
         self.config = config
+        self._config_version = config_version
+        """The version of the settings this agent started on, when the API sent
+        them (``edge.remote``). The agent exits to be restarted when the API has another."""
+        self._stored = stored
+        """Whether this agent runs from a config file. One that does not keeps
+        nothing it is sent on disk, the camera registry included."""
+        self._credentials: dict[str, object] = {}
+        """Each camera's secret values as last sent, to restart it when they change."""
         self.started_at = time.time()
         self.spool = EventSpool(*event_roots(config.agent.data_dir))
         self.hotlists = HotlistWatcher(config.hotlist.file, config.hotlist.max_distance)
@@ -1172,6 +1186,7 @@ class Agent:
             on_registry=self.apply_registry,
             on_plates=self.hotlists.set_remote,
             health=self.health.report,
+            on_config=self._settings_version,
         )
         if self.uplink is None:
             log.warning("no api configured; events stay on this host")
@@ -1337,12 +1352,21 @@ class Agent:
         camera_id = str(row.get("id", ""))
         enabled = bool(row.get("enabled", True))
         raw = row.get("config")
+        credentials = row.get("credentials")
+        # The camera's sign-in, held in the environment where its adapter looks for it.
+        resigned = False
+        if isinstance(credentials, dict) and credentials:
+            keep_values(credentials)
+            resigned = self._credentials.get(camera_id) not in (None, credentials)
+            self._credentials[camera_id] = credentials
+        if resigned:
+            self._refused.pop(camera_id, None)
         if camera_id in self._refused and self._refused[camera_id] != raw:
             # Edited since they were refused: a refusal of the new settings is news.
             del self._refused[camera_id]
         known = self._configs.get(camera_id)
         if camera_id not in self._from_file and row.get("source") == "ui":
-            known = self._registry_config(camera_id, raw, known, enabled=enabled)
+            known = self._registry_config(camera_id, raw, known, enabled=enabled, resigned=resigned)
         if known is None:
             return
         runner = self._runners.get(camera_id)
@@ -1371,7 +1395,13 @@ class Agent:
             runner.start()
 
     def _registry_config(
-        self, camera_id: str, raw: object, known: CameraConfig | None, *, enabled: bool
+        self,
+        camera_id: str,
+        raw: object,
+        known: CameraConfig | None,
+        *,
+        enabled: bool,
+        resigned: bool = False,
     ) -> CameraConfig | None:
         """Take a UI camera's settings from its registry row; call with the lock held.
 
@@ -1381,7 +1411,8 @@ class Agent:
         an edit that cannot start on this host (its credentials are not set
         here, say) leaves the camera running on its last good settings, as
         does a row that fails validation. Both are retried at the next poll.
-        A camera that is off takes the new settings when it starts.
+        A camera that is off takes the new settings when it starts. A new
+        sign-in (``resigned``) replaces the runner as a change of settings does.
 
         The replacement starts only once the old runner and its workers have
         ended. If they have not within the wait, the caller starts the camera
@@ -1395,9 +1426,9 @@ class Agent:
             return known
         if known is None:
             log.info("camera onboarded from registry", extra={"camera": camera_id})
-        elif config != known:
+        elif config != known or resigned:
             runner = self._runners.get(camera_id)
-            if runner is not None and _differs_only_in_labels(config, known):
+            if runner is not None and not resigned and _differs_only_in_labels(config, known):
                 log.info("camera renamed in registry", extra={"camera": camera_id})
                 runner.relabel(config)
             elif runner is not None and enabled:
@@ -1477,15 +1508,20 @@ class Agent:
                 del self._configs[camera_id]
                 self._disabled.discard(camera_id)
                 self._refused.pop(camera_id, None)
+                self._credentials.pop(camera_id, None)
                 runner = self._runners.pop(camera_id, None)
                 if runner is not None:
                     self._retire(camera_id, runner)
 
     def _remember_registry(self, registry: list[dict[str, object]]) -> None:
         """Keep the registry on disk, so the next start knows its cameras without the API."""
+        if not self._stored:
+            return
         path = self.config.agent.data_dir / REGISTRY_FILE
         try:
-            body = json.dumps({"cameras": registry}, sort_keys=True)
+            # Never a camera's sign-in: only what the config file would have held.
+            plain = [{k: v for k, v in row.items() if k != "credentials"} for row in registry]
+            body = json.dumps({"cameras": plain}, sort_keys=True)
             if body == self._registry_saved:
                 return
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1506,6 +1542,10 @@ class Agent:
         the first poll that succeeds corrects it.
         """
         path = self.config.agent.data_dir / REGISTRY_FILE
+        if not self._stored:
+            # Left by a version that ran from a config file: a worker keeps none.
+            path.unlink(missing_ok=True)
+            return
         try:
             data = json.loads(path.read_text())
         except FileNotFoundError:
@@ -1519,6 +1559,17 @@ class Agent:
             return
         log.info("applying the saved camera registry", extra={"cameras": len(rows)})
         self.apply_registry([row for row in rows if isinstance(row, dict)], remember=False)
+
+    def _settings_version(self, version: str) -> None:
+        """Exit to be restarted when the API's settings are no longer those started on.
+
+        The settings reach every part of the agent (its alert channels, its
+        watchdog, how often it reports), so a worker takes new ones by
+        starting again: Docker restarts it and it asks for them.
+        """
+        if self._config_version and version != self._config_version and self.failure is None:
+            log.info("settings changed on the server; restarting to take them")
+            self.fail("settings changed on the server")
 
     def _standing_problems(self) -> list[str]:
         """Problems the watchdog cannot see in any runner: this agent has nothing to run.

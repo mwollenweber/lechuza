@@ -1,38 +1,60 @@
-# Edge sites
+# Edge workers
 
-Each site runs one box: an always-on Linux machine (an Intel N100 mini PC,
-a Raspberry Pi 5, anything amd64 or arm64 with Docker) on the same network
-as its cameras. The box runs the edge agent in a container, does all the
-video work there, and posts events and crops to the API in AWS over HTTPS
-with its own key. Nothing in AWS connects to a site, so a site needs no
-port forwarding and can sit behind any NAT.
+An edge worker is a box that reads cameras: an always-on Linux machine (an
+Intel N100 mini PC, a Raspberry Pi 5, anything amd64 or arm64 with Docker)
+or a Mac. It runs the edge agent in a container, does all the video work
+there, and posts events and crops to the API in AWS over HTTPS with its own
+key. Nothing in AWS connects to a worker, so it needs no port forwarding and
+can sit behind any NAT.
+
+**A worker stores no configuration.** Its `.env` holds two things: where
+the API is (`LECHUZA_API_URL`) and its key (`LECHUZA_AGENT_KEY`). Everything
+else is kept by the API and sent to the worker over that connection:
+
+- **Its settings** (thumbnails, watchdog, alert channels, hot list
+  strictness): one document for every worker, edited on the API's edge
+  workers page (`/edge`). A worker asks for it when it starts; when it
+  changes, each worker restarts itself within a heartbeat to take it.
+- **Its cameras**, each with its settings, at every heartbeat. A camera is
+  onboarded and edited in the UI (`/cameras/new`, `/camera/<id>/config`).
+- **Secret values**: a camera's user name and password or stream address,
+  and the alert channels' webhooks and SMTP sign-in. They are kept in
+  Secrets Manager (`lechuza/edge`), never in the database, and are sent
+  only with what names them. The worker holds them in memory; they are not
+  written to its disk and are redacted from its log.
+
+So workers are interchangeable. A camera with "any worker" chosen is given
+to one running worker at a time, and the cameras are shared out evenly
+among the workers that are running: add a worker and the others hand it
+cameras at their next heartbeat; stop or remove one and its cameras are
+taken over three minutes after its last heartbeat. A camera only one
+worker can reach (one on its network, such as a Dahua camera at a house)
+is pinned to that worker on its form ("Which worker runs it").
+
+What stays on a worker is data, not configuration: the events it has yet
+to send, and the downloaded models (the `edge-data` volume).
 
 The UI is reachable only from the home IP (`allowed_cidrs`). The agent
-API, `/v1/agent/*`, answers only the sites' public IPs (`agent_cidrs`,
-which defaults to `allowed_cidrs`); add a new site's IP there and run
-`terraform apply` and a deploy before starting its edge. Crops upload
-straight to S3 through presigned URLs.
+API, `/v1/agent/*`, answers only the workers' public IPs (`agent_cidrs`,
+which defaults to `allowed_cidrs`); add a new worker's IP there and run
+`terraform apply` and a deploy before starting it. Crops upload straight
+to S3 through presigned URLs.
 
-## Adding a site
+## Adding a worker
 
-On your Mac, with AWS signed in:
+1. On the API's edge workers page (`/edge`), type an id for the worker and
+   press "Add a worker". The page shows its two `.env` lines once; only a
+   hash of the key is kept. (`python -m api.agents add <id>` on the API
+   host does the same from a shell.)
 
-1. Create the site's agent and note the key it prints once:
-
-   ```sh
-   aws ssm start-session --target $(terraform -chdir=infra/aws/terraform output -raw instance_id)
-   sudo -i; cd /opt/lechuza
-   docker compose exec api python -m api.agents add <site-id> --name "<Site name>"
-   ```
-
-2. Create a pull key for the image, once for all sites or once per site
-   (the IAM user may hold two keys):
+2. With images from ECR, create a pull key, once for all workers or once
+   per worker (the IAM user may hold two keys):
 
    ```sh
-   aws iam create-access-key --user-name lechuza-edge-pull
+   aws iam create-access-key --user-name <the edge pull user>
    ```
 
-3. On the box, from a checkout of the repo, make the site directory
+3. On the box, from a checkout of the repo, make the worker's directory
    (outside the repo; on a Mac, under the home directory):
 
    ```sh
@@ -41,39 +63,36 @@ On your Mac, with AWS signed in:
    ```
 
    It copies this bundle there, `edge.sh` included, and creates `.env`
-   and `pull.env` (mode 600) and `edge.yaml` from their examples, with
-   `api.url` already set to `https://lechuza.perdidoinstitute.com`. It
-   never overwrites those three, and keeps a `.bak-*` copy of any other
-   file it replaces, so running it again on an existing site is safe.
-   Then fill in:
-   - `.env`: the agent key, camera credentials, alert channels.
+   and `pull.env` (mode 600) from their examples, with `LECHUZA_API_URL`
+   already set. It never overwrites those, and keeps a `.bak-*` copy of
+   any other file it replaces, so running it again is safe. Then fill in:
+   - `.env`: `LECHUZA_AGENT_KEY`, from step 1.
    - `pull.env` (ECR only): the pull key.
-   - `edge.yaml`: `agent.name`, and any cameras kept in the file. Cameras
-     onboarded in the UI need no entry here; with `cameras: []` the site
-     runs only what the UI assigns its agent.
 
-   Setup ends by listing whatever still keeps the site from starting.
    With no checkout on the box, copy this directory there and fill in the
    same files by hand.
 
-4. `./edge.sh start` in the site directory starts the edge, first pulling
-   the image from ECR (through `update.sh`) if it is not on the box.
+4. `./edge.sh start` in that directory starts the worker, first pulling
+   the image from ECR (through `update.sh`) if it is not on the box. It
+   waits for the API to answer, then runs whatever cameras it is given.
    Docker restarts it after crashes and reboots (`restart: unless-stopped`;
    setup warns when Docker, or Colima on a Mac, does not start at boot).
-   Check it with `./edge.sh status` (the container, unsent events,
-   heartbeats) and `./edge.sh logs`, and the agent's "last seen" with
-   `python -m api.agents list`.
+   Check it with `./edge.sh status` and `./edge.sh logs`, and on `/edge`,
+   which lists each worker, when it was last heard from and how many
+   cameras it runs.
 
-   The other commands, also in the site directory:
-   - `./edge.sh restart` recreates the container, so changes to `.env`
-     and `edge.yaml` take effect.
+   The other commands, also in that directory:
+   - `./edge.sh restart` recreates the container, so a change to `.env`
+     takes effect.
    - `./edge.sh stop` stops it; it stays stopped across reboots until
      `./edge.sh start`. Stopping can take up to 45 s
      (`stop_grace_period`): the agent first lets each camera queue its
-     last events and alerts, then sends the alerts.
+     last events and alerts, then sends the alerts. Its cameras go to the
+     other workers three minutes later.
 
-   Never start a second box with the same key and cameras: each sighting
-   would be posted twice. Stop the old one first (`MOVING.md`).
+   Give each worker its own key. Two workers with one key are one worker
+   to the API: both would be given the same cameras, and each sighting
+   would be posted twice.
 
    The agent also restarts itself: its watchdog exits with code 3 when a
    stream has gone 5 minutes without a frame, readers keep wedging, errors
@@ -82,11 +101,31 @@ On your Mac, with AWS signed in:
    the restart). `docker compose ps` shows `healthy`/`unhealthy` from the
    image's HEALTHCHECK (`edge health`); that status is for looking at only,
    since Docker does not restart a container for being unhealthy. Thresholds
-   are under `agent.watchdog` in `edge.yaml` (see `edge.example.yaml`).
+   are under `agent.watchdog` in the settings on `/edge`.
 
-Cameras can also be onboarded in the UI (`/cameras/new`): pick the site's
-agent, not "any agent". A camera left on "any agent" is offered to every
-site, and each one would try to open it.
+To remove a worker, stop it and press "remove" beside it on `/edge`: its
+key stops working. A worker that is only stopped keeps its key.
+
+## A site that still has an edge.yaml
+
+Before workers took their settings from the API, a site kept an
+`edge.yaml` and its camera passwords in `.env`. Such a site keeps running
+on a new image for as long as its `.env` has no `LECHUZA_API_URL` and its
+Compose file still mounts the file, and says so at every start. To move
+it over:
+
+1. In the site directory: `./edge.sh export`. It prints the file's
+   settings and cameras, and the passwords and webhooks `.env` holds for
+   them, as JSON. The output is secret: paste it, do not save it.
+2. On `/edge`, paste it under "Take over an edge config file", pick the
+   site's worker for its cameras, and press Import. The cameras become
+   cameras kept by the API, pinned to that worker.
+3. Run `infra/edge/edge.sh setup <dir>` again for the new Compose file,
+   set `LECHUZA_API_URL` in `.env`, delete `edge.yaml` and the camera and
+   alert lines of `.env`, then `./edge.sh restart`.
+
+Hot lists kept in a `hotlist.yaml` are not exported: add them on the
+plate rules page (`/plates`).
 
 ## Running from a local build (no ECR)
 
@@ -100,7 +139,7 @@ in the site directory. To go back, `docker tag lechuza-edge:previous
 lechuza-edge:local` and restart.
 
 Moving to ECR later means changing `EDGE_IMAGE` and running `./update.sh`;
-the volume, `.env` and `edge.yaml` stay as they are. The front gate runs
+the volume and `.env` stay as they are. The front gate runs
 this way from `~/lechuza-site`. On Colima, bind-mounted files must live
 under the home directory.
 

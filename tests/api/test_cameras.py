@@ -39,7 +39,8 @@ FORM = {
     "rtsp_port": "554",
     "http_port": "80",
     "channel": "1",
-    "credentials_env": "SIDE",
+    "username": "admin",
+    "password": "camera-test-pass",
     "main_stream": "always",
     "retention_days": "14",
     "analytics_alpr": "1",
@@ -66,7 +67,14 @@ def test_onboard_list_toggle(client: httpx.Client, agent_headers: dict[str, str]
     assert side["enabled"] is True
     assert side["source"] == "ui"
     assert side["config"]["host"] == "192.168.86.60"
-    assert side["config"]["credentials_env"] == "SIDE"
+    # The sign-in typed on the form is kept as secret values under the camera's own
+    # names, and sent with the camera to the worker that runs it.
+    assert side["config"]["credentials_env"] == "CAM_SIDE_ALLEY"
+    assert side["credentials"] == {
+        "CAM_SIDE_ALLEY_USER": "admin",
+        "CAM_SIDE_ALLEY_PASS": "camera-test-pass",
+    }
+    assert "camera-test-pass" not in client.get("/camera/side-alley/config").text
     # The form did not tick police, so the edge is told to leave it off.
     assert side["config"]["analytics"] == {"alpr": True, "face": False, "police": False}
     assert side["config"]["retention_days"] == 14
@@ -510,9 +518,11 @@ def test_nest_pages_need_an_admin(anon: httpx.Client) -> None:
 
 
 def test_form_rejects_secrets_and_duplicates(client: httpx.Client) -> None:
-    bad = client.post("/cameras/new", data={**FORM, "credentials_env": "rtsp://u:p@cam/x"})
+    bad = client.post("/cameras/new", data={**FORM, "host": "rtsp://u:p@cam/x"})
     assert bad.status_code == 200
-    assert "environment variable" in bad.text
+    assert "does not belong in this field" in bad.text
+    unsigned = client.post("/cameras/new", data={**FORM, "password": ""})
+    assert "type the camera&#39;s user name and password" in unsigned.text
     assert "rtsp://u:p@cam" not in bad.text.replace("rtsp://u:p@cam/x", "")  # not echoed elsewhere
     assert client.post("/cameras/new", data={**FORM, "id": "Bad Id"}).status_code == 200
     assert client.post("/cameras/new", data=FORM, follow_redirects=False).status_code == 303
@@ -521,13 +531,18 @@ def test_form_rejects_secrets_and_duplicates(client: httpx.Client) -> None:
     generic = client.post(
         "/cameras/new", data={**FORM, "id": "gen", "adapter": "generic", "host": ""}
     )
-    assert "sub_url_env" in generic.text
-    ok = client.post(
-        "/cameras/new",
-        data={**FORM, "id": "gen", "adapter": "generic", "host": "", "sub_url_env": "GEN_SUB"},
-        follow_redirects=False,
-    )
+    assert "sub_url: type the camera&#39;s stream address" in generic.text
+    web = {**FORM, "id": "gen", "adapter": "generic", "host": "", "sub_url": "http://cam/x"}
+    assert "a stream address starts rtsp://" in client.post("/cameras/new", data=web).text
+    address = "rtsp://viewer:stream-test-pass@192.168.86.70/stream2"
+    ok = client.post("/cameras/new", data={**web, "sub_url": address}, follow_redirects=False)
     assert ok.status_code == 303
+    listed = client.get("/v1/agent/cameras", headers={"X-Agent-Key": AGENT_KEY}).json()["cameras"]
+    gen = next(c for c in listed if c["id"] == "gen")
+    assert gen["config"]["sub_url_env"] == "CAM_GEN_SUB_URL"
+    assert gen["config"]["main_url_env"] is None
+    assert gen["credentials"] == {"CAM_GEN_SUB_URL": address}
+    assert "stream-test-pass" not in client.get("/camera/gen/config").text
 
 
 def test_camera_views_navbar_and_config(
@@ -569,8 +584,8 @@ def test_camera_views_navbar_and_config(
     assert side["config"]["host"] == "192.168.86.61"
     assert side["config"]["retention_days"] == 9
     assert "Side alley (renamed)" in client.get("/cameras").text
-    bad = client.post("/camera/side-alley/config", data={**FORM, "credentials_env": "http://x"})
-    assert "environment variable" in bad.text
+    bad = client.post("/camera/side-alley/config", data={**FORM, "host": "http://x"})
+    assert "does not belong in this field" in bad.text
     # Edge-config cameras: name and location are editable, the rest is read-only.
     front = client.get("/camera/front-gate/config").text
     assert "edge config file" in front

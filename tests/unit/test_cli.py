@@ -134,7 +134,7 @@ def test_run_exits_3_when_watchdog_fails(tmp_path: Path, monkeypatch: pytest.Mon
     class FailingAgent:
         failure: str | None = None
 
-        def __init__(self, _config: object) -> None:
+        def __init__(self, _config: object, **_how: object) -> None:
             self.stopped = False
 
         def start(self) -> None:

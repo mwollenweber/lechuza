@@ -9,7 +9,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import ColumnElement, Select, exists, func, not_, select, tuple_
 from sqlalchemy import delete as sa_delete
@@ -23,6 +23,7 @@ from api.models import (
     Agent,
     Camera,
     DeletedCamera,
+    EdgeSettings,
     Embedding,
     Event,
     FaceMatch,
@@ -389,6 +390,73 @@ def agents(session: Session) -> list[Agent]:
     return list(session.scalars(select(Agent).order_by(Agent.id)))
 
 
+def edge_settings(session: Session) -> dict[str, object]:
+    """The settings document every edge worker runs on; empty until one is saved."""
+    row = session.get(EdgeSettings, 1)
+    return dict(row.settings or {}) if row is not None else {}
+
+
+def set_edge_settings(session: Session, document: dict[str, object]) -> None:
+    """Replace the settings document; the workers restart on it at their next heartbeat."""
+    row = session.get(EdgeSettings, 1)
+    if row is None:
+        row = EdgeSettings(id=1)
+        session.add(row)
+    row.settings = document
+    row.updated_at = datetime.now(tz=UTC)
+
+
+def live_agents(session: Session, now: datetime, live_s: float) -> set[str]:
+    """Ids of the workers heard from within ``live_s`` seconds."""
+    since = now - timedelta(seconds=live_s)
+    return set(session.scalars(select(Agent.id).where(Agent.last_seen_at >= since)))
+
+
+def cameras_for(session: Session, agent_id: str, *, now: datetime, live_s: float) -> list[Camera]:
+    """The cameras one worker is to run now, sharing out those any worker may run.
+
+    A camera with an ``agent_id`` is that worker's alone. The rest, while
+    enabled, are divided among the workers heard from lately: each takes
+    cameras nobody running has, up to an even share, and gives back what it
+    holds above that share, which the others then take. So a worker that is
+    added takes load at the others' next poll, and the cameras of one that
+    is removed or stops are taken over once it has been silent ``live_s``
+    seconds. A camera is never given to two running workers: the rows are
+    locked while they are shared out.
+
+    Returns:
+        The worker's cameras by id: its own, enabled or not, and its share.
+    """
+    rows = list(
+        session.scalars(
+            select(Camera)
+            .where((Camera.agent_id == agent_id) | (Camera.agent_id.is_(None)))
+            .where(Camera.deleted_at.is_(None))
+            .order_by(Camera.id)
+            .with_for_update(key_share=True)
+        )
+    )
+    live = live_agents(session, now, live_s) | {agent_id}
+    pool = [row for row in rows if row.agent_id is None and row.enabled]
+    share = -(-len(pool) // len(live))
+    mine = [row for row in pool if row.runner_id == agent_id]
+    for row in mine[share:]:
+        row.runner_id = None
+    mine = mine[:share]
+    for row in pool:
+        if len(mine) >= share:
+            break
+        if row.runner_id is None or row.runner_id not in live:
+            row.runner_id = agent_id
+            mine.append(row)
+    for row in rows:
+        if row.runner_id == agent_id and row not in mine:
+            # Its own now, or switched off: no longer one of its share.
+            row.runner_id = None
+    held = {row.id for row in mine}
+    return [row for row in rows if row.agent_id == agent_id or row.id in held]
+
+
 def set_camera_enabled(session: Session, camera_id: str, enabled: bool) -> Camera:
     """Flip a camera's enabled flag.
 
@@ -599,6 +667,34 @@ def plate_lists(session: Session) -> tuple[list[tuple[str, list[str], str]], lis
         elif rule.kind in HIDDEN_KINDS:
             ignore.append(rule.plate or rule.normalized)
     return [(name, plates, "; ".join(notes)) for name, (plates, notes) in hotlists.items()], ignore
+
+
+def import_camera(session: Session, fields: dict[str, object]) -> Camera:
+    """Make a camera from an edge config file one that is kept here, or add it.
+
+    The row's name, place, address and owner are kept where the entry gives
+    none, and a deleted camera stays deleted until it is onboarded again.
+
+    Raises:
+        ValueError: If the camera was deleted here.
+    """
+    camera_id = str(fields["id"])
+    camera = session.get(Camera, camera_id)
+    if camera is not None and camera.deleted_at is not None:
+        msg = f"{camera_id}: deleted here; onboard it again instead"
+        raise ValueError(msg)
+    if camera is None:
+        camera = Camera(id=camera_id, enabled=True)
+        session.add(camera)
+    kept = ("name", "location", "lat", "lon")
+    for key, value in fields.items():
+        if key == "id" or (key in kept and value in (None, "") and getattr(camera, key)):
+            continue
+        setattr(camera, key, value)
+    camera.source = "ui"
+    camera.runner_id = None
+    camera.updated_at = datetime.now(tz=UTC)
+    return camera
 
 
 def update_camera(session: Session, camera_id: str, fields: dict[str, object]) -> Camera:

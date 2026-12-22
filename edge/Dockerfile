@@ -32,5 +32,5 @@ VOLUME ["/data"]
 # unhealthy. The agent's watchdog exits non-zero instead and the restart
 # policy brings it back (edge/watchdog.py).
 HEALTHCHECK --interval=30s --timeout=20s --start-period=180s --retries=3 \
-    CMD ["edge", "health", "--config", "/config/edge.yaml"]
-CMD ["edge", "run", "--config", "/config/edge.yaml"]
+    CMD ["edge", "health"]
+CMD ["edge", "run"]

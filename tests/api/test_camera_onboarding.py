@@ -42,8 +42,8 @@ def test_onboarding_is_one_workflow_for_every_kind_of_camera(client: httpx.Clien
 
     # Every kind then takes the same steps, each asking only what that kind needs.
     asks = {
-        "dahua": ("host", "credentials_env", "rtsp_port"),
-        "generic": ("sub_url_env", "main_url_env"),
+        "dahua": ("host", "username", "password", "rtsp_port"),
+        "generic": ("sub_url", "main_url"),
         "nest": ("device_id",),
         "youtube": ("video_id", "max_height"),
         "earthcam": ("earthcam_link",),

@@ -30,8 +30,21 @@ class Agent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class EdgeSettings(Base):
+    """The settings every edge worker runs on: one row, one document (``api.edgeconf``)."""
+
+    __tablename__ = "edge_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    """Always 1."""
+    settings: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
+    """The ``agent``, ``hotlist``, ``alerts`` and ``api`` parts of the edge config. No secrets:
+    an alert channel names the value that holds its address."""
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Camera(Base):
-    """A camera as registered by its agent's heartbeat."""
+    """A camera as onboarded in the UI, or as registered by an agent's heartbeat."""
 
     __tablename__ = "camera"
 
@@ -51,6 +64,10 @@ class Camera(Base):
     owner: Mapped[User | None] = relationship(lazy="selectin")
     adapter: Mapped[str] = mapped_column(String(16), default="")
     agent_id: Mapped[str | None] = mapped_column(ForeignKey("agent.id", ondelete="SET NULL"))
+    """The one worker that may run the camera, for a camera only that worker can reach
+    (one on its network). None lets any worker run it."""
+    runner_id: Mapped[str | None] = mapped_column(ForeignKey("agent.id", ondelete="SET NULL"))
+    """The worker a camera any worker may run is given to for now (``queries.cameras_for``)."""
     analytics_alpr: Mapped[bool] = mapped_column(Boolean, default=False)
     analytics_face: Mapped[bool] = mapped_column(Boolean, default=True)
     analytics_police: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -66,7 +83,8 @@ class Camera(Base):
     http_port: Mapped[int] = mapped_column(Integer, default=80)
     channel: Mapped[int] = mapped_column(Integer, default=1)
     credentials_env: Mapped[str] = mapped_column(String(64), default="DAHUA")
-    """Environment-variable prefix on the edge host; never a credential."""
+    """Start of the names its user name and password are kept under (``api.edgeconf``);
+    never a credential. So are the two stream address names below."""
     sub_url_env: Mapped[str] = mapped_column(String(64), default="")
     main_url_env: Mapped[str] = mapped_column(String(64), default="")
     main_stream: Mapped[str] = mapped_column(String(16), default="always")

@@ -195,7 +195,8 @@
         <span class="stat">no cameras yet</span>
         {% endfor %}
         <a class="sep" href="/cameras">all cameras</a>
-        {% if is_admin %}<a href="/cameras/new">+ onboard a camera</a>{% endif %}
+        {% if is_admin %}<a href="/cameras/new">+ onboard a camera</a>
+        <a href="/edge" title="the workers that read the cameras, and what they are told">edge workers</a>{% endif %}
       </div>
     </span>
     {% endif %}

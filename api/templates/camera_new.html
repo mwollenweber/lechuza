@@ -26,10 +26,13 @@
     <legend class="step"><span>2</span> Connect it</legend>
     {% if chosen == 'dahua' %}
     <label>Camera's address on your network <input type="text" name="host" value="{{ form.host }}" placeholder="192.168.1.52" required><small>The IP address the camera has on your network. Your router's list of devices shows it, and so does the camera's own app.</small></label>
-    <label>Name of its sign-in on the edge <input type="text" name="credentials_env" value="{{ form.credentials_env }}" placeholder="DAHUA" pattern="[A-Z][A-Z0-9_]{0,62}" required><small>Never type the camera's password here. On the computer that runs the edge, put the camera's user name and password in its <code>.env</code> file as <code>DAHUA_USER</code> and <code>DAHUA_PASS</code>, then restart the edge. For a second camera with another password, pick another word here (capitals, digits and <code>_</code>), such as <code>GARAGE</code>, and set <code>GARAGE_USER</code> and <code>GARAGE_PASS</code>.</small></label>
+    <div class="row">
+      <label>Camera's user name <input type="text" name="username" autocomplete="off" required><small>The one you sign in to the camera with. <code>admin</code> on most.</small></label>
+      <label>Camera's password <input type="password" name="password" autocomplete="new-password" required><small>Kept in Secrets Manager, not in the database, and never shown again. The worker that runs the camera is sent it and holds it in memory only.</small></label>
+    </div>
     {% elif chosen == 'generic' %}
-    <label>Name of its stream address on the edge <input type="text" name="sub_url_env" value="{{ form.sub_url_env }}" placeholder="SIDE_RTSP_SUB" pattern="[A-Z][A-Z0-9_]{0,62}" required><small>Never type the stream's address here: it holds the camera's password. On the computer that runs the edge, put the address of the camera's low-resolution stream in its <code>.env</code> file under a name of your choosing (capitals, digits and <code>_</code>), such as <code>SIDE_RTSP_SUB=rtsp://user:password@192.168.1.60/stream2</code>, then restart the edge. Type that name here. The camera's manual gives its RTSP address.</small></label>
-    <label>Name of its full-resolution stream address <input type="text" name="main_url_env" value="{{ form.main_url_env }}" placeholder="optional, such as SIDE_RTSP_MAIN" pattern="([A-Z][A-Z0-9_]{0,62})?"><small>Optional. Plates are read from this stream, so leave it out only if the camera has one stream.</small></label>
+    <label>Stream address <input type="password" name="sub_url" autocomplete="off" placeholder="rtsp://user:password@192.168.1.60/stream2" required><small>The RTSP address of the camera's low-resolution stream, with its user name and password in it. The camera's manual gives it. It is kept in Secrets Manager, not in the database, and never shown again.</small></label>
+    <label>Full-resolution stream address <input type="password" name="main_url" autocomplete="off" placeholder="optional"><small>Optional. Plates are read from this stream, so leave it out only if the camera has one stream.</small></label>
     {% elif chosen == 'nest' %}
     {% if nest_devices %}
     <label>Which camera
@@ -60,9 +63,9 @@
     <label>Link to the camera's page <input type="text" name="earthcam_link" value="{{ form.earthcam_link }}" placeholder="https://www.earthcam.com/usa/louisiana/neworleans/bourbonstreet/?cam=bourbonstreet" required><small>Paste the link from your browser's address bar while the camera plays; it ends in <code>?cam=</code> and a name.</small></label>
     <small>There is no password. The edge needs outbound internet access, and EarthCam sees its address. EarthCam owns these feeds; use them only as its terms or its permission allow.</small>
     {% endif %}
-    <label>Which edge runs it
+    <label>Which worker runs it
       <select name="agent_id">
-        <option value="" {{ 'selected' if not form.agent_id else '' }}>any edge</option>
+        <option value="" {{ 'selected' if not form.agent_id else '' }}>any worker</option>
         {% for a in agents %}<option value="{{ a.id }}" {{ 'selected' if form.agent_id == a.id else '' }}>{{ a.name or a.id }}</option>{% endfor %}
       </select>
       <small>The edge is the computer that watches the camera's video.{% if chosen in ('dahua', 'generic') %} Pick the one on the same network as the camera.{% else %} Any one with internet access will do.{% endif %}{% if not agents %} None has reported in yet: start one before the camera can run (see the README).{% endif %}</small>

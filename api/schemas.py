@@ -215,6 +215,19 @@ class HeartbeatOut(BaseModel):
 
     agent_id: str
     cameras: int
+    config: str = ""
+    """Fingerprint of the settings a worker would be sent now (``GET /v1/agent/config``);
+    empty when it could not be worked out. A worker that started on another restarts."""
+
+
+class EdgeConfigOut(BaseModel):
+    """Response to ``GET /v1/agent/config``: what a worker runs on, besides its cameras."""
+
+    settings: dict[str, object]
+    """The ``agent``, ``hotlist``, ``alerts`` and ``api`` parts of the edge config."""
+    values: dict[str, str]
+    """The secret values the alert channels refer to, by name."""
+    version: str
 
 
 class UploadRequest(BaseModel):
@@ -470,6 +483,8 @@ class CameraOut(BaseModel):
     enabled: bool
     source: str
     config: dict[str, object]
+    credentials: dict[str, str] = {}
+    """The secret values the camera's config refers to, by name; held in memory only."""
 
 
 class CamerasOut(BaseModel):
@@ -578,8 +593,9 @@ def _where(raw: dict[str, str]) -> dict[str, str]:
 class CameraForm(BaseModel):
     """The onboarding form, validated before it becomes a camera row.
 
-    Credentials are named by environment variable on the edge host; the
-    form never accepts a password or a URL with one in it. A camera must
+    A camera's sign-in is not part of it: the routes take the user name,
+    password and stream addresses off the form first and keep them as secret
+    values (``api.edgeconf.connection``), leaving the names they are kept under. A camera must
     have a location and a street address; its owner is an account's id,
     which the routes check and fill in.
     """
@@ -706,9 +722,7 @@ class CameraForm(BaseModel):
                 raise ValueError(msg)
         for key, value in raw.items():
             if "://" in value or ("@" in value and key.endswith("_env")):
-                msg = (
-                    f"{key}: put the value in an environment variable on the edge and name it here"
-                )
+                msg = f"{key}: a web address or a password does not belong in this field"
                 raise ValueError(msg)
         cleaned: dict[str, object] = {k: v for k, v in raw.items() if v != ""}
         for flag in cls.FLAGS:
@@ -728,7 +742,7 @@ class CameraForm(BaseModel):
             raise ValueError(msg)
         cleaned.setdefault("credentials_env", "DAHUA")
         if cleaned.get("adapter") == "generic" and not cleaned.get("sub_url_env"):
-            msg = "sub_url_env: required for a generic camera"
+            msg = "sub_url: required for a camera reached by its stream address"
             raise ValueError(msg)
         # After the connection, as on the form: how to reach the camera, then where it is.
         cleaned.update(_where(raw))

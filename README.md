@@ -30,9 +30,7 @@ brew install uv ffmpeg git-lfs docker   # macOS
 git lfs install
 export UV_PROJECT_ENVIRONMENT=.venv.nosync   # keeps the venv out of iCloud sync; see docs/DECISIONS.md
 uv sync --extra edge --extra api
-cp edge.example.yaml edge.local.yaml
-cp hotlist.example.yaml hotlist.yaml
-cp .env.example .env && chmod 600 .env     # DAHUA_USER / DAHUA_PASS, LECHUZA_AGENT_KEY
+cp .env.example .env && chmod 600 .env     # LECHUZA_AGENT_KEY, LECHUZA_ADMIN_PASSWORD
 ```
 
 ## Run
@@ -40,8 +38,18 @@ cp .env.example .env && chmod 600 .env     # DAHUA_USER / DAHUA_PASS, LECHUZA_AG
 ```
 docker compose up -d --build               # Postgres, S3, LocalStack, API on 127.0.0.1:8001
 set -a; source .env; set +a
-uv run edge run --config edge.local.yaml --text-logs
+LECHUZA_API_URL=http://127.0.0.1:8001 uv run edge run --text-logs
 ```
+
+The edge keeps no configuration. It is given the API's address and its key
+and is sent the rest: its settings (edited at `/edge`), its cameras
+(onboarded at `/cameras/new`) and the passwords they need, which the API
+keeps in Secrets Manager and the edge holds in memory only. Any number of
+edge workers can run; cameras that any worker may run are shared out among
+those running, and a worker that stops has its cameras taken over
+(`infra/edge/README.md`). `edge run --config edge.local.yaml` still runs
+from a file (`edge.example.yaml`), for development and for trying a camera
+without an API.
 
 Anyone can view the pages without signing in, except hot lists (`/hits`,
 `/plates`, hot list badges) and anything hidden (the timelines' hidden view,
@@ -112,15 +120,12 @@ address, and belongs to the account that onboards it unless an admin names
 another. Cameras are enabled or disabled at `/cameras`. Their settings are stored in the API's
 database (RDS on AWS); the edge polls the registry with each heartbeat,
 starts or stops streams accordingly, and restarts a camera whose settings
-were edited at `/camera/<id>/config`. A camera assigned to another agent
-stops on the old one. An edge with `api` set needs no cameras in its own
-config file: `cameras: []` runs only what the UI assigns it. It keeps the
-registry it last read in its data directory and starts from that when the
-API is out of reach. On a plate's page you
+were edited at `/camera/<id>/config` or whose sign-in changed. A camera
+given to another worker stops on the old one. An edge that starts while the
+API is out of reach waits for it: it has nothing of its own to run from. On a plate's page you
 can hide it, add it to a hot list, or mark it as an OCR error; the edge
 picks those rules up with the next heartbeat too, and `/plates` lists
-them with undo. Cameras listed in
-edge.local.yaml still work and can be disabled from the page too.
+them with undo.
 The edge keeps every event under `var/edge/<alpr|faces|police>/<camera>/<event>/` as
 well; `uv run edge backfill` sends anything the API has not received
 (for example events recorded before the API existed), and `uv run edge

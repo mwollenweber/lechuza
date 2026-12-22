@@ -4,8 +4,8 @@
 # From a repo checkout, make or refresh a site directory:
 #   infra/edge/edge.sh setup <dir> [--build]
 #     Copies this bundle into <dir> (this script included), creates .env
-#     and edge.yaml from their examples if they are missing, and never
-#     overwrites them. --build builds lechuza-edge:local from the checkout
+#     from its example if it is missing, and never overwrites it. A worker
+#     has no other configuration: the API sends it the rest. --build builds lechuza-edge:local from the checkout
 #     and points EDGE_IMAGE at it (no ECR); the image it replaces is kept
 #     as lechuza-edge:previous. Run it again to update the bundle or, with
 #     --build, the image; then `<dir>/edge.sh restart`.
@@ -13,7 +13,9 @@
 # In the site directory:
 #   ./edge.sh start      start the edge (pulls from ECR first if the image is missing)
 #   ./edge.sh stop       stop it; it stays stopped across reboots until start
-#   ./edge.sh restart    recreate it, picking up changes to .env and edge.yaml
+#   ./edge.sh restart    recreate it, picking up changes to .env
+#   ./edge.sh export     print what an old edge.yaml and .env here hold, to
+#                        paste into the API's edge workers page (/edge)
 #   ./edge.sh status     container state, unsent events and heartbeats
 #   ./edge.sh logs [..]  follow the edge's log (extra args go to docker compose logs)
 #   ./edge.sh autoupdate on|off|status
@@ -21,8 +23,8 @@
 #                        running edge takes each image released to the
 #                        sites (EDGE_IMAGE ending in :stable) within the hour
 #
-# Never run two edges with the same key and cameras: each sighting would be
-# posted twice. Stop the old box before starting a new one (MOVING.md).
+# Each worker has its own key. Never run two with the same key: the API
+# would give both the same cameras and each sighting would be posted twice.
 set -eu
 
 API_URL=https://lechuza.perdidoinstitute.com
@@ -96,8 +98,10 @@ problems() {
   fi
   [ -n "$(val EDGE_IMAGE .env)" ] || { echo "  EDGE_IMAGE is empty in .env"; bad=1; }
   [ -n "$(val LECHUZA_AGENT_KEY .env)" ] ||
-    { echo "  LECHUZA_AGENT_KEY is empty in .env (python -m api.agents add <site-id> on the API host)"; bad=1; }
-  [ -f edge.yaml ] || { echo "  no edge.yaml (start from the repo's edge.example.yaml)"; bad=1; }
+    { echo "  LECHUZA_AGENT_KEY is empty in .env (add the worker on the API's /edge page)"; bad=1; }
+  # An old site still mounting an edge.yaml runs from it until it is exported.
+  [ -n "$(val LECHUZA_API_URL .env)" ] || [ -f edge.yaml ] ||
+    { echo "  LECHUZA_API_URL is empty in .env (the API's address, such as $API_URL)"; bad=1; }
   case "$(val COMPOSE_FILE .env)" in
     *compose.logs.yml*) [ -f logs.env ] || { echo "  COMPOSE_FILE ships logs but there is no logs.env"; bad=1; } ;;
   esac
@@ -112,7 +116,7 @@ check_site() {
     echo "$out" >&2
     die "not ready to start; fix the above in $HERE"
   fi
-  # .env holds the agent key and camera password.
+  # .env holds the worker's key.
   if [ -n "$(find .env -perm -004 2>/dev/null)" ] || [ -n "$(find .env -perm -040 2>/dev/null)" ]; then
     warn ".env is readable by others: chmod 600 .env"
   fi
@@ -160,9 +164,13 @@ cmd_setup() {
     chmod 600 "$dir/.env"
     echo "  created .env from env.example"
   fi
-  if [ ! -f "$dir/edge.yaml" ]; then
-    sed "s|^  url: http://127.0.0.1:8001\$|  url: $API_URL|" "$repo/edge.example.yaml" >"$dir/edge.yaml"
-    echo "  created edge.yaml from edge.example.yaml (api.url: $API_URL)"
+  if [ -z "$(val LECHUZA_API_URL "$dir/.env")" ] && [ ! -f "$dir/edge.yaml" ]; then
+    set_env LECHUZA_API_URL "$API_URL" "$dir/.env"
+    echo "  LECHUZA_API_URL=$API_URL in .env"
+  fi
+  if [ -f "$dir/edge.yaml" ]; then
+    echo "  this site has an edge.yaml: run ./edge.sh export there and paste it into $API_URL/edge,"
+    echo "  then set LECHUZA_API_URL in .env, remove edge.yaml and ./edge.sh restart"
   fi
 
   if [ $build -eq 1 ]; then
@@ -191,7 +199,6 @@ cmd_setup() {
   else
     echo "Before starting, in $dir:"
     echo "$out"
-    echo "  and check agent.name and the cameras in edge.yaml"
     echo "Then: $dir/edge.sh start"
   fi
 }
@@ -337,12 +344,24 @@ cmd_logs() {
   exec docker compose logs "$@" edge
 }
 
+# What the edge.yaml and .env of a site set up before workers took their
+# settings from the API hold, as JSON for the API's edge workers page. The
+# output has the cameras' passwords in it: paste it, do not keep it.
+cmd_export() {
+  cd "$HERE"
+  [ -f edge.yaml ] || die "no edge.yaml in $HERE: nothing to export"
+  [ -f .env ] || die "no .env in $HERE"
+  docker compose run --rm --no-deps -T -v "$HERE/edge.yaml:/config/edge.yaml:ro" \
+    edge edge export --config /config/edge.yaml
+}
+
 usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
 
 cmd="${1:-}"
 [ $# -eq 0 ] || shift
 case "$cmd" in
   setup) cmd_setup "$@" ;;
+  export) cmd_export ;;
   start) cmd_start ;;
   stop) cmd_stop ;;
   restart) cmd_restart ;;
