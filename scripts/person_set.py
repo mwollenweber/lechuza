@@ -25,7 +25,8 @@ people are not committed.
 
     The letters name a cell, not a crop, so sheets that would come out
     differently from the ones already there are refused: letters given to
-    the old ones would land on other crops. ``--replace`` lays them out
+    the old ones would land on other crops. So are sheets on which a crop
+    of the same name is another picture now. ``--replace`` lays them out
     anyway, for a set whose letters are to be given again.
 
 ``labels``
@@ -39,6 +40,9 @@ people are not committed.
     agrees; otherwise it becomes ``X``, and the agreement is printed::
 
         uv run scripts/person_set.py labels --set ~/sets/gear rows-a.json rows-b.json
+
+    Each label is kept with a hash of the crop's file, and a crop that is
+    not the picture its sheet showed stops the run.
 
     ``--unusable FILE`` names crops, one to a line, that a later look found
     wrong or neither one thing nor the other; they become ``X`` whatever
@@ -253,6 +257,27 @@ def read_crop(path: Path) -> Frame:
     return np.asarray(image, dtype=np.uint8)
 
 
+def file_hash(path: Path) -> str:
+    """SHA-256 of a crop's file; the run stops when there is none."""
+    if not path.is_file():
+        msg = f"unreadable crop {path}"
+        raise SystemExit(msg)
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def same_layout(old: Sequence[Mapping[str, Any]], new: Sequence[Mapping[str, Any]]) -> bool:
+    """True when every cell of ``new`` shows the picture it shows in ``old``.
+
+    Sheets from before the hashes were kept are compared by the crops' names.
+    """
+    return len(old) == len(new) and all(
+        was["sheet"] == now["sheet"]
+        and was["crops"] == now["crops"]
+        and was.get("sha256", now["sha256"]) == now["sha256"]
+        for was, now in zip(old, new, strict=True)
+    )
+
+
 def sheets(args: argparse.Namespace) -> int:
     """Lay the chosen crops out on contact sheets; see the module docstring."""
     root: Path = args.set
@@ -264,17 +289,24 @@ def sheets(args: argparse.Namespace) -> int:
         min_confidence=args.min_confidence,
     )
     per_sheet = COLUMNS * ROWS
-    index = [
-        {"sheet": f"sheet-{page:03d}", "crops": chosen[start : start + per_sheet]}
-        for page, start in enumerate(range(0, len(chosen), per_sheet))
-    ]
+    index: list[dict[str, Any]] = []
+    for page, start in enumerate(range(0, len(chosen), per_sheet)):
+        names = chosen[start : start + per_sheet]
+        hashes = [file_hash(root / "crops" / name) for name in names]
+        index.append({"sheet": f"sheet-{page:03d}", "crops": names, "sha256": hashes})
     record = root / "sheets" / "sheets.json"
-    if record.is_file() and json.loads(record.read_text()) != index and not args.replace:
-        msg = (
-            f"{record} lays the crops out differently, and letters already given to those sheets "
-            "would land on other crops; --replace lays them out again, to be labelled again"
-        )
-        raise SystemExit(msg)
+    if record.is_file() and not same_layout(json.loads(record.read_text()), index):
+        if not args.replace:
+            msg = (
+                f"{record} lays the crops out differently, and letters already given to those "
+                "sheets would land on other crops; --replace lays them out again, to be "
+                "labelled again"
+            )
+            raise SystemExit(msg)
+        # The record goes first: a run that stops half way must not leave it beside new pictures.
+        record.unlink()
+        for old in record.parent.glob("sheet-*.jpg"):
+            old.unlink()
     record.parent.mkdir(exist_ok=True)
     for entry in index:
         images = [read_crop(root / "crops" / name) for name in entry["crops"]]
@@ -349,10 +381,24 @@ def named_unusable(text: str) -> list[str]:
     return [name for name in names if name]
 
 
+def hashes_shown(index: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """Per crop, the hash of the picture its sheet showed; none for sheets that kept no hashes."""
+    return {
+        name: digest
+        for entry in index
+        if "sha256" in entry
+        for name, digest in zip(entry["crops"], entry["sha256"], strict=True)
+    }
+
+
 def labels(args: argparse.Namespace) -> int:
     """Collect the letters of the labelled sheets into ``labels.jsonl``."""
     root: Path = args.set
-    index = json.loads((root / "sheets" / "sheets.json").read_text())
+    record = root / "sheets" / "sheets.json"
+    if not record.is_file():
+        msg = f"no {record}: run sheets first"
+        raise SystemExit(msg)
+    index = json.loads(record.read_text())
     try:
         votes = gather_votes(index, {str(p): json.loads(p.read_text()) for p in args.rows})
     except ValueError as error:
@@ -364,9 +410,17 @@ def labels(args: argparse.Namespace) -> int:
                 msg = f"{path}: {name} is not a labelled crop"
                 raise SystemExit(msg)
             settled[name] = "X"
-    write_jsonl(
-        root / "labels.jsonl", ({"crop": name, "label": settled[name]} for name in sorted(settled))
-    )
+    shown = hashes_shown(index)
+    rows: list[dict[str, str]] = []
+    for name in sorted(settled):
+        row = {"crop": name, "label": settled[name]}
+        if name in shown:
+            if file_hash(root / "crops" / name) != shown[name]:
+                msg = f"{name} is not the picture its sheet showed; lay the sheets out again"
+                raise SystemExit(msg)
+            row["sha256"] = shown[name]
+        rows.append(row)
+    write_jsonl(root / "labels.jsonl", rows)
     twice, same, differ = agreement(votes)
     counts = ", ".join(f"{letter} {n}" for letter, n in sorted(Counter(settled.values()).items()))
     print(f"wrote {len(settled)} labels to {root / 'labels.jsonl'}: {counts}", file=sys.stderr)  # noqa: T201

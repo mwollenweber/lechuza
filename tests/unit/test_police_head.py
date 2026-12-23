@@ -158,6 +158,17 @@ def test_read_set_keeps_only_the_letters_for_and_against_the_look(tmp_path: Path
     assert police_head.photo_of("0a1b2c_x_07.jpg") == "0a1b2c_x"
 
 
+def test_a_label_given_to_another_picture_is_refused(tmp_path: Path) -> None:
+    _make_set(tmp_path, photos=1)
+    crop = tmp_path / "crops" / "photo00_00.jpg"
+    row = {"crop": crop.name, "label": "T", "sha256": police_head._sha256(crop)}  # pylint: disable=protected-access
+    (tmp_path / "labels.jsonl").write_text(json.dumps(row))
+    assert police_head.read_set(tmp_path, "T", "C")[0] == [crop.name]
+    _crop(crop, (220, 30, 30), seed=9)
+    with pytest.raises(SystemExit, match="not the picture that was labelled"):
+        police_head.read_set(tmp_path, "T", "C")
+
+
 def test_set_embeddings_are_computed_once_and_kept_in_the_set(tmp_path: Path) -> None:
     _make_set(tmp_path, photos=2)
     embedder = _ColourEmbedder()

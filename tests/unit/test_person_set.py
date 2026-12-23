@@ -168,6 +168,78 @@ def test_sheets_that_would_come_out_differently_are_not_laid_over_the_old_ones(
     assert len(json.loads(record.read_text())[0]["crops"]) == 3
 
 
+def _shaded_set(root: Path, count: int) -> list[dict]:
+    """A set of ``count`` crops, one to a photo, no two alike."""
+    (root / "crops").mkdir(parents=True)
+    rows = []
+    for number in range(count):
+        name = f"p{number:02d}_00.jpg"
+        cv2.imwrite(str(root / "crops" / name), np.full((300, 120, 3), 3 * number, np.uint8))
+        rows.append(_row(name, f"p{number:02d}", 120, 300))
+    person_set.write_jsonl(root / "crops.jsonl", rows)
+    return rows
+
+
+def test_replacing_sheets_leaves_nothing_of_the_old_ones(tmp_path: Path) -> None:
+    rows = _shaded_set(tmp_path, 61)
+    lay_out = ["sheets", "--set", str(tmp_path)]
+    assert person_set.main(lay_out) == 0
+    folder = tmp_path / "sheets"
+    assert (folder / "sheet-001.jpg").is_file()
+
+    person_set.write_jsonl(tmp_path / "crops.jsonl", rows[:5])
+    assert person_set.main([*lay_out, "--replace"]) == 0
+    assert sorted(p.name for p in folder.iterdir()) == ["sheet-000.jpg", "sheets.json"]
+
+
+def test_a_replacement_that_stops_half_way_leaves_no_record_to_label_by(tmp_path: Path) -> None:
+    _shaded_set(tmp_path, 61)
+    lay_out = ["sheets", "--set", str(tmp_path)]
+    assert person_set.main(lay_out) == 0
+    record = tmp_path / "sheets" / "sheets.json"
+    last = json.loads(record.read_text())[1]["crops"][0]
+    (tmp_path / "crops" / last).write_bytes(b"not a picture")  # on the second sheet
+
+    with pytest.raises(SystemExit, match="unreadable crop"):
+        person_set.main([*lay_out, "--replace"])
+    assert not record.exists()
+    letters = tmp_path / "rows.json"
+    letters.write_text(json.dumps({"sheet-000": ["C" * 12] * 5}))
+    with pytest.raises(SystemExit, match="run sheets first"):
+        person_set.main(["labels", "--set", str(tmp_path), str(letters)])
+
+
+def test_letters_do_not_pass_to_another_picture_of_the_same_name(tmp_path: Path) -> None:
+    _shaded_set(tmp_path, 2)
+    lay_out = ["sheets", "--set", str(tmp_path)]
+    assert person_set.main(lay_out) == 0
+    letters = tmp_path / "rows.json"
+    letters.write_text(json.dumps({"sheet-000": ["TC" + "." * 10, *["." * 12] * 4]}))
+    collect = ["labels", "--set", str(tmp_path), str(letters)]
+    assert person_set.main(collect) == 0
+    before = (tmp_path / "labels.jsonl").read_text()
+    for row in person_set.read_jsonl(tmp_path / "labels.jsonl"):
+        assert row["sha256"] == person_set.file_hash(tmp_path / "crops" / row["crop"])
+
+    cv2.imwrite(str(tmp_path / "crops" / "p00_00.jpg"), np.full((300, 120, 3), 200, np.uint8))
+    with pytest.raises(SystemExit, match=r"p00_00\.jpg is not the picture its sheet showed"):
+        person_set.main(collect)
+    assert (tmp_path / "labels.jsonl").read_text() == before
+    with pytest.raises(SystemExit, match="would land on other crops"):
+        person_set.main(lay_out)
+
+
+def test_sheets_from_before_the_hashes_are_compared_by_name(tmp_path: Path) -> None:
+    _shaded_set(tmp_path, 2)
+    lay_out = ["sheets", "--set", str(tmp_path)]
+    assert person_set.main(lay_out) == 0
+    record = tmp_path / "sheets" / "sheets.json"
+    index = json.loads(record.read_text())
+    record.write_text(json.dumps([{"sheet": e["sheet"], "crops": e["crops"]} for e in index]))
+    assert person_set.main(lay_out) == 0
+    assert json.loads(record.read_text()) == index
+
+
 def test_an_unreadable_crop_stops_the_sheets_by_name(tmp_path: Path) -> None:
     (tmp_path / "crops").mkdir()
     (tmp_path / "crops" / "a_00.jpg").write_bytes(b"not a picture")

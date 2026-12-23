@@ -315,6 +315,10 @@ def read_set(root: Path, positive: str, negative: str) -> tuple[list[str], NDArr
 
     Returns:
         Crop file names and, per crop, 1.0 for the look and 0.0 against it.
+
+    Raises:
+        SystemExit: A crop is not the picture that was labelled. Labels from
+            before their hashes were kept are taken as they are.
     """
     names: list[str] = []
     labels: list[float] = []
@@ -323,6 +327,10 @@ def read_set(root: Path, positive: str, negative: str) -> tuple[list[str], NDArr
             continue
         row = json.loads(line)
         if row["label"] in positive + negative:
+            path = root / "crops" / str(row["crop"])
+            if "sha256" in row and not (path.is_file() and _sha256(path) == row["sha256"]):
+                msg = f"{path} is not the picture that was labelled; label the set again"
+                raise SystemExit(msg)
             names.append(str(row["crop"]))
             labels.append(1.0 if row["label"] in positive else 0.0)
     return names, np.asarray(labels, dtype=np.float64)
