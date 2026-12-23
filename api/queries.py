@@ -62,9 +62,10 @@ POLICE_GROUPS: dict[str, ColumnElement[bool]] = {
 }
 """What the police timeline can narrow to, with the verdicts of each; every verdict is in one.
 
-``vehicles`` is the vehicles judged by what was seen on them (lettering, lights), ``plates``
-those judged by their license plate alone, and ``people`` the officers and the faces found
-on them."""
+``vehicles`` is the vehicle sightings judged by what was seen on the vehicle (lettering,
+lights, or on sightings from edges older than 2026-12-07 its looks), ``plates`` those judged
+by the license plate, and ``people`` the officers and the faces found on them. One car can
+have a sighting in each of the first two; see ``police.PLATE_REASONS``."""
 
 MAX_TIMELINE_CAMERAS = 50
 """Most cameras one police timeline may be narrowed to."""
