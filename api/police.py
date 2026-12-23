@@ -58,6 +58,11 @@ shown as its marking, and the tag every sighting of such a plate carries."""
 
 GOVERNMENT_REASONS = frozenset(reason for reason, _, _ in GOVERNMENT_PLATES.values())
 
+PLATE_REASONS = GOVERNMENT_REASONS | {"plate"}
+"""The reasons of a verdict that rests on the license plate alone: its legend, or an
+admin's ``police`` tag on it. Lettering or lights on the vehicle come first, so a verdict
+they made has their reason whatever the plate."""
+
 _PLATE_LOCKS = 0x504C4954
 """First key of the advisory locks taken per plate; see :func:`_lock_plate`."""
 
