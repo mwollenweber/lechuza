@@ -8,10 +8,25 @@ import httpx
 from fastapi import FastAPI
 from sqlalchemy import select, update
 
-from api import health
+from api import agents, health
 from api.models import Agent, Camera
 from tests.api.helpers import seen
 from tests.api.test_agent_api import CAMERAS
+from tests.api.test_cameras import FORM
+
+STREAM = {
+    **FORM,
+    "adapter": "youtube",
+    "host": "",
+    "video_id": "xqdukYhcGEU",
+    "agent_id": "",
+    "username": "",
+    "password": "",
+}
+"""A public stream: a camera any worker may run."""
+
+PROVISION = '<button class="ok" title="adds'
+"""The start of the button that adds a worker; offered only when the workers are not healthy."""
 
 
 def test_health_is_for_admins_only(
@@ -54,28 +69,35 @@ def test_health_reports_requests_lanes_the_database_and_the_edge(
     assert "Postgres 16" in text
     assert '<td class="mono">event</td>' in text
     assert "The database could not be read" not in text
-    # The edge: an agent and a camera that just reported, and what they sent.
-    assert "<td>laptop</td>" in text
-    assert '<td class="mono">0.1.0</td>' in text
-    assert '<a href="/camera/front-gate">Front gate</a>' in text
+    # The edge: a worker and a camera that just reported, and what they sent.
+    assert "Edge workers: healthy" in text
+    assert "1 of 1 worker running · processing 1 camera</div>" in text
+    assert '<div class="stat mono">0.1.0</div>' in text
+    assert '<a href="/camera/front-gate">Front gate</a> <span class="stat">(pinned)</span>' in text
     assert "reporting</div>" in text
     assert '<div class="n">2</div><div class="k">in the last 24 hours</div>' in text
     # The face waits for a worker that these tests do not run.
     assert '<div class="n warn">1</div><div class="k">faces waiting for the worker' in text
 
-    # An agent and a camera that went quiet are called late.
+    # A camera that went quiet is called late, and its worker stopped.
     quiet = datetime.now(tz=UTC) - timedelta(minutes=30)
     with app.state.sessions() as session:
         session.execute(update(Agent).values(last_seen_at=quiet))
         session.execute(update(Camera).values(last_seen_at=quiet))
         session.commit()
     text = client.get("/health").text
-    assert "2 late</div>" in text
-    assert text.count(" · late") == 2
+    assert "1 late</div>" in text
+    assert text.count(" · late") == 1
+    assert "Edge workers: not healthy" in text
+    assert "<li>No worker is running</li>" in text
+    assert "<li>laptop has not reported for 30m" in text
+    assert "not being read" in text
 
-    # A disabled camera is not expected to report.
+    # A disabled camera is not expected to report, and is no worker's.
     client.post("/cameras/front-gate/enabled", data={"enabled": "0"}, follow_redirects=False)
-    assert "1 late</div>" in client.get("/health").text
+    text = client.get("/health").text
+    assert "late</div>" not in text
+    assert "(pinned)" not in text
 
 
 def test_health_still_answers_when_the_database_cannot_be_read(
@@ -152,7 +174,7 @@ def test_health_shows_each_agents_report(
     body = {"agent": {"name": "laptop", "version": "0.1.0"}, "cameras": CAMERAS}
     client.post("/v1/agent/heartbeat", json=body, headers=agent_headers)
     text = client.get("/health").text
-    assert "not reported" in text
+    assert '<td colspan="2"><span class="stat">not reported</span></td>' in text
     assert 'id="agent-' not in text
 
     sent = client.post(
@@ -167,6 +189,12 @@ def test_health_shows_each_agents_report(
     text = client.get("/health").text
     assert 'href="#agent-' in text
     assert "Edge laptop" in text
+    # Its self-check and its memory make it unhealthy; its load, 1.2 on 8 CPUs, does not.
+    assert "Edge workers: not healthy" in text
+    assert "self-check is failing: camera front-gate: no frames for 300s</li>" in text
+    assert "<li>laptop has 6% of its memory free</li>" in text
+    assert '<td class="num ">15%</td>' in text
+    assert '<span class="badge wrong">failing</span>' in text
     assert "camera front-gate: no frames for 300s" in text
     assert "123.4 GB" in text
     assert "12.4" in text
@@ -184,4 +212,135 @@ def test_health_shows_each_agents_report(
     with app.state.sessions() as session:
         session.execute(update(Agent).values(health_at=old))
         session.commit()
-    assert "(stale)" in client.get("/health").text
+    text = client.get("/health").text
+    assert "watchdog self-check · stale" in text
+    # What it said half an hour ago is not held against it now.
+    assert "Edge workers: healthy" in text
+    assert "self-check is failing" not in text
+
+
+def _worker(app: FastAPI, worker_id: str) -> dict[str, str]:
+    """Add a worker and return the header its key goes in."""
+    with app.state.sessions() as session, session.begin():
+        return {"X-Agent-Key": agents.create_agent(session, worker_id)}
+
+
+def _no_workers(app: FastAPI) -> None:
+    """Remove every worker, the one the API starts with included."""
+    with app.state.sessions() as session, session.begin():
+        for agent in agents.list_agents(session):
+            agents.delete_agent(session, agent.id)
+
+
+def _report(load: float) -> dict[str, object]:
+    """A passing health report from a 4-CPU host at this 5-minute load average."""
+    host = {"cpus": 4, "load": [load, load, load], "memory_total_mb": 8000}
+    return {"status": "ok", "host": {**host, "memory_available_mb": 6000}}
+
+
+def _poll(client: httpx.Client, headers: dict[str, str], load: float) -> set[str]:
+    """One heartbeat and camera poll, as a worker makes them; the ids it is to run."""
+    beat = {"cameras": [], "health": _report(load)}
+    assert client.post("/v1/agent/heartbeat", json=beat, headers=headers).is_success
+    listed = client.get("/v1/agent/cameras", headers=headers).json()["cameras"]
+    return {row["id"] for row in listed if row["enabled"]}
+
+
+def test_healthy_workers_show_their_cameras_and_load_and_no_button(
+    app: FastAPI, client: httpx.Client
+) -> None:
+    _no_workers(app)
+    first, second = _worker(app, "worker-a"), _worker(app, "worker-b")
+    for n in range(4):
+        client.post("/cameras/new", data={**STREAM, "id": f"street-{n}", "name": f"Street {n}"})
+    _poll(client, first, 1.0)
+    _poll(client, second, 2.0)
+    mine = _poll(client, first, 1.0)
+    theirs = _poll(client, second, 2.0)
+    assert (len(mine), len(theirs)) == (2, 2)
+
+    text = client.get("/health").text
+    assert "Edge workers: healthy" in text
+    assert "2 of 2 workers running · processing 4 cameras · 38% load on average</div>" in text
+    assert '<div class="n ok">healthy</div>' in text
+    assert PROVISION not in text
+    assert '<a href="/edge">manage workers</a>' in text
+    # Each worker's row: its load, and the cameras it was given.
+    rows = text.split('id="workers"')[1].split("</table>")[0].split("<tr>")[2:]
+    assert len(rows) == 2
+    for row, load, cameras in zip(rows, ("25%", "50%"), (mine, theirs), strict=True):
+        assert f'<td class="num ">{load}</td>' in row
+        assert '<span class="badge correct">healthy</span>' in row
+        assert {c for c in mine | theirs if f'href="/camera/{c}"' in row} == cameras
+        assert "(pinned)" not in row
+
+
+def test_unhealthy_workers_offer_a_new_worker_that_takes_a_share(
+    app: FastAPI, client: httpx.Client
+) -> None:
+    _no_workers(app)
+    only = _worker(app, "worker-a")
+    for n in range(4):
+        client.post("/cameras/new", data={**STREAM, "id": f"street-{n}"})
+    assert len(_poll(client, only, 3.9)) == 4
+
+    text = client.get("/health").text
+    assert "Edge workers: not healthy" in text
+    assert '<div class="n bad">unhealthy</div>' in text
+    assert "<li>worker-a is at 98% load</li>" in text
+    assert '<span class="badge not_a_plate">overloaded</span>' in text
+    assert "an even share of the 4 cameras any worker may run." in text
+    # The button names a worker nobody has yet and posts it to the workers page.
+    assert PROVISION in text
+    form = text.split('<form method="post" action="/edge/workers">')[1].split("</form>")[0]
+    assert 'name="worker_id" value="worker-2"' in form
+
+    added = client.post("/edge/workers", data={"worker_id": "worker-2"})
+    assert added.status_code == 200
+    assert "Worker worker-2 added." in added.text
+    assert 'href="/health#workers"' in added.text
+    key = added.text.split("LECHUZA_AGENT_KEY=")[1].split("<")[0].strip()
+    # Pressing it twice (or reloading the answer) adds nothing more.
+    assert "already exists" in client.post("/edge/workers", data={"worker_id": "worker-2"}).text
+
+    # Added and not started: shown, takes nothing, and the next one offered is another.
+    text = client.get("/health").text
+    assert '<span class="badge none">not started</span>' in text
+    assert "1 of 2 workers running · processing 4 cameras" in text
+    assert 'name="worker_id" value="worker-3"' in text
+    assert 'Already added and not started yet: <span class="mono">worker-2</span>. Start it' in text
+
+    # Started, it takes half the cameras, and both are healthy once the load has fallen.
+    new = {"X-Agent-Key": key}
+    _poll(client, new, 0.2)
+    assert len(_poll(client, only, 1.6)) == 2
+    assert len(_poll(client, new, 1.6)) == 2
+    text = client.get("/health").text
+    assert "Edge workers: healthy" in text
+    assert "2 of 2 workers running · processing 4 cameras · 40% load on average</div>" in text
+    assert PROVISION not in text
+
+
+def test_cameras_nobody_runs_make_the_workers_unhealthy(app: FastAPI, client: httpx.Client) -> None:
+    # No worker at all, and a camera for one.
+    client.post("/cameras/new", data={**STREAM, "id": "street-0", "name": "Canal St"})
+    _no_workers(app)
+    text = client.get("/health").text
+    assert "Edge workers: not healthy" in text
+    assert "<li>No worker has been added yet</li>" in text
+    assert "<li>1 camera waiting for a worker: Canal St</li>" in text
+    assert 'name="worker_id" value="worker-1"' in text
+
+    # A worker that takes it makes them healthy; when it stops, the camera waits again.
+    only = _worker(app, "worker-1")
+    assert _poll(client, only, 0.4) == {"street-0"}
+    assert "Edge workers: healthy" in client.get("/health").text
+    with app.state.sessions() as session, session.begin():
+        session.execute(
+            update(Agent).values(last_seen_at=datetime.now(tz=UTC) - timedelta(minutes=4))
+        )
+    text = client.get("/health").text
+    assert "<li>No worker is running</li>" in text
+    assert "<li>worker-1 has not reported for 4m" in text
+    assert "<li>1 camera waiting for a worker: Canal St</li>" in text
+    assert "0 of 1 worker running · processing 0 cameras</div>" in text

@@ -14,6 +14,9 @@ Three kinds of numbers, none of them about any one sighting:
   for the face worker and the retention job. Each agent's last health
   report (``edge.health_report``) adds its host's load, memory and disk,
   each camera's frame rate and model timings, and its settings.
+- The edge workers as one answer (``fleet``): whether they are healthy,
+  and for each its load, its memory and the cameras it runs. When they are
+  not, the page offers to add a worker to share the cameras.
 
 The request log lives in the API process, like the lanes' counts: the host
 runs one API process, and a restart starts the log again.
@@ -40,8 +43,9 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import QueuePool
 
+from api.edgeconf import LIVE_S
 from api.models import Agent, Camera, Event, FaceMatch
-from api.schemas import AgentHealthIn
+from api.schemas import AgentHealthIn, HostHealthIn
 
 KEPT_REQUESTS = 5000
 """Requests the log remembers; older ones fall off the end."""
@@ -59,6 +63,15 @@ An edge sends one every minute (``edge.config``), so this is five missed.
 """
 
 LARGEST_TABLES = 12
+
+BUSY_PERCENT = 70.0
+"""Load from which a worker is shown as busy; it is still healthy."""
+
+OVERLOADED_PERCENT = 90.0
+"""Load from which a worker is overloaded: about as many threads want a CPU as it has."""
+
+LOW_MEMORY_SHARE = 0.1
+"""Share of a worker's memory left free below which it is overloaded."""
 
 NO_ROUTE = "(no route)"
 """Filed under this: a request refused before it reached a route, or a path no route serves."""
@@ -451,6 +464,223 @@ def ingest(session: Session, *, now: datetime | None = None) -> Ingest:
             )
             for i, name, enabled, seen, last, count in cameras
         ],
+    )
+
+
+def load_percent(host: HostHealthIn) -> float | None:
+    """A worker's load as a share of its CPUs, or ``None`` when its report has neither.
+
+    The host's 5-minute load average over its CPU count, so 100 is every
+    CPU busy and more is work waiting for one. The 5-minute average rather
+    than the 1-minute: a verdict that offers to add a worker should not
+    change with one busy minute. A host with no load average (not Unix) is
+    measured by the agent's own CPU time instead.
+    """
+    if not host.cpus:
+        return None
+    if host.load:
+        return 100.0 * host.load[min(1, len(host.load) - 1)] / host.cpus
+    if host.process_cpu_percent is not None:
+        return host.process_cpu_percent / host.cpus
+    return None
+
+
+def memory_percent(host: HostHealthIn) -> float | None:
+    """The share of a worker's memory in use, or ``None`` when its host does not say."""
+    if not host.memory_total_mb or host.memory_available_mb is None:
+        return None
+    return 100.0 * (1 - host.memory_available_mb / host.memory_total_mb)
+
+
+@dataclass(frozen=True)
+class WorkerCamera:
+    """An enabled camera, as a worker holds it."""
+
+    camera_id: str
+    name: str
+    pinned: bool
+    """Only this worker may run it (``Camera.agent_id``); a new worker cannot take it."""
+
+
+@dataclass(frozen=True)
+class Worker:
+    """One edge worker: whether it is healthy, how loaded it is, and what it runs."""
+
+    agent: AgentHealth
+    state: str
+    """``healthy``, ``overloaded``, ``failing``, ``stopped``, or ``not started`` for
+    a worker that was added and has never reported."""
+    problems: list[str]
+    """Why it is not healthy, as sentences about it; empty when it is."""
+    load_percent: float | None
+    """``load_percent`` of its last report; ``None`` with none, or one too old to go by."""
+    memory_percent: float | None
+    cameras: list[WorkerCamera]
+    """The enabled cameras it holds: those pinned to it, and its share of the rest."""
+
+    @property
+    def running(self) -> bool:
+        """Heard from lately, so it is given cameras."""
+        return self.state not in {"stopped", "not started"}
+
+    @property
+    def healthy(self) -> bool:
+        """Running, with nothing wrong."""
+        return self.state == "healthy"
+
+    @property
+    def busy(self) -> bool:
+        """Loaded enough to show, short of overloaded."""
+        return self.load_percent is not None and self.load_percent >= BUSY_PERCENT
+
+
+@dataclass(frozen=True)
+class Fleet:
+    """The edge workers together: the answer to "are they healthy?"."""
+
+    workers: list[Worker]
+    waiting: list[WorkerCamera]
+    """Enabled cameras any worker may run that no running worker holds."""
+    problems: list[str]
+    """Everything that makes the workers unhealthy; empty when they are healthy."""
+    next_worker_id: str
+    """An id no worker has, for the one the page offers to add."""
+
+    @property
+    def healthy(self) -> bool:
+        """Nothing is wrong: the page then offers no new worker."""
+        return not self.problems
+
+    @property
+    def running(self) -> list[Worker]:
+        """The workers heard from lately."""
+        return [w for w in self.workers if w.running]
+
+    @property
+    def cameras(self) -> int:
+        """Cameras being run now."""
+        return sum(len(w.cameras) for w in self.running)
+
+    @property
+    def shared(self) -> int:
+        """Enabled cameras any worker may run: what a new worker takes a share of."""
+        held = sum(not c.pinned for w in self.workers for c in w.cameras)
+        return held + len(self.waiting)
+
+    @property
+    def pinned(self) -> int:
+        """Enabled cameras only one worker may run: a new worker takes none of them."""
+        return sum(c.pinned for w in self.workers for c in w.cameras)
+
+    @property
+    def load_percent(self) -> float | None:
+        """The running workers' mean load; ``None`` when none of them reports one."""
+        loads = [w.load_percent for w in self.running if w.load_percent is not None]
+        return sum(loads) / len(loads) if loads else None
+
+
+def next_worker_id(taken: set[str]) -> str:
+    """``worker-N`` for the first N, from one more than the workers there are, that is free."""
+    number = len(taken) + 1
+    while f"worker-{number}" in taken:
+        number += 1
+    return f"worker-{number}"
+
+
+def worker(agent: AgentHealth, cameras: list[WorkerCamera], now: datetime) -> Worker:
+    """One worker's verdict: not started, stopped, failing or overloaded, else healthy.
+
+    The first of those that applies is its state; ``problems`` lists every reason.
+    """
+    name = agent.name or agent.agent_id
+    report = agent.report if not agent.report_late else None
+    load = load_percent(report.host) if report else None
+    memory = memory_percent(report.host) if report else None
+    problems: list[str] = []
+    if agent.last_seen_at is None:
+        state = "not started"
+    elif (now - agent.last_seen_at).total_seconds() > LIVE_S:
+        state = "stopped"
+        quiet = duration((now - agent.last_seen_at).total_seconds())
+        problems.append(f"{name} has not reported for {quiet}")
+        load = memory = None
+    else:
+        if report and report.status == "failing":
+            why = f": {report.problems[0]}" if report.problems else ""
+            problems.append(f"{name}'s self-check is failing{why}")
+        if load is not None and load >= OVERLOADED_PERCENT:
+            problems.append(f"{name} is at {load:.0f}% load")
+        if memory is not None and memory > 100.0 * (1 - LOW_MEMORY_SHARE):
+            problems.append(f"{name} has {100 - memory:.0f}% of its memory free")
+        if not problems:
+            state = "healthy"
+        elif report and report.status == "failing":
+            state = "failing"
+        else:
+            state = "overloaded"
+    return Worker(
+        agent=agent,
+        state=state,
+        problems=problems,
+        load_percent=load,
+        memory_percent=memory,
+        cameras=cameras,
+    )
+
+
+def fleet(session: Session, agents: list[AgentHealth], *, now: datetime | None = None) -> Fleet:
+    """Whether the edge workers are healthy, and what each runs and how loaded it is.
+
+    A worker is running while it has been heard from within ``LIVE_S``
+    seconds, the rule that shares the cameras out (``queries.cameras_for``).
+    The workers are healthy when at least one is running, none has stopped,
+    is failing its self-check or is overloaded, and no enabled camera is
+    waiting for a worker. A worker that was added and has not started yet
+    is not a problem of its own: it is shown, and takes no part.
+
+    Args:
+        session: The request's database session.
+        agents: Every agent, as ``ingest`` read them.
+        now: The moment to judge from, for tests.
+    """
+    now = now or datetime.now(tz=UTC)
+    live = {
+        a.agent_id
+        for a in agents
+        if a.last_seen_at is not None and (now - a.last_seen_at).total_seconds() <= LIVE_S
+    }
+    held: dict[str, list[WorkerCamera]] = {}
+    waiting: list[WorkerCamera] = []
+    rows = session.execute(
+        select(Camera.id, Camera.name, Camera.agent_id, Camera.runner_id)
+        .where(Camera.deleted_at.is_(None), Camera.enabled)
+        .order_by(Camera.id)
+    )
+    for camera_id, name, pinned_to, runner in rows:
+        camera = WorkerCamera(str(camera_id), str(name) or str(camera_id), pinned_to is not None)
+        if pinned_to is not None:
+            held.setdefault(str(pinned_to), []).append(camera)
+        elif runner is not None and runner in live:
+            held.setdefault(str(runner), []).append(camera)
+        else:
+            waiting.append(camera)
+    workers = [worker(a, held.get(a.agent_id, []), now) for a in agents]
+    problems: list[str] = []
+    if not workers:
+        problems.append("No worker has been added yet")
+    elif not live:
+        problems.append("No worker is running")
+    problems.extend(p for w in workers for p in w.problems)
+    if waiting:
+        names = ", ".join(c.name for c in waiting)
+        problems.append(
+            f"{len(waiting)} camera{'' if len(waiting) == 1 else 's'} waiting for a worker: {names}"
+        )
+    return Fleet(
+        workers=workers,
+        waiting=waiting,
+        problems=problems,
+        next_worker_id=next_worker_id({a.agent_id for a in agents}),
     )
 
 

@@ -2578,3 +2578,43 @@ The owner asked that Ring cameras could be added.
   does (`sendrecv` to a receive-only offer, candidates in their own
   messages). Nobody has signed in to a Ring account with it yet. The
   shape of Ring's messages is the part most likely to need a fix.
+
+## 2026-12-22 The health page answers "are the edge workers healthy?" and offers a new one
+
+The owner asked that the health page make it clear whether the edge
+workers are healthy; if so, how many are running, which cameras each is
+processing and at what percent load; if not, a button to provision a
+worker to take some of the load.
+
+- **One verdict, at the top** (`api.health.fleet`). The workers are
+  healthy when at least one is running, none has stopped, fails its
+  watchdog self-check or is overloaded, and no enabled camera waits for a
+  worker. Running is the rule that shares the cameras out
+  (`edgeconf.LIVE_S`, three minutes), not the page's five-minute "late".
+- **Percent load is the host's 5-minute load average over its CPUs**,
+  from the report each heartbeat already carries, so no edge change or
+  migration. 100% is every CPU busy. Overloaded is 90% or more, or under a
+  tenth of memory free; 70% is shown as busy and is still healthy. The
+  5-minute average rather than the 1-minute so that the verdict, and the
+  button, do not come and go with one busy minute. A report older than
+  five minutes is not held against a worker.
+- **The cameras listed are the API's own record** of who holds what
+  (`camera.agent_id`, else `camera.runner_id` while that worker runs),
+  the same rows the sharing works on. A shared camera whose worker
+  stopped is listed as waiting.
+- **The button adds a worker; it does not start a computer.** Nothing in
+  AWS reaches a worker: each is a box that calls in with its key. So the
+  button posts the next free id (`worker-N`) to `/edge/workers`, which
+  shows the key once and the three commands that start it. The id is
+  chosen when the page is drawn, so pressing twice or reloading the answer
+  adds one worker, not two. Starting cloud machines from the API was not
+  done: it would give the API's role the right to launch them and add a
+  cost per press.
+- **A new worker takes only cameras any worker may run.** The page says
+  how many those are and how many are pinned, since a worker overloaded
+  by pinned cameras is not helped by another worker.
+- **A worker added and never started** is shown as "not started" and is
+  not a problem of its own, or the page would stay red until the box is
+  up. The `default` agent an API given `LECHUZA_AGENT_KEY` makes at
+  startup is one such until an edge uses that key.
+- The "Edge agents" table is gone: its columns are in the workers table.

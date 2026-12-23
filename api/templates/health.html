@@ -12,10 +12,16 @@
   .scroll { overflow-x:auto; }
   .note { color:var(--muted); font-size:13px; margin:8px 0 0; }
   meter { width:90px; height:10px; vertical-align:middle; }
+  .fleet { border-left:4px solid var(--ok); } .fleet.bad { border-left-color:var(--bad); }
+  .fleet .verdict { display:flex; flex-wrap:wrap; gap:14px 24px; align-items:center; justify-content:space-between; }
+  .fleet .verdict .n { font:700 28px/1.1 ui-monospace, Menlo, monospace; } .fleet .n.ok { color:var(--ok); } .fleet .n.bad { color:var(--bad); }
+  .fleet .verdict .k { color:var(--muted); margin-top:4px; }
+  .fleet .verdict button { padding:12px 18px; font-size:15px; }
+  .fleet ul.problems { margin:12px 0 0; padding-left:20px; } .fleet ul.problems li { margin:2px 0; }
+  .fleet td { vertical-align:top; } .fleet td.cams a { white-space:nowrap; }
 </style>
 {% set t = timings %}
 {% set late_cameras = ingest.cameras | selectattr('late') | list if ingest else [] %}
-{% set late_agents = ingest.agents | selectattr('late') | list if ingest else [] %}
 <div class="subnav">
   <h2>Health</h2>
   <span class="stat">up {{ duration(process.uptime_s) }}, since {{ process.started_at | local('%Y-%m-%d %H:%M %Z') }} · admins only · <a href="/health">refresh</a></span>
@@ -24,11 +30,54 @@
 <section class="hero">
   <div class="card"><div class="n {{ 'ok' if database else 'bad' }}">{{ 'up' if database else 'failing' }}</div><div class="k">database{% if database %} · {{ ms(database.ping_ms) }} round trip{% endif %}</div></div>
   <div class="card"><div class="n {{ 'ok' if bucket_ready else 'bad' }}">{{ 'up' if bucket_ready else 'failing' }}</div><div class="k">image bucket · {{ ms(bucket_ms) }} to answer</div></div>
-  <div class="card"><div class="n {{ 'bad' if late_agents or late_cameras else 'ok' }}">{% if not ingest %}?{% elif late_agents or late_cameras %}{{ late_agents | length + late_cameras | length }} late{% else %}reporting{% endif %}</div><div class="k">edge agents and cameras</div></div>
+  <div class="card"><div class="n {{ 'ok' if fleet and fleet.healthy else 'bad' }}">{% if not fleet %}?{% elif fleet.healthy %}healthy{% else %}unhealthy{% endif %}</div><div class="k"><a href="#workers">edge workers</a>{% if fleet %} · {{ fleet.running | length }} running{% endif %}</div></div>
+  <div class="card"><div class="n {{ 'bad' if late_cameras or not ingest else 'ok' }}">{% if not ingest %}?{% elif late_cameras %}{{ late_cameras | length }} late{% else %}reporting{% endif %}</div><div class="k">cameras</div></div>
   <div class="card"><div class="n">{{ ms(t.median_ms) }}</div><div class="k">median response, last {{ window_min }} min</div></div>
   <div class="card"><div class="n">{{ ms(t.p95_ms) }}</div><div class="k">95th percentile response</div></div>
   <div class="card"><div class="n {{ 'bad' if t.errors else '' }}">{{ t.errors }}</div><div class="k">server errors, last {{ window_min }} min</div></div>
 </section>
+
+{% if fleet %}
+{% set n_running = fleet.running | length %}
+<section class="card fleet {{ '' if fleet.healthy else 'bad' }}" id="workers">
+  <div class="verdict">
+    <div>
+      <div class="n {{ 'ok' if fleet.healthy else 'bad' }}">Edge workers: {{ 'healthy' if fleet.healthy else 'not healthy' }}</div>
+      <div class="k">{{ n_running }} of {{ fleet.workers | length }} worker{{ '' if fleet.workers | length == 1 else 's' }} running · processing {{ fleet.cameras }} camera{{ '' if fleet.cameras == 1 else 's' }}{% if fleet.load_percent is not none %} · {{ '%.0f' % fleet.load_percent }}% load{{ ' on average' if n_running > 1 else '' }}{% endif %}</div>
+    </div>
+    {% if not fleet.healthy %}
+    <form method="post" action="/edge/workers">
+      <input type="hidden" name="worker_id" value="{{ fleet.next_worker_id }}">
+      <button class="ok" title="adds {{ fleet.next_worker_id }} and shows its key once, with the lines that start it">Provision a new worker</button>
+    </form>
+    {% else %}<a href="/edge">manage workers</a>{% endif %}
+  </div>
+  {% if not fleet.healthy %}
+  <ul class="problems">{% for p in fleet.problems %}<li>{{ p }}</li>{% endfor %}</ul>
+  <p class="note">The button adds <span class="mono">{{ fleet.next_worker_id }}</span> and shows its key and the lines that start it on another computer. Within a minute of starting it takes an even share of the {{ fleet.shared }} camera{{ '' if fleet.shared == 1 else 's' }} any worker may run{% if fleet.pinned %}; the {{ fleet.pinned }} pinned to one worker stay{{ 's' if fleet.pinned == 1 else '' }} with it, so a worker overloaded by pinned cameras needs some of them moved or switched off instead{% endif %}.{% set unstarted = fleet.workers | selectattr('state', 'equalto', 'not started') | list %}{% if unstarted %} Already added and not started yet: <span class="mono">{{ unstarted | map(attribute='agent.agent_id') | join(', ') }}</span>. Start {{ 'it' if unstarted | length == 1 else 'them' }} with the key shown when {{ 'it was' if unstarted | length == 1 else 'they were' }} added, or remove {{ 'it' if unstarted | length == 1 else 'them' }} on the <a href="/edge">workers page</a>.{% endif %}</p>
+  {% endif %}
+  {% if fleet.workers %}
+  <div class="scroll" style="margin-top:12px"><table>
+    <tr><th>worker</th><th>status</th><th colspan="2">load</th><th class="num">memory used</th><th>cameras it is processing</th><th>last heartbeat</th></tr>
+    {% for w in fleet.workers %}
+    {% set a = w.agent %}
+    <tr>
+      <td>{% if a.report %}<a href="#agent-{{ a.agent_id }}">{{ a.name or a.agent_id }}</a>{% else %}{{ a.name or a.agent_id }}{% endif %}{% if a.version %}<div class="stat mono">{{ a.version }}</div>{% endif %}</td>
+      <td><span class="badge {{ 'correct' if w.healthy else ('none' if w.state == 'not started' else ('not_a_plate' if w.state == 'overloaded' else 'wrong')) }}">{{ w.state }}</span>{% if w.healthy and w.busy %} <span class="badge not_a_plate">busy</span>{% endif %}</td>
+      {% if w.load_percent is not none %}
+      <td class="num {{ 'bad' if w.load_percent >= overloaded_percent else ('warn' if w.busy else '') }}">{{ '%.0f' % w.load_percent }}%</td>
+      <td><meter min="0" max="100" low="{{ busy_percent }}" high="{{ overloaded_percent }}" optimum="0" value="{{ [w.load_percent, 100] | min }}"></meter></td>
+      {% else %}<td colspan="2"><span class="stat">{{ 'not reported' if w.running else '–' }}</span></td>{% endif %}
+      <td class="num">{% if w.memory_percent is not none %}{{ '%.0f' % w.memory_percent }}%{% else %}<span class="stat">–</span>{% endif %}</td>
+      <td class="cams">{% for c in w.cameras %}<a href="/camera/{{ c.camera_id }}">{{ c.name }}</a>{% if c.pinned %} <span class="stat">(pinned)</span>{% endif %}{% if not loop.last %}, {% endif %}{% else %}<span class="stat">none</span>{% endfor %}{% if w.cameras and not w.running %} <span class="stat">· not being read</span>{% endif %}</td>
+      <td class="{{ 'bad' if w.state == 'stopped' else '' }}">{{ when(a.last_seen_at) }}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% endif %}
+  <p class="note">A worker is running while it has been heard from in the last {{ live_min }} minutes; it sends a heartbeat every minute. Load is its host's 5-minute load average as a share of its CPUs: 100% is every CPU busy, and from {{ '%.0f' % overloaded_percent }}% it is overloaded. A worker is also not healthy when its own self-check fails or under a tenth of its memory is free, and the workers are not healthy while a camera waits for one. Cameras any worker may run are shared out evenly among the running workers.</p>
+</section>
+{% endif %}
 
 <section class="card">
   <h2>Requests <span class="stat">· last {{ window_min }} minutes</span></h2>
@@ -108,7 +157,6 @@
 </section>
 {% endif %}
 
-<div class="pair">
 <section class="card">
   <h2>Cameras</h2>
   {% if not ingest.cameras %}<div class="empty">No cameras yet.</div>{% else %}
@@ -123,31 +171,16 @@
     </tr>
     {% endfor %}
   </table></div>
+  <p class="note">A camera is late after {{ stale_min }} minutes without a heartbeat from the worker that runs it. A disabled camera is not expected to report.</p>
   {% endif %}
 </section>
-
-<section class="card">
-  <h2>Edge agents</h2>
-  {% if not ingest.agents %}<div class="empty">No agents yet.</div>{% else %}
-  <div class="scroll"><table>
-    <tr><th>agent</th><th>version</th><th>last heartbeat</th><th>self-check</th></tr>
-    {% for a in ingest.agents %}
-    {% set r = a.report %}
-    <tr><td>{% if r %}<a href="#agent-{{ a.agent_id }}">{{ a.name or a.agent_id }}</a>{% else %}{{ a.name or a.agent_id }}{% endif %}</td><td class="mono">{{ a.version or '–' }}</td><td class="{{ 'bad' if a.late else '' }}">{{ when(a.last_seen_at) }}{% if a.late %} · late{% endif %}</td>
-      <td class="{{ 'bad' if r and r.status == 'failing' else '' }}">{% if not r %}<span class="stat">not reported</span>{% else %}{{ r.status }}{% if a.report_late %} <span class="stat">(stale)</span>{% endif %}{% endif %}</td></tr>
-    {% endfor %}
-  </table></div>
-  {% endif %}
-  <p class="note">An edge sends a heartbeat every minute; one is late after {{ stale_min }} minutes without. A disabled camera is not expected to report. The self-check is the edge watchdog's last verdict, from the health report its heartbeat carries; an edge older than that report sends none.</p>
-</section>
-</div>
 
 {% for a in ingest.agents if a.report %}
 {% set r = a.report %}{% set h = r.host %}
 <section class="card" id="agent-{{ a.agent_id }}">
   <h2>Edge {{ a.name or a.agent_id }} <span class="stat">· reported {{ when(a.report_at) }}{% if a.report_late %} · stale{% endif %} · {{ h.platform or 'unknown host' }}{% if h.python %} · Python {{ h.python }}{% endif %}</span></h2>
   <section class="hero">
-    <div><div class="n {{ 'bad' if r.status == 'failing' else ('ok' if r.status == 'ok' else '') }}">{{ r.status }}</div><div class="k">watchdog self-check</div></div>
+    <div><div class="n {{ 'bad' if r.status == 'failing' else ('ok' if r.status == 'ok' else '') }}">{{ r.status }}</div><div class="k">watchdog self-check{% if a.report_late %} · stale{% endif %}</div></div>
     <div><div class="n">{{ duration(r.uptime_s) }}</div><div class="k">agent up</div></div>
     <div><div class="n">{% if h.process_cpu_percent is not none %}{{ '%.0f' % h.process_cpu_percent }}%{% else %}–{% endif %}</div><div class="k">agent CPU, of one core{% if h.load %} · load {{ '%.2f' % h.load[0] }} on {{ h.cpus }}{% endif %}</div></div>
     <div><div class="n {{ 'warn' if h.memory_available_mb is not none and h.memory_total_mb and h.memory_available_mb < h.memory_total_mb * 0.1 else '' }}">{% if h.memory_available_mb is not none %}{{ mb(h.memory_available_mb) }}{% else %}–{% endif %}</div><div class="k">memory free{% if h.memory_total_mb %} of {{ mb(h.memory_total_mb) }}{% endif %}{% if h.process_memory_mb is not none %} · agent {{ mb(h.process_memory_mb) }}{% endif %}</div></div>
