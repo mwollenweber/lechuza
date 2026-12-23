@@ -188,7 +188,8 @@ at its end.
   and Project NOLA; `api/templates/about.html`; the counts are kept for
   5 minutes or until a change is made through the pages, and a line the
   database contradicts is left off, see `api/about.py`), the navigation page at
-  `/` for signed-in accounts, timeline (vehicles / faces filter; unlabeled, all
+  `/` for signed-in accounts, timeline (a filter card narrows it to license
+  plates, faces or police and to chosen cameras; unlabeled, all
   and hidden views; vehicle cards have a Hide button that adds the
   plate's ignore rule), search, plate
   page with hide / hot-list / error rules, camera pages (timeline, plates

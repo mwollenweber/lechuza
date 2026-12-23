@@ -301,7 +301,7 @@ def _one_page(
 def _pickers(request: Request, session: Session, kind: str) -> dict[str, object]:
     """Who a face can be attached to; only an admin's cards have that dropdown."""
     user = users.current_user(request)
-    if kind in ("vehicle", "police") or user is None or user.role != "admin":
+    if kind in ("vehicle", "plate", "police") or user is None or user.role != "admin":
         return {}
     return {
         "identities": [i.identity for i in queries.identities(session)],
@@ -318,14 +318,14 @@ class _View:
     who: str
     """On the police view, a key of ``queries.POLICE_GROUPS``; empty for all and on other views."""
     picked: tuple[str, ...]
-    """The cameras the police view is narrowed to; empty for every camera."""
+    """The cameras the view is narrowed to; empty for every camera."""
     rows: list[Event]
     """One more than a page when there is an older page."""
     start: Event | None
 
     @property
     def narrowing(self) -> str:
-        """The police view's narrowing as a link writes it: ``&who=people&cam=front-gate``."""
+        """The narrowing beyond ``kind`` as a link writes it: ``&who=people&cam=front-gate``."""
         pairs = ([("who", self.who)] if self.who else []) + [("cam", c) for c in self.picked]
         return f"&{urlencode(pairs)}" if pairs else ""
 
@@ -341,12 +341,12 @@ def _timeline(  # pylint: disable=too-many-arguments
     who: str = "",
     cams: Sequence[str] = (),
 ) -> _View:
-    """A timeline view's rows, with ``show``, ``kind`` and the police narrowing as understood.
+    """A timeline view's rows, with ``show``, ``kind`` and the narrowing as understood.
 
-    ``who`` and ``cams`` narrow the police view only, to vehicles, to
-    plates or to people and to a set of cameras; any other view ignores them, as does a
-    camera's own page the cameras. A camera that is not listed is dropped
-    from ``cams``. See ``queries.timeline`` for what each view lists.
+    ``who`` narrows the police view only, to vehicles, to plates or to
+    people; any other view ignores it. ``cams`` narrows any view to a set
+    of cameras, except a camera's own page. A camera that is not listed is
+    dropped from ``cams``. See ``queries.timeline`` for what each view lists.
     """
     if show == "hidden":
         users.require_user(request)
@@ -355,7 +355,7 @@ def _timeline(  # pylint: disable=too-many-arguments
     kind = kind if kind in queries.TIMELINE_KINDS else ""
     who = who if kind == "police" and who in queries.POLICE_GROUPS else ""
     picked: tuple[str, ...] = ()
-    if kind == "police" and camera_id is None and cams:
+    if camera_id is None and cams:
         asked = set(cams)
         listed = [c.id for c in queries.cameras(session) if c.id in asked]
         picked = tuple(listed[: queries.MAX_TIMELINE_CAMERAS])
@@ -385,6 +385,10 @@ def license_text() -> PlainTextResponse:
     return PlainTextResponse(text)
 
 
+_TITLES = {"person": "Faces", "vehicle": "Vehicles", "plate": "License plates", "police": "Police"}
+"""The timeline's title by ``kind``."""
+
+
 @router.get("/timeline", response_class=HTMLResponse)
 def timeline(  # pylint: disable=too-many-arguments
     request: Request,
@@ -397,11 +401,12 @@ def timeline(  # pylint: disable=too-many-arguments
     cam: list[str] = Query(default_factory=list),  # noqa: B008
     session: Session = Depends(get_session),  # noqa: B008
 ) -> HTMLResponse:
-    """A page of events newest first, with verdict buttons; ``kind`` narrows to vehicles or people.
+    """A page of events newest first, with verdict buttons.
 
-    ``after`` is the last event of the page before this one. On the police
-    view, ``who`` is ``vehicles``, ``plates`` or ``people`` and each ``cam`` a
-    camera to keep: ``/timeline?kind=police&who=people&cam=front-gate&cam=side``.
+    ``kind`` narrows to license plates, faces or police (``queries.TIMELINE_KINDS``)
+    and each ``cam`` to a camera to keep: ``/timeline?kind=plate&cam=front-gate&cam=side``.
+    On the police view, ``who`` is ``vehicles``, ``plates`` or ``people``.
+    ``after`` is the last event of the page before this one.
     """
     if camera and not _CAMERA.match(camera):
         raise HTTPException(400)
@@ -426,7 +431,7 @@ def timeline(  # pylint: disable=too-many-arguments
         request,
         session,
         "timeline.html",
-        title={"person": "Faces", "vehicle": "Vehicles", "police": "Police"}.get(kind, "Timeline"),
+        title=_TITLES.get(kind, "Timeline"),
         camera=camera or None,
         show=view.show,
         kind=kind,

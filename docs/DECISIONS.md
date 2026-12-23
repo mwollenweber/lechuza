@@ -2579,6 +2579,31 @@ The owner asked that Ring cameras could be added.
   messages). Nobody has signed in to a Ring account with it yet. The
   shape of Ring's messages is the part most likely to need a fix.
 
+## 2026-12-22 Every timeline narrows the way the police one does
+
+The owner asked for camera, face, police and license plate filters on the
+main timeline, like the ones the police timeline had.
+
+- **One card on every timeline.** The card that narrowed the police view
+  is now on the main timeline and on a camera's page: a Show toggle
+  (Everything, License plates, Faces, Police) and the camera checkboxes.
+  Choosing Police adds the police toggle (All, Vehicles, Plates, People)
+  under it. The header keeps all, unlabeled and hidden; its everything,
+  vehicles, faces and police links moved into the card, so there is one
+  place to narrow from. Still links and a plain form, no script. Where
+  there are no cameras to pick (a camera's own page, or a site with one
+  camera) nothing is submitted and the card is not a form, so a
+  visitor's camera page still has none.
+- **`cam=` narrows any view**, not only the police one, and is kept by
+  the toggles, the view links, the older page and an admin's forms. A
+  camera's own page has no cameras to pick, as before.
+- **License plates is `kind=plate`**: the sightings with a plate read.
+  `kind=vehicle` is those and the police vehicles seen without a plate,
+  which belong under Police; no page links to it now, and an old link
+  still works. The about page's Plates tile goes to `kind=plate`.
+- **Analytics** is sent `kind=plate` like the other kinds, since it is a
+  value `api/analytics.py` lists; `cam=` and `who=` are still not sent.
+
 ## 2026-12-22 The health page answers "are the edge workers healthy?" and offers a new one
 
 The owner asked that the health page make it clear whether the edge
@@ -2621,7 +2646,8 @@ worker to take some of the load.
   by pinned cameras is not helped by another worker.
 - **A worker added and never started** is shown as "not started" and is
   not a problem of its own, or the page would stay red until the box is
-  up. It is one when enabled cameras are pinned to it: nothing reads them. The `default` agent an API given `LECHUZA_AGENT_KEY` makes at
+  up. It is one when enabled cameras are pinned to it: nothing reads
+  them. The `default` agent an API given `LECHUZA_AGENT_KEY` makes at
   startup is one such until an edge uses that key.
 - **Workers are shown by id**, as on `/edge`, not by the name they report:
   that comes from the settings document they all share, so every worker

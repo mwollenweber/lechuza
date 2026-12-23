@@ -760,7 +760,7 @@ def test_the_police_view_tells_police_plates_from_lettering_and_lights(
             assert listed(http, f"{path}?kind=police&who=people") == set()
 
     page = html.unescape(anon.get("/timeline?kind=police&who=plates").text)
-    form = page.split('class="card police-filter"')[1].split("</form>")[0]
+    form = page.split('class="card timeline-filter"')[1].split("</form>")[0]
     assert 'href="/timeline?show=all&kind=police&who=plates" class="on"' in form
     assert 'href="/timeline?show=all&kind=police&who=vehicles" class=""' in form
 
