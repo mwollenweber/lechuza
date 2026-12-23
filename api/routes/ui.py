@@ -314,7 +314,7 @@ class _View:
     show: str
     kind: str
     who: str
-    """On the police view, ``vehicles`` or ``people``; empty for both, and on every other view."""
+    """On the police view, a key of ``queries.POLICE_GROUPS``; empty for all and on other views."""
     picked: tuple[str, ...]
     """The cameras the police view is narrowed to; empty for every camera."""
     rows: list[Event]
@@ -341,8 +341,8 @@ def _timeline(  # pylint: disable=too-many-arguments
 ) -> _View:
     """A timeline view's rows, with ``show``, ``kind`` and the police narrowing as understood.
 
-    ``who`` and ``cams`` narrow the police view only, to vehicles or to
-    people and to a set of cameras; any other view ignores them, as does a
+    ``who`` and ``cams`` narrow the police view only, to vehicles, to
+    plates or to people and to a set of cameras; any other view ignores them, as does a
     camera's own page the cameras. A camera that is not listed is dropped
     from ``cams``. See ``queries.timeline`` for what each view lists.
     """
@@ -351,7 +351,7 @@ def _timeline(  # pylint: disable=too-many-arguments
     elif show not in queries.TIMELINE_SHOWS:
         show = "all"
     kind = kind if kind in queries.TIMELINE_KINDS else ""
-    who = who if kind == "police" and who in queries.POLICE_SUBJECTS else ""
+    who = who if kind == "police" and who in queries.POLICE_GROUPS else ""
     picked: tuple[str, ...] = ()
     if kind == "police" and camera_id is None and cams:
         asked = set(cams)
@@ -398,8 +398,8 @@ def timeline(  # pylint: disable=too-many-arguments
     """A page of events newest first, with verdict buttons; ``kind`` narrows to vehicles or people.
 
     ``after`` is the last event of the page before this one. On the police
-    view, ``who`` is ``vehicles`` or ``people`` and each ``cam`` a camera to
-    keep: ``/timeline?kind=police&who=people&cam=front-gate&cam=side``.
+    view, ``who`` is ``vehicles``, ``plates`` or ``people`` and each ``cam`` a
+    camera to keep: ``/timeline?kind=police&who=people&cam=front-gate&cam=side``.
     """
     if camera and not _CAMERA.match(camera):
         raise HTTPException(400)

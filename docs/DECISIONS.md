@@ -2321,6 +2321,14 @@ cameras.
   each camera to keep. Both are links and a plain form, so the page needs
   no script for them, and neither is sent to Google Analytics, which
   keeps only the query values `api/analytics.py` lists.
+- **Police plates are apart from police vehicles.** `who=plates` is the
+  sightings judged police by the license plate (a State Police, public or
+  officer's plate, or one an admin tagged `police`), and `who=vehicles`
+  now only those judged by lettering or flashing lights seen on the
+  vehicle, with the look-alike verdicts of edges older than 2026-12-07.
+  The split is `PoliceMatch.reason`, so it is by sighting, not by car: the
+  edge stores a plate read and a police vehicle as two sightings, and a
+  marked car whose plate is also police can have one under each.
 - **The prohibition is repeated on every page**, under the header, after
   the license banner that states it first: law enforcement agencies, ICE
   and DHS, and surveillance companies, Project NOLA and Flock Safety among

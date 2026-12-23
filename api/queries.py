@@ -54,13 +54,18 @@ TIMELINE_KINDS = ("vehicle", "person", "police")
 
 ``police`` is every sighting with a police verdict: vehicles, officers and their faces."""
 
-POLICE_SUBJECTS: dict[str, tuple[str, ...]] = {
-    "vehicles": ("vehicle",),
-    "people": ("person", "face"),
+POLICE_GROUPS: dict[str, ColumnElement[bool]] = {
+    "vehicles": (PoliceMatch.subject == "vehicle")
+    & PoliceMatch.reason.not_in(police.PLATE_REASONS),
+    "plates": (PoliceMatch.subject == "vehicle") & PoliceMatch.reason.in_(police.PLATE_REASONS),
+    "people": PoliceMatch.subject.in_(("person", "face")),
 }
-"""What the police timeline can narrow to, with the ``PoliceMatch.subject`` values of each.
+"""What the police timeline can narrow to, with the verdicts of each; every verdict is in one.
 
-``people`` is the officers and the faces found on them."""
+``vehicles`` is the vehicle sightings judged by what was seen on the vehicle (lettering,
+lights, or on sightings from edges older than 2026-12-07 its looks), ``plates`` those judged
+by the license plate, and ``people`` the officers and the faces found on them. One car can
+have a sighting in each of the first two; see ``police.PLATE_REASONS``."""
 
 MAX_TIMELINE_CAMERAS = 50
 """Most cameras one police timeline may be narrowed to."""
@@ -232,7 +237,7 @@ def timeline(  # pylint: disable=too-many-arguments
 ) -> list[Event]:
     """One page of a timeline view, newest first: ``all``, ``unlabeled`` or ``hidden``.
 
-    ``who`` narrows the police view to one of ``POLICE_SUBJECTS``, and
+    ``who`` narrows the police view to one of ``POLICE_GROUPS``, and
     ``camera_ids`` narrows any view to those cameras; an empty one is every camera.
 
     ``all`` is every sighting, verified or not, except hidden plates and faces,
@@ -249,8 +254,8 @@ def timeline(  # pylint: disable=too-many-arguments
         stmt = stmt.where(Event.camera_id.in_(camera_ids))
     if kind == "police":
         judged = select(1).select_from(PoliceMatch).where(PoliceMatch.event_id == Event.id)
-        if who in POLICE_SUBJECTS:
-            judged = judged.where(PoliceMatch.subject.in_(POLICE_SUBJECTS[who]))
+        if who in POLICE_GROUPS:
+            judged = judged.where(POLICE_GROUPS[who])
         stmt = stmt.where(exists(judged))
     elif kind in TIMELINE_KINDS:
         stmt = stmt.where(Event.kind == kind)
