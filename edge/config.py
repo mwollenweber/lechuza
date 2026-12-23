@@ -438,7 +438,8 @@ class PersonLooksConfig(BaseModel):
     Off by default. When on, the agent needs the pinned image encoder on
     disk (``edge fetch-models``; the encoder is ``police.appearance.model``
     under ``police.appearance.models_dir``) and one head per look. The
-    heads are zero-shot and were not measured on this site's cameras.
+    shipped heads are trained on press photographs and were not measured
+    on this site's cameras.
     """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
@@ -447,8 +448,9 @@ class PersonLooksConfig(BaseModel):
     decide: bool = False
     """True lets a matched look make a person police without any lettering.
     False, the default, records the looks on a person the lettering made
-    police and nothing more, as ``police.appearance`` does for vehicles: the
-    shipped uniform head scored a plain navy rectangle 0.89."""
+    police and nothing more, as ``police.appearance`` does for vehicles: about
+    one civilian crop in a hundred of the photographs held out reached the
+    threshold for each look, and a camera sees many more civilians than officers."""
     heads_dir: Path | None = None
     """Where the heads from ``scripts/police_head.py`` are; ``None`` is the shipped ones."""
     threshold: float = Field(default=0.9, gt=0, lt=1)

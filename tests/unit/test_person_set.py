@@ -1,0 +1,214 @@
+"""Tests for scripts/person_set.py: cutting people out of photos, contact sheets, labels."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+
+from scripts import person_set
+from vision.image import Frame
+from vision.objects import ObjectDetector, RawObject
+
+
+class _Backend:
+    """Finds the same objects in every photo."""
+
+    def __init__(self, objects: list[RawObject]) -> None:
+        self.objects = objects
+
+    def predict(self, frame: Frame) -> list[RawObject]:
+        assert frame.size
+        return self.objects
+
+
+def _photo(path: Path, width: int = 400, height: int = 300) -> None:
+    image = np.zeros((height, width, 3), np.uint8)
+    image[:, : width // 2] = (0, 0, 255)
+    cv2.imwrite(str(path), image)
+
+
+def _row(crop: str, photo: str, width: int, height: int, confidence: float = 0.9) -> dict:
+    return {
+        "crop": crop,
+        "photo": photo,
+        "box": [0, 0, width, height],
+        "frame": [1000, 1000],
+        "confidence": confidence,
+    }
+
+
+def test_cut_photos_keeps_people_large_enough_and_names_them_by_detection(tmp_path: Path) -> None:
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    _photo(photos / "b.jpg")
+    _photo(photos / "a.png")
+    (photos / "broken.jpg").write_bytes(b"not a picture")
+    (photos / "notes.txt").write_text("ignored")
+    detector = ObjectDetector(
+        _Backend(
+            [
+                RawObject("car", 0.9, 0, 0, 300, 200),
+                RawObject("person", 0.9, 10, 20, 110, 220),
+                RawObject("person", 0.9, 200, 20, 240, 220),  # 40 px wide: too narrow
+                RawObject("person", 0.3, 10, 20, 110, 220),  # the detector is not sure
+            ]
+        )
+    )
+    found = person_set.photos_in(photos)
+    assert [p.name for p in found] == ["a.png", "b.jpg", "broken.jpg"]
+
+    rows = person_set.cut_photos(found, tmp_path / "set", detector, min_px=64)
+
+    assert [row["crop"] for row in rows] == ["a_01.jpg", "b_01.jpg"]
+    assert rows[0] == {
+        "crop": "a_01.jpg",
+        "photo": "a",
+        "box": [10, 20, 110, 220],
+        "frame": [400, 300],
+        "confidence": 0.9,
+    }
+    crop = cv2.imread(str(tmp_path / "set" / "crops" / "a_01.jpg"))
+    assert crop.shape == (200, 100, 3)
+
+
+def test_load_photo_shrinks_a_photo_larger_than_the_main_stream(tmp_path: Path) -> None:
+    _photo(tmp_path / "big.jpg", width=5120, height=1280)
+    _photo(tmp_path / "small.jpg")
+    big = person_set.load_photo(tmp_path / "big.jpg")
+    small = person_set.load_photo(tmp_path / "small.jpg")
+    assert big is not None
+    assert small is not None
+    assert big.shape[:2] == (640, 2560)
+    assert small.shape[:2] == (300, 400)
+    assert person_set.load_photo(tmp_path / "missing.jpg") is None
+
+
+def test_choose_keeps_the_largest_usable_people_of_each_photo_together() -> None:
+    rows = [
+        _row("a_00.jpg", "a", 100, 200),
+        _row("a_01.jpg", "a", 200, 400),
+        _row("a_02.jpg", "a", 150, 300),
+        _row("a_03.jpg", "a", 300, 310),  # wider than a person: a fragment
+        _row("b_00.jpg", "b", 70, 300),  # too narrow to judge
+        _row("b_01.jpg", "b", 100, 300, confidence=0.5),  # the detector was not sure
+        _row("c_00.jpg", "c", 100, 300),
+    ]
+    pick = {"per_photo": 2, "min_width": 80, "min_aspect": 1.2, "min_confidence": 0.6}
+
+    chosen = person_set.choose(rows, **pick)
+
+    assert sorted(chosen) == ["a_01.jpg", "a_02.jpg", "c_00.jpg"]
+    assert abs(chosen.index("a_01.jpg") - chosen.index("a_02.jpg")) == 1  # one photo, side by side
+    assert chosen.index("a_01.jpg") < chosen.index("a_02.jpg")  # the largest first
+    assert person_set.choose(list(reversed(rows)), **pick) == chosen  # the order is fixed
+
+
+def test_cells_are_tagged_by_row_and_column() -> None:
+    assert [person_set.cell_tag(place) for place in (0, 11, 12, 59)] == ["1a", "1l", "2a", "5l"]
+
+
+def test_sheets_lay_the_crops_out_and_record_where_each_one_is(tmp_path: Path) -> None:
+    root = tmp_path / "set"
+    (root / "crops").mkdir(parents=True)
+    rows = []
+    for number in range(61):
+        name = f"p{number:02d}_00.jpg"
+        cv2.imwrite(str(root / "crops" / name), np.full((300, 120, 3), number, np.uint8))
+        rows.append(_row(name, f"p{number:02d}", 120, 300))
+    person_set.write_jsonl(root / "crops.jsonl", rows)
+
+    assert person_set.main(["sheets", "--set", str(root)]) == 0
+
+    index = json.loads((root / "sheets" / "sheets.json").read_text())
+    assert [entry["sheet"] for entry in index] == ["sheet-000", "sheet-001"]
+    assert [len(entry["crops"]) for entry in index] == [60, 1]
+    assert sorted(name for entry in index for name in entry["crops"]) == [r["crop"] for r in rows]
+    sheet = cv2.imread(str(root / "sheets" / "sheet-000.jpg"))
+    assert sheet.shape == (5 * 256, 12 * 133, 3)
+
+
+def test_labels_are_collected_and_a_disagreement_becomes_unusable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "set"
+    (root / "sheets").mkdir(parents=True)
+    crops = [f"p_{n:02d}.jpg" for n in range(60)]
+    last = ["q_00.jpg", "q_01.jpg"]
+    (root / "sheets" / "sheets.json").write_text(
+        json.dumps([{"sheet": "sheet-000", "crops": crops}, {"sheet": "sheet-001", "crops": last}])
+    )
+    first = tmp_path / "first.json"
+    first.write_text(
+        json.dumps(
+            {
+                "sheet-000": ["TUJCX" + "C" * 7, *["C" * 12] * 4],
+                "sheet-001": ["TC" + "." * 10, *["." * 12] * 4],
+            }
+        )
+    )
+    second = tmp_path / "second.json"
+    second.write_text(json.dumps({"sheet-000": ["TTJCX" + "C" * 7, *["C" * 12] * 4]}))
+
+    assert person_set.main(["labels", "--set", str(root), str(first), str(second)]) == 0
+
+    labels = {row["crop"]: row["label"] for row in person_set.read_jsonl(root / "labels.jsonl")}
+    assert len(labels) == 62
+    assert [labels[name] for name in crops[:5]] == ["T", "X", "J", "C", "X"]  # U against T: X
+    assert [labels[name] for name in last] == ["T", "C"]
+    report = capsys.readouterr().err
+    assert "labelled twice: 60, agreeing 59 (98.3%)" in report
+    assert "T/U 1" in report
+
+
+def test_crops_named_unusable_become_x_whatever_the_sheets_say(tmp_path: Path) -> None:
+    root = tmp_path / "set"
+    (root / "sheets").mkdir(parents=True)
+    crops = ["p_00.jpg", "p_01.jpg", "p_02.jpg"]
+    (root / "sheets" / "sheets.json").write_text(
+        json.dumps([{"sheet": "sheet-000", "crops": crops}])
+    )
+    rows = tmp_path / "rows.json"
+    rows.write_text(json.dumps({"sheet-000": ["JCT" + "." * 9, *["." * 12] * 4]}))
+    audit = tmp_path / "audit.txt"
+    audit.write_text("# a cycling jersey, not plain clothes\np_00.jpg\n\np_02.jpg  # two people\n")
+
+    assert person_set.main(["labels", "--set", str(root), str(rows), "--unusable", str(audit)]) == 0
+
+    labels = {row["crop"]: row["label"] for row in person_set.read_jsonl(root / "labels.jsonl")}
+    assert labels == {"p_00.jpg": "X", "p_01.jpg": "C", "p_02.jpg": "X"}
+    audit.write_text("p_09.jpg\n")
+    with pytest.raises(SystemExit, match=r"p_09\.jpg is not a labelled crop"):
+        person_set.main(["labels", "--set", str(root), str(rows), "--unusable", str(audit)])
+
+
+@pytest.mark.parametrize(
+    ("rows", "message"),
+    [
+        (["C" * 12] * 4, "expected 5 strings of 12"),
+        (["C" * 11, *["C" * 12] * 4], "expected 5 strings of 12"),
+        (["CCQ" + "." * 9, *["." * 12] * 4], "letters must be one of"),
+        (
+            ["CC.C" + "." * 8, *["." * 12] * 4],
+            "letters must be one of",
+        ),  # a letter on an empty cell
+        (["C." + "." * 10, *["." * 12] * 4], "letters must be one of"),  # a filled cell left empty
+    ],
+)
+def test_malformed_rows_are_refused(rows: list[str], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        person_set.cell_letters("sheet-000", rows, cells=2)
+
+
+def test_labels_for_a_sheet_that_does_not_exist_stop_the_run(tmp_path: Path) -> None:
+    root = tmp_path / "set"
+    (root / "sheets").mkdir(parents=True)
+    (root / "sheets" / "sheets.json").write_text(json.dumps([{"sheet": "sheet-000", "crops": []}]))
+    rows = tmp_path / "rows.json"
+    rows.write_text(json.dumps({"sheet-007": ["." * 12] * 5}))
+    with pytest.raises(SystemExit, match="no sheet named sheet-007"):
+        person_set.main(["labels", "--set", str(root), str(rows)])
+    assert not (root / "labels.jsonl").exists()

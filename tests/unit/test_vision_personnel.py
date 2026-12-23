@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 from numpy.typing import NDArray
 
 from vision.alpr import Box
-from vision.appearance import EMBEDDING_DIM, LinearHead
+from vision.appearance import DEFAULT_MODEL, EMBEDDING_DIM, LinearHead
 from vision.objects import ObjectDetection
 from vision.personnel import (
     LOOKS,
@@ -167,6 +168,29 @@ def test_every_look_needs_a_head_for_the_encoder_in_use(tmp_path: Path) -> None:
     for look in LOOKS:
         _head(0).save(tmp_path / f"personnel-{look}-m.npz")
     assert set(load_looks_heads("m", tmp_path)) == set(LOOKS)
+
+
+def test_the_shipped_heads_are_trained_and_say_how_they_were_measured() -> None:
+    heads = load_looks_heads(DEFAULT_MODEL)
+    assert set(heads) == set(LOOKS)
+    for look, head in heads.items():
+        meta: dict[str, Any] = dict(head.meta)
+        assert head.model == DEFAULT_MODEL
+        assert head.kind == "trained"
+        assert head.weight.shape == (EMBEDDING_DIM,)
+        assert meta["subject"] == look
+        # The edge scores the badge on the torso and the others on the whole person.
+        assert meta["region"] == ("torso" if look == "badge" else "whole")
+        assert meta["labels"]["other"] == "C"
+        assert meta["police_crops"] >= 300
+        assert meta["other_crops"] >= 1000
+        held = meta["held_out"]
+        assert held["threshold"] == 0.9
+        assert held["auc"] > 0.97
+        assert held["recall"] > 0.75
+        assert held["false_positives"] < 0.02
+        # With nothing to go on, a head leans against the look.
+        assert head.probability(np.zeros(EMBEDDING_DIM, dtype=np.float32)) < 0.5
 
 
 def _person(x: int, looks: dict[str, float] | None = None) -> PersonObservation:

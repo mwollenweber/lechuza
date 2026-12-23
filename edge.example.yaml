@@ -202,10 +202,10 @@ cameras:
         face_hold_s: 60        # a face waits this long at most for the verdict on the person it is on
         alert: true            # send each officer event to the channels under alerts:; on by default
         alert_cooldown_s: 600  # as police.alert_cooldown_s, counted separately from vehicles
-        looks:                 # uniform, tactical gear, badge: a CLIP encoder and one zero-shot head per look
+        looks:                 # uniform, tactical gear, badge: a CLIP encoder and one trained head per look
           enabled: false       # needs the encoder on disk first: `edge fetch-models --config edge.yaml`
           decide: false        # false: evidence beside lettering only. true: a matched look alone makes an officer
-          heads_dir: null      # heads named personnel-<look>-<model>.npz; null is the shipped zero-shot heads
+          heads_dir: null      # heads named personnel-<look>-<model>.npz; null is the shipped heads
           threshold: 0.9       # median crop probability at which a person shows a look
           min_samples: 3       # scored crops needed before a look can match
 
