@@ -140,6 +140,22 @@ def test_registry_disables_enables_and_onboards(
         agent.stop()
 
 
+def stop_uplink(agent: Agent) -> None:
+    """Stop a started agent's own uplink, so only the test tells the agent about its registry.
+
+    For an agent whose API does not answer. With heartbeats an hour apart, the uplink's
+    first failed heartbeat already means the registry will be too old by the next, so it
+    calls ``registry_lost(False)`` from its own thread. That can land after the test has
+    applied a registry, and then stops cameras the test expects: shared ones, or any
+    camera when the call began before the first registry was applied. On a worker that
+    runs for real, only the uplink reads and loses the registry, one after the other.
+    """
+    uplink = agent.uplink
+    assert uplink is not None
+    uplink.stop()
+    assert not uplink.is_alive()
+
+
 def test_heartbeat_reports_ui_cameras_while_they_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -147,8 +163,8 @@ def test_heartbeat_reports_ui_cameras_while_they_run(
     monkeypatch.setenv("SIDE_PASS", "p")
     monkeypatch.setenv("LECHUZA_AGENT_KEY", "k")
     factory = FakeCaptureFactory([FakeCapture(1, hang_after=True) for _ in range(4)])
-    # Nothing listens on port 9: the uplink's one heartbeat fails and the
-    # registry is applied by the test alone.
+    # Nothing listens on port 9, and the uplink is stopped below: the registry
+    # is applied by the test alone.
     api = ApiConfig(url="http://127.0.0.1:9", heartbeat_s=3600)
     agent = _agent(tmp_path, factory, api)
     assert agent.uplink is not None
@@ -176,6 +192,7 @@ def test_heartbeat_reports_ui_cameras_while_they_run(
         },
     }
     try:
+        stop_uplink(agent)
         assert reported() == ["front"]
         agent.apply_registry([side])
         assert reported() == ["front", "side"]
@@ -355,6 +372,7 @@ def test_an_edge_with_an_api_needs_no_cameras_in_its_file(
     )
     agent.start()
     try:
+        stop_uplink(agent)
         assert not agent.runners
         agent.apply_registry([SIDE])
         assert [r.config.id for r in agent.runners] == ["side"]

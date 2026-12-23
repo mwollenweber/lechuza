@@ -20,7 +20,7 @@ from edge.config import AgentConfig, ApiConfig, EdgeConfig, SlackAlertConfig
 from edge.logsetup import RedactingFilter, redact
 from edge.watchdog import HEALTH_FILE, HealthReport, write_health
 from tests.unit.fakes import FakeAdapter, FakeCapture, FakeCaptureFactory
-from tests.unit.test_registry import SIDE
+from tests.unit.test_registry import SIDE, stop_uplink
 
 HOOK = "https://hooks.slack.example/services/T0/B0/not-a-real-hook"
 
@@ -153,6 +153,7 @@ def test_a_cameras_sign_in_comes_with_it_and_a_new_one_restarts_it(worker_env: P
     agent = _remote_agent(worker_env, factory)
     agent.start()
     try:
+        stop_uplink(agent)
         assert not (worker_env / REGISTRY_FILE).exists()
         assert not agent.runners
         signed = {**SIDE, "credentials": {"SIDE_USER": "admin", "SIDE_PASS": "first-pass"}}
@@ -382,6 +383,7 @@ def test_the_cameras_another_worker_may_take_are_the_ones_stopped(worker_env: Pa
     agent = _remote_agent(worker_env, factory)
     agent.start()
     try:
+        stop_uplink(agent)  # or it takes the shared camera away again behind the test's back
         pinned = {**SIDE, "shared": False}
         other = {
             **SIDE,
