@@ -2852,3 +2852,53 @@ Not done: alerts. An edge that still lists ERO goes on alerting until it
 runs this version; the API cannot hold those back. The other three-letter
 words that decide alone (FBI, HSI, DEA, ATF, CBP) were not looked at;
 nothing was reported against them.
+
+## 2026-12-22 The health page answers "are the edge workers healthy?" and offers a new one
+
+The owner asked that the health page make it clear whether the edge
+workers are healthy; if so, how many are running, which cameras each is
+processing and at what percent load; if not, a button to provision a
+worker to take some of the load.
+
+- **One verdict, at the top** (`api.health.fleet`). The workers are
+  healthy when at least one is running, none has stopped, fails its
+  watchdog self-check or is overloaded, and no enabled camera waits for a
+  worker. Running is the rule that shares the cameras out
+  (`edgeconf.LIVE_S`, three minutes), not the page's five-minute "late".
+- **Percent load is the host's 5-minute load average over its CPUs**,
+  from the report each heartbeat already carries, so no edge change or
+  migration. 100% is every CPU busy. Overloaded is 90% or more, or under a
+  tenth of memory free; 70% is shown as busy and is still healthy. The
+  5-minute average rather than the 1-minute so that the verdict, and the
+  button, do not come and go with one busy minute. A report older than
+  five minutes is not held against a worker.
+- **The cameras listed are the API's own record** of who holds what
+  (`camera.agent_id`, else `camera.runner_id` while that worker runs),
+  the same rows the sharing works on. A shared camera nobody holds is
+  "being given to a worker" for three minutes after it was last read or
+  changed (`last_seen_at`, `updated_at`) while any worker runs, since
+  workers ask for cameras once a minute: a new camera, or a new worker
+  taking its share, does not turn the page red. After that, or at once
+  when no worker is running, it is waiting and is a problem.
+- **The button adds a worker; it does not start a computer.** Nothing in
+  AWS reaches a worker: each is a box that calls in with its key. So the
+  button posts the next free id (`worker-N`) to `/edge/workers`, which
+  shows the key once and the three commands that start it. The id is
+  chosen when the page is drawn, so pressing twice or reloading the answer
+  adds one worker, not two. The page sends the form once (`data-once`), as
+  a browser that sent a double-click twice may show "already exists" in
+  place of the key. Starting cloud machines from the API was not done: it
+  would give the API's role the right to launch them and add a cost per
+  press.
+- **A new worker takes only cameras any worker may run.** The page says
+  how many those are and how many are pinned, since a worker overloaded
+  by pinned cameras is not helped by another worker.
+- **A worker added and never started** is shown as "not started" and is
+  not a problem of its own, or the page would stay red until the box is
+  up. It is one when enabled cameras are pinned to it: nothing reads
+  them. The `default` agent an API given `LECHUZA_AGENT_KEY` makes at
+  startup is one such until an edge uses that key.
+- **Workers are shown by id**, as on `/edge`, not by the name they report:
+  that comes from the settings document they all share, so every worker
+  would be "edge".
+- The "Edge agents" table is gone: its columns are in the workers table.

@@ -1,13 +1,15 @@
-"""Tests for the health page's request log and its lane counts: no database needed."""
+"""Tests for the health page's request log, lane counts and worker verdicts: no database needed."""
 
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from api import health
 from api.admission import BusyError, Lane
+from api.schemas import AgentHealthIn, HostHealthIn
 
 
 class Clock:
@@ -104,3 +106,103 @@ def test_a_lane_reports_its_load_and_what_it_refused() -> None:
         assert (load.busy, load.waiting, load.refused) == (0, 0, 1)
 
     asyncio.run(scenario())
+
+
+NOW = datetime(2026, 12, 22, 18, 0, tzinfo=UTC)
+
+
+def _agent(
+    *,
+    quiet_s: float | None = 20.0,
+    report: dict[str, object] | None = None,
+    report_age_s: float = 20.0,
+) -> health.AgentHealth:
+    """An agent last heard from ``quiet_s`` seconds ago (never, for ``None``)."""
+    seen = NOW - timedelta(seconds=quiet_s) if quiet_s is not None else None
+    return health.AgentHealth(
+        agent_id="worker-1",
+        version="0.1.0",
+        last_seen_at=seen,
+        late=seen is None or quiet_s > health.STALE_S,  # type: ignore[operator]
+        report=AgentHealthIn.model_validate(report) if report is not None else None,
+        report_at=NOW - timedelta(seconds=report_age_s) if report is not None else None,
+        report_late=report is not None and report_age_s > health.STALE_S,
+    )
+
+
+def _host(load: float, *, cpus: int = 4, free_mb: float = 6000) -> dict[str, object]:
+    host = {"cpus": cpus, "load": [9.9, load, 0.1], "memory_total_mb": 8000}
+    return {"host": {**host, "memory_available_mb": free_mb}, "status": "ok"}
+
+
+def test_load_is_the_five_minute_average_as_a_share_of_the_cpus() -> None:
+    assert health.load_percent(HostHealthIn(cpus=8, load=[4.0, 2.0, 1.0])) == pytest.approx(25.0)
+    assert health.load_percent(HostHealthIn(cpus=2, load=[3.0])) == pytest.approx(150.0)
+    # No load average: the agent's own CPU time, which is a share of one core.
+    assert health.load_percent(HostHealthIn(cpus=4, process_cpu_percent=180.0)) == pytest.approx(
+        45.0
+    )
+    assert health.load_percent(HostHealthIn(cpus=4)) is None
+    assert health.load_percent(HostHealthIn(load=[1.0, 1.0, 1.0])) is None
+    assert health.memory_percent(
+        HostHealthIn(memory_total_mb=8000, memory_available_mb=2000)
+    ) == pytest.approx(75.0)
+    assert health.memory_percent(HostHealthIn(memory_total_mb=8000)) is None
+
+
+def test_a_worker_is_healthy_until_it_stops_fails_or_is_overloaded() -> None:
+    fine = health.worker(_agent(report=_host(1.2)), [], NOW)
+    assert (fine.state, fine.problems, fine.running) == ("healthy", [], True)
+    assert fine.load_percent == pytest.approx(30.0)
+    assert fine.memory_percent == pytest.approx(25.0)
+    assert not fine.busy
+
+    busy = health.worker(_agent(report=_host(3.0)), [], NOW)
+    assert (busy.state, busy.busy) == ("healthy", True)
+
+    hot = health.worker(_agent(report=_host(3.8)), [], NOW)
+    assert hot.state == "overloaded"
+    assert hot.problems == ["worker-1 is at 95% load"]
+
+    full = health.worker(_agent(report=_host(0.4, free_mb=400)), [], NOW)
+    assert full.state == "overloaded"
+    assert full.problems == ["worker-1 has 5% of its memory free"]
+
+    failing = {**_host(3.8), "status": "failing", "problems": ["camera gate: no frames for 300s"]}
+    broken = health.worker(_agent(report=failing), [], NOW)
+    assert broken.state == "failing"
+    assert broken.problems == [
+        "worker-1's self-check is failing: camera gate: no frames for 300s",
+        "worker-1 is at 95% load",
+    ]
+
+    # Silent for longer than the cameras are left with it: stopped, whatever it last said.
+    gone = health.worker(_agent(quiet_s=health.LIVE_S + 1, report=_host(0.4)), [], NOW)
+    assert (gone.state, gone.running, gone.load_percent) == ("stopped", False, None)
+    assert gone.problems == ["worker-1 has not reported for 3m 1s"]
+
+    # Added and never started: shown, and not a problem of its own.
+    new = health.worker(_agent(quiet_s=None), [], NOW)
+    assert (new.state, new.running, new.problems) == ("not started", False, [])
+
+    # Unless cameras are pinned to it: no other worker may read them.
+    gate = health.WorkerCamera("gate", "Gate", pinned=True)
+    pinned = health.worker(_agent(quiet_s=None), [gate], NOW)
+    assert pinned.state == "not started"
+    assert pinned.problems == [
+        "worker-1 has not started, and 1 camera only it may run is not being read: Gate"
+    ]
+
+
+def test_a_worker_with_no_report_or_an_old_one_is_healthy_with_no_load() -> None:
+    silent = health.worker(_agent(), [], NOW)
+    assert (silent.state, silent.load_percent, silent.memory_percent) == ("healthy", None, None)
+    # A report that stopped arriving says nothing about now, overload included.
+    old = health.worker(_agent(report=_host(3.9), report_age_s=health.STALE_S + 1), [], NOW)
+    assert (old.state, old.load_percent) == ("healthy", None)
+
+
+def test_the_next_worker_id_is_one_nobody_has() -> None:
+    assert health.next_worker_id(set()) == "worker-1"
+    assert health.next_worker_id({"porch"}) == "worker-2"
+    assert health.next_worker_id({"porch", "worker-2", "worker-3"}) == "worker-4"

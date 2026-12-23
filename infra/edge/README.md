@@ -81,6 +81,14 @@ to S3 through presigned URLs.
    which lists each worker, when it was last heard from and how many
    cameras it runs.
 
+   The health page (`/health`) says whether the workers are healthy, and
+   for each its load and the cameras it is processing. When they are not
+   (one stopped, is overloaded or fails its self-check, or a camera waits
+   for a worker), its "Provision a new worker" button does step 1 with the
+   next free id (`worker-2`, `worker-3`, ...). The button adds the worker
+   and shows its key; the computer it runs on is still set up with steps
+   2 to 4.
+
    The other commands, also in that directory:
    - `./edge.sh restart` recreates the container, so a change to `.env`
      takes effect.
