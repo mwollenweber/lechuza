@@ -49,10 +49,13 @@ PAGE_SIZE = 25
 PAGE_SIZES = (25, 50, 100)
 """The page sizes a signed-in account may choose between."""
 
-TIMELINE_KINDS = ("vehicle", "person", "police")
+TIMELINE_KINDS = ("vehicle", "plate", "person", "police")
 """What a timeline can narrow to; any other ``kind`` lists everything.
 
-``police`` is every sighting with a police verdict: vehicles, officers and their faces."""
+``plate`` is every sighting with a license plate read. ``vehicle`` is those and the
+police vehicles seen without a plate; the pages no longer link to it, and older links do.
+``person`` is the faces, and ``police`` every sighting with a police verdict: vehicles,
+officers and their faces."""
 
 POLICE_GROUPS: dict[str, ColumnElement[bool]] = {
     "vehicles": (PoliceMatch.subject == "vehicle")
@@ -68,7 +71,7 @@ by the license plate, and ``people`` the officers and the faces found on them. O
 have a sighting in each of the first two; see ``police.PLATE_REASONS``."""
 
 MAX_TIMELINE_CAMERAS = 50
-"""Most cameras one police timeline may be narrowed to."""
+"""Most cameras one timeline may be narrowed to."""
 
 TIMELINE_SHOWS = ("all", "unlabeled", "hidden")
 """The timeline views; see ``timeline``."""
@@ -257,6 +260,8 @@ def timeline(  # pylint: disable=too-many-arguments
         if who in POLICE_GROUPS:
             judged = judged.where(POLICE_GROUPS[who])
         stmt = stmt.where(exists(judged))
+    elif kind == "plate":
+        stmt = stmt.where(PlateRead.event_id.is_not(None))
     elif kind in TIMELINE_KINDS:
         stmt = stmt.where(Event.kind == kind)
     if not not_police:
