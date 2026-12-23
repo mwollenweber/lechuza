@@ -23,8 +23,8 @@
     if (message && !confirm(message.replace('{n}', String(n)))) event.preventDefault();
   });
 
-  // A form marked data-once is sent once: the answer to a double-click's first
-  // press is shown nowhere, and for a new worker that answer holds its only key.
+  // A form marked data-once is sent once. A browser may send a double-click twice
+  // and show only the second answer; for a new worker the first holds its only key.
   document.addEventListener('submit', (event) => {
     const form = event.target;
     if (event.defaultPrevented || !('once' in form.dataset)) return;

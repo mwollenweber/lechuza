@@ -121,7 +121,6 @@ def _agent(
     seen = NOW - timedelta(seconds=quiet_s) if quiet_s is not None else None
     return health.AgentHealth(
         agent_id="worker-1",
-        name="porch",
         version="0.1.0",
         last_seen_at=seen,
         late=seen is None or quiet_s > health.STALE_S,  # type: ignore[operator]
@@ -163,24 +162,24 @@ def test_a_worker_is_healthy_until_it_stops_fails_or_is_overloaded() -> None:
 
     hot = health.worker(_agent(report=_host(3.8)), [], NOW)
     assert hot.state == "overloaded"
-    assert hot.problems == ["porch is at 95% load"]
+    assert hot.problems == ["worker-1 is at 95% load"]
 
     full = health.worker(_agent(report=_host(0.4, free_mb=400)), [], NOW)
     assert full.state == "overloaded"
-    assert full.problems == ["porch has 5% of its memory free"]
+    assert full.problems == ["worker-1 has 5% of its memory free"]
 
     failing = {**_host(3.8), "status": "failing", "problems": ["camera gate: no frames for 300s"]}
     broken = health.worker(_agent(report=failing), [], NOW)
     assert broken.state == "failing"
     assert broken.problems == [
-        "porch's self-check is failing: camera gate: no frames for 300s",
-        "porch is at 95% load",
+        "worker-1's self-check is failing: camera gate: no frames for 300s",
+        "worker-1 is at 95% load",
     ]
 
     # Silent for longer than the cameras are left with it: stopped, whatever it last said.
     gone = health.worker(_agent(quiet_s=health.LIVE_S + 1, report=_host(0.4)), [], NOW)
     assert (gone.state, gone.running, gone.load_percent) == ("stopped", False, None)
-    assert gone.problems == ["porch has not reported for 3m 1s"]
+    assert gone.problems == ["worker-1 has not reported for 3m 1s"]
 
     # Added and never started: shown, and not a problem of its own.
     new = health.worker(_agent(quiet_s=None), [], NOW)
@@ -191,7 +190,7 @@ def test_a_worker_is_healthy_until_it_stops_fails_or_is_overloaded() -> None:
     pinned = health.worker(_agent(quiet_s=None), [gate], NOW)
     assert pinned.state == "not started"
     assert pinned.problems == [
-        "porch has not started, and 1 camera only it may run is not being read: Gate"
+        "worker-1 has not started, and 1 camera only it may run is not being read: Gate"
     ]
 
 

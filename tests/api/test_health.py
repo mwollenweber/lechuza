@@ -90,7 +90,7 @@ def test_health_reports_requests_lanes_the_database_and_the_edge(
     assert text.count(" · late") == 1
     assert "Edge workers: not healthy" in text
     assert "<li>No worker is running</li>" in text
-    assert "<li>laptop has not reported for 30m" in text
+    assert "<li>default has not reported for 30m" in text
     assert "not being read" in text
 
     # A disabled camera is not expected to report, and is no worker's.
@@ -188,11 +188,11 @@ def test_health_shows_each_agents_report(
         assert agent.health_at is not None
     text = client.get("/health").text
     assert 'href="#agent-' in text
-    assert "Edge laptop" in text
+    assert "Edge default" in text
     # Its self-check and its memory make it unhealthy; its load, 1.2 on 8 CPUs, does not.
     assert "Edge workers: not healthy" in text
     assert "self-check is failing: camera front-gate: no frames for 300s</li>" in text
-    assert "<li>laptop has 6% of its memory free</li>" in text
+    assert "<li>default has 6% of its memory free</li>" in text
     assert '<td class="num ">15%</td>' in text
     assert '<span class="badge wrong">failing</span>' in text
     assert "camera front-gate: no frames for 300s" in text
@@ -205,7 +205,7 @@ def test_health_shows_each_agents_report(
     # A report the API cannot read is dropped; the heartbeat and the last report stand.
     bad = {**body, "health": {"status": "on fire"}}
     assert client.post("/v1/agent/heartbeat", json=bad, headers=agent_headers).status_code == 200
-    assert "Edge laptop" in client.get("/health").text
+    assert "Edge default" in client.get("/health").text
 
     # A report that stopped arriving is marked stale.
     old = datetime.now(tz=UTC) - timedelta(minutes=30)
@@ -406,3 +406,20 @@ def test_the_forms_that_show_a_new_key_are_sent_once(app: FastAPI, client: httpx
     _no_workers(app)
     for url in ("/health", "/edge"):
         assert '<form method="post" action="/edge/workers" data-once' in client.get(url).text
+
+
+def test_workers_that_report_the_same_name_are_told_apart(
+    app: FastAPI, client: httpx.Client
+) -> None:
+    _no_workers(app)
+    # Every worker runs on one settings document, so each reports its name: "edge".
+    for worker_id in ("home-mini", "worker-2"):
+        beat = {"agent": {"name": "edge"}, "cameras": [], "health": _report(3.9)}
+        headers = _worker(app, worker_id)
+        assert client.post("/v1/agent/heartbeat", json=beat, headers=headers).is_success
+    text = client.get("/health").text
+    for worker_id in ("home-mini", "worker-2"):
+        assert f"<li>{worker_id} is at 98% load</li>" in text
+        assert f'<a href="#agent-{worker_id}">{worker_id}</a>' in text
+        assert f"<h2>Edge {worker_id} <span" in text
+    assert "edge is at" not in text

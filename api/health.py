@@ -326,7 +326,8 @@ class AgentHealth:
     """One edge agent and how long ago it last reported."""
 
     agent_id: str
-    name: str
+    """What the pages call it. Not ``Agent.name``: that comes from the settings
+    document every worker shares, so workers mostly all report the same one."""
     version: str
     last_seen_at: datetime | None
     late: bool
@@ -427,9 +428,9 @@ def ingest(session: Session, *, now: datetime | None = None) -> Ingest:
         .order_by(Camera.id)
     )
     agents = session.execute(
-        select(
-            Agent.id, Agent.name, Agent.version, Agent.last_seen_at, Agent.health, Agent.health_at
-        ).order_by(Agent.id)
+        select(Agent.id, Agent.version, Agent.last_seen_at, Agent.health, Agent.health_at).order_by(
+            Agent.id
+        )
     )
     return Ingest(
         last_hour=int(last_hour),
@@ -442,7 +443,6 @@ def ingest(session: Session, *, now: datetime | None = None) -> Ingest:
         agents=[
             AgentHealth(
                 agent_id=str(i),
-                name=str(name),
                 version=str(version),
                 last_seen_at=seen,
                 late=_late(seen, now),
@@ -450,7 +450,7 @@ def ingest(session: Session, *, now: datetime | None = None) -> Ingest:
                 report_at=report_at,
                 report_late=report is not None and _late(report_at, now),
             )
-            for i, name, version, seen, report, report_at in agents
+            for i, version, seen, report, report_at in agents
         ],
         cameras=[
             CameraHealth(
@@ -600,7 +600,7 @@ def worker(agent: AgentHealth, cameras: list[WorkerCamera], now: datetime) -> Wo
 
     The first of those that applies is its state; ``problems`` lists every reason.
     """
-    name = agent.name or agent.agent_id
+    name = agent.agent_id
     report = agent.report if not agent.report_late else None
     load = load_percent(report.host) if report else None
     memory = memory_percent(report.host) if report else None

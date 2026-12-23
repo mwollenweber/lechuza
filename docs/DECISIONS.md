@@ -2611,10 +2611,11 @@ worker to take some of the load.
   button posts the next free id (`worker-N`) to `/edge/workers`, which
   shows the key once and the three commands that start it. The id is
   chosen when the page is drawn, so pressing twice or reloading the answer
-  adds one worker, not two. The page sends the form once (`data-once`), or
-  a double-click would show "already exists" in place of the key. Starting cloud machines from the API was not
-  done: it would give the API's role the right to launch them and add a
-  cost per press.
+  adds one worker, not two. The page sends the form once (`data-once`), as
+  a browser that sent a double-click twice may show "already exists" in
+  place of the key. Starting cloud machines from the API was not done: it
+  would give the API's role the right to launch them and add a cost per
+  press.
 - **A new worker takes only cameras any worker may run.** The page says
   how many those are and how many are pinned, since a worker overloaded
   by pinned cameras is not helped by another worker.
@@ -2622,4 +2623,7 @@ worker to take some of the load.
   not a problem of its own, or the page would stay red until the box is
   up. It is one when enabled cameras are pinned to it: nothing reads them. The `default` agent an API given `LECHUZA_AGENT_KEY` makes at
   startup is one such until an edge uses that key.
+- **Workers are shown by id**, as on `/edge`, not by the name they report:
+  that comes from the settings document they all share, so every worker
+  would be "edge".
 - The "Edge agents" table is gone: its columns are in the workers table.
