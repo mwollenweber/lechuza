@@ -183,6 +183,17 @@ def test_set_embeddings_are_computed_once_and_kept_in_the_set(tmp_path: Path) ->
         police_head.set_embeddings(embedder, tmp_path, ["missing_00.jpg"], MODEL)
 
 
+def test_a_crop_cut_again_under_the_same_name_is_embedded_again(tmp_path: Path) -> None:
+    _make_set(tmp_path, photos=1)
+    embedder = _ColourEmbedder()
+    name = "photo00_00.jpg"
+    red = police_head.set_embeddings(embedder, tmp_path, [name], MODEL)
+    _crop(tmp_path / "crops" / name, (220, 30, 30), seed=9)
+    blue = police_head.set_embeddings(embedder, tmp_path, [name], MODEL)
+    assert embedder.calls == 2
+    assert not np.allclose(red, blue)
+
+
 def test_a_head_trained_on_a_set_is_measured_calibrated_and_described(tmp_path: Path) -> None:
     first, second = tmp_path / "gear", tmp_path / "camera"
     _make_set(first)
@@ -298,6 +309,38 @@ def test_a_set_without_both_kinds_of_crop_is_refused(tmp_path: Path) -> None:
     (tmp_path / "labels.jsonl").write_text(json.dumps({"crop": "photo_00.jpg", "label": "C"}))
     with pytest.raises(SystemExit, match="labelled U and crops labelled C"):
         police_head.train_set_head(_args(tmp_path, look="uniform"), _ColourEmbedder())
+
+
+def test_a_set_with_none_of_the_looks_letters_is_refused_by_name(tmp_path: Path) -> None:
+    _make_set(tmp_path / "gear", photos=1)
+    (tmp_path / "gear" / "labels.jsonl").write_text(
+        json.dumps({"crop": "photo00_04.jpg", "label": "X"})
+    )
+    with pytest.raises(SystemExit, match="labelled T and crops labelled C"):
+        police_head.train_set_head(_args(tmp_path / "gear"), _ColourEmbedder())
+    # Beside a set that has them it adds nothing and does no harm.
+    _make_set(tmp_path / "camera")
+    both = [tmp_path / "gear", tmp_path / "camera"]
+    assert police_head.train_set_head(_args(*both), _ColourEmbedder()).meta["photos"] == 12
+
+
+def test_a_look_seen_in_one_photo_only_is_refused(tmp_path: Path) -> None:
+    # Held out, that photo leaves nothing to fit the look on.
+    _make_set(tmp_path)
+    rows = [json.loads(line) for line in (tmp_path / "labels.jsonl").read_text().splitlines()]
+    kept = [r for r in rows if r["label"] == "C" or r["crop"] == "photo00_00.jpg"]
+    (tmp_path / "labels.jsonl").write_text("".join(json.dumps(row) + "\n" for row in kept))
+    with pytest.raises(SystemExit, match="too few photos"):
+        police_head.train_set_head(_args(tmp_path), _ColourEmbedder())
+
+
+def test_a_head_that_ranks_the_look_below_the_rest_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_set(tmp_path)
+    monkeypatch.setattr(police_head, "calibrate", lambda *_: (-0.16, 0.0))
+    with pytest.raises(SystemExit, match="no head is written"):
+        police_head.train_set_head(_args(tmp_path), _ColourEmbedder())
 
 
 @pytest.mark.parametrize(

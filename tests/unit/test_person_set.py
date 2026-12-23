@@ -75,6 +75,17 @@ def test_cut_photos_keeps_people_large_enough_and_names_them_by_detection(tmp_pa
     assert crop.shape == (200, 100, 3)
 
 
+def test_two_photos_that_would_write_the_same_crops_are_refused(tmp_path: Path) -> None:
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    _photo(photos / "a.jpg")
+    _photo(photos / "A.png")
+    detector = ObjectDetector(_Backend([RawObject("person", 0.9, 10, 20, 110, 220)]))
+    with pytest.raises(ValueError, match="would write the same crops"):
+        person_set.cut_photos(person_set.photos_in(photos), tmp_path / "set", detector, min_px=64)
+    assert not (tmp_path / "set").exists()
+
+
 def test_load_photo_shrinks_a_photo_larger_than_the_main_stream(tmp_path: Path) -> None:
     _photo(tmp_path / "big.jpg", width=5120, height=1280)
     _photo(tmp_path / "small.jpg")
@@ -129,6 +140,41 @@ def test_sheets_lay_the_crops_out_and_record_where_each_one_is(tmp_path: Path) -
     assert sorted(name for entry in index for name in entry["crops"]) == [r["crop"] for r in rows]
     sheet = cv2.imread(str(root / "sheets" / "sheet-000.jpg"))
     assert sheet.shape == (5 * 256, 12 * 133, 3)
+
+
+def test_sheets_that_would_come_out_differently_are_not_laid_over_the_old_ones(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "set"
+    (root / "crops").mkdir(parents=True)
+    rows = []
+    for name in ("a", "b", "c"):
+        cv2.imwrite(str(root / "crops" / f"{name}_00.jpg"), np.full((300, 120, 3), 9, np.uint8))
+        rows.append(_row(f"{name}_00.jpg", name, 120, 300))
+    person_set.write_jsonl(root / "crops.jsonl", rows[:2])
+    lay_out = ["sheets", "--set", str(root)]
+    assert person_set.main(lay_out) == 0
+    record = root / "sheets" / "sheets.json"
+    before = record.read_text()
+    assert person_set.main(lay_out) == 0  # the same crops in the same cells
+    assert record.read_text() == before
+
+    person_set.write_jsonl(root / "crops.jsonl", rows)
+    with pytest.raises(SystemExit, match="would land on other crops"):
+        person_set.main(lay_out)
+    assert record.read_text() == before
+
+    assert person_set.main([*lay_out, "--replace"]) == 0
+    assert len(json.loads(record.read_text())[0]["crops"]) == 3
+
+
+def test_an_unreadable_crop_stops_the_sheets_by_name(tmp_path: Path) -> None:
+    (tmp_path / "crops").mkdir()
+    (tmp_path / "crops" / "a_00.jpg").write_bytes(b"not a picture")
+    person_set.write_jsonl(tmp_path / "crops.jsonl", [_row("a_00.jpg", "a", 120, 300)])
+    with pytest.raises(SystemExit, match=r"unreadable crop .*a_00\.jpg"):
+        person_set.main(["sheets", "--set", str(tmp_path)])
+    assert not (tmp_path / "sheets" / "sheets.json").exists()
 
 
 def test_labels_are_collected_and_a_disagreement_becomes_unusable(

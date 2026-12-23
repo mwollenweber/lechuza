@@ -52,8 +52,9 @@ Two ways to make one, both written as the same ``.npz`` the edge loads:
     What that leaves at 0.9, the threshold the edge applies, is printed and
     kept in the head's metadata. Every crop is also learned from shrunk to
     128 and to 64 pixels wide and compressed, as a distant camera gives
-    it. Embeddings are kept in the set directory, so a second run does not
-    encode the crops again.
+    it. Embeddings are kept in the set directory under a hash of the crop's
+    file, so a second run encodes only the crops that are new or changed.
+    A set with too few photos to hold a fifth out is refused.
 """
 
 from __future__ import annotations
@@ -362,24 +363,32 @@ def set_embeddings(
         chest: Embed the torso of the crop, as the edge does for the badge.
     """
     cache = root / f"embeddings-{model}.npz"
+    # By the file's content, not its name: cutting the set again can put another picture there.
     known: dict[str, NDArray[np.float32]] = {}
     if cache.is_file():
         with np.load(cache) as data:
             known = dict(zip((str(n) for n in data["names"]), data["vectors"], strict=True))
     view = f"{'torso' if chest else 'whole'}@{width}"
-    missing = [name for name in names if f"{view}:{name}" not in known]
-    for name in missing:
+    keys: list[str] = []
+    for name in names:
+        path = root / "crops" / name
+        if not path.is_file():
+            msg = f"unreadable crop {path}"
+            raise SystemExit(msg)
+        keys.append(f"{view}:{_sha256(path)}")
+    missing = {key: name for key, name in zip(keys, names, strict=True) if key not in known}
+    for key, name in missing.items():
         image = cv2.imread(str(root / "crops" / name))
         if image is None or image.size == 0:
             msg = f"unreadable crop {root / 'crops' / name}"
             raise SystemExit(msg)
         if width:
             image = shrunk(np.asarray(image, dtype=np.uint8), width)
-        known[f"{view}:{name}"] = embedder.embed(torso(image) if chest else image)
+        known[key] = embedder.embed(torso(image) if chest else image)
     if missing:
         kept = sorted(known)
         np.savez(cache, names=np.array(kept), vectors=np.stack([known[key] for key in kept]))
-    return np.stack([known[f"{view}:{name}"] for name in names])
+    return np.stack([known[key] for key in keys])
 
 
 def fold_of(groups: list[str], folds: int = FOLDS) -> NDArray[np.int64]:
@@ -410,11 +419,17 @@ def held_out_logits(
         groups: Per sample, what must be held out together (its photo).
         l2: Ridge strength.
         folds: How many ways the groups are split.
+
+    Raises:
+        ValueError: Without one of the folds, only one of the two labels is left.
     """
     held = fold_of(groups, folds)
     logits = [np.zeros(len(labels), dtype=np.float64) for _ in views]
     for fold in range(folds):
         test = held == fold
+        if len(set(labels[~test].tolist())) < 2:
+            msg = "too few photos: every crop of one kind is held out at once"
+            raise ValueError(msg)
         weight, bias = fit_logistic(
             np.vstack([view[~test] for view in views]), np.tile(labels[~test], len(views)), l2=l2
         )
@@ -465,21 +480,29 @@ def train_set_head(args: argparse.Namespace, embedder: ImageEmbedder | None = No
         embedder = ClipImageEmbedder(MODELS[args.model], args.encoder, threads=0)
     widths = (0, *SMALL_WIDTHS)
     parts: list[list[NDArray[np.float32]]] = [[] for _ in widths]
-    truths, groups = [], []
-    for root in args.set:
-        names, truth = read_set(root, positive, negative)
-        for part, width in zip(parts, widths, strict=True):
-            part.append(set_embeddings(embedder, root, names, args.model, width=width, chest=chest))
-        truths.append(truth)
-        # The people of one photo are held out together: they share its light and scene.
-        groups += [f"{root.name}/{photo_of(name)}" for name in names]
-    views, labels = [np.vstack(part) for part in parts], np.concatenate(truths)
+    labelled = [(root, *read_set(root, positive, negative)) for root in args.set]
+    labels = np.concatenate([truth for _, _, truth in labelled])
     if not 0 < labels.sum() < len(labels):
         msg = f"the sets need crops labelled {positive} and crops labelled {negative}"
         raise SystemExit(msg)
-    logits = held_out_logits(views, labels, groups, l2=args.l2)
+    groups: list[str] = []
+    for root, names, _ in labelled:
+        if not names:
+            continue  # a set may hold only other looks
+        for part, width in zip(parts, widths, strict=True):
+            part.append(set_embeddings(embedder, root, names, args.model, width=width, chest=chest))
+        # The people of one photo are held out together: they share its light and scene.
+        groups += [f"{root.name}/{photo_of(name)}" for name in names]
+    views = [np.vstack(part) for part in parts]
+    try:
+        logits = held_out_logits(views, labels, groups, l2=args.l2)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
     # Calibrated on the crops as they are; the small copies are reported beside them.
     scale, shift = calibrate(logits[0], labels)
+    if scale <= 0:
+        msg = "held out, crops with the look score no higher than those without; no head is written"
+        raise SystemExit(msg)
     held = sigmoid(scale * logits[0] + shift)
     with_look, without = held[labels == 1], held[labels == 0]
     measured: dict[str, object] = {
