@@ -540,7 +540,10 @@ class Fleet:
 
     workers: list[Worker]
     waiting: list[WorkerCamera]
-    """Enabled cameras any worker may run that no running worker holds."""
+    """Enabled cameras any worker may run that no running worker has taken in time."""
+    arriving: list[WorkerCamera]
+    """The same, but only just let go, added or switched on: a running worker takes
+    them at its next poll, so they are shown and are not a problem."""
     problems: list[str]
     """Everything that makes the workers unhealthy; empty when they are healthy."""
     next_worker_id: str
@@ -565,7 +568,7 @@ class Fleet:
     def shared(self) -> int:
         """Enabled cameras any worker may run: what a new worker takes a share of."""
         held = sum(not c.pinned for w in self.workers for c in w.cameras)
-        return held + len(self.waiting)
+        return held + len(self.waiting) + len(self.arriving)
 
     @property
     def pinned(self) -> int:
@@ -587,6 +590,11 @@ def next_worker_id(taken: set[str]) -> str:
     return f"worker-{number}"
 
 
+def count(number: int, noun: str) -> str:
+    """``1 camera``, ``2 cameras``."""
+    return f"{number} {noun}{'' if number == 1 else 's'}"
+
+
 def worker(agent: AgentHealth, cameras: list[WorkerCamera], now: datetime) -> Worker:
     """One worker's verdict: not started, stopped, failing or overloaded, else healthy.
 
@@ -599,6 +607,13 @@ def worker(agent: AgentHealth, cameras: list[WorkerCamera], now: datetime) -> Wo
     problems: list[str] = []
     if agent.last_seen_at is None:
         state = "not started"
+        if cameras:
+            # Only pinned ones: no other worker may read them, so they are not read.
+            names = ", ".join(c.name for c in cameras)
+            problems.append(
+                f"{name} has not started, and {count(len(cameras), 'camera')} only it may run "
+                f"{'is' if len(cameras) == 1 else 'are'} not being read: {names}"
+            )
     elif (now - agent.last_seen_at).total_seconds() > LIVE_S:
         state = "stopped"
         quiet = duration((now - agent.last_seen_at).total_seconds())
@@ -628,6 +643,37 @@ def worker(agent: AgentHealth, cameras: list[WorkerCamera], now: datetime) -> Wo
     )
 
 
+def _shared_out(
+    session: Session, live: set[str], now: datetime
+) -> tuple[dict[str, list[WorkerCamera]], list[WorkerCamera], list[WorkerCamera]]:
+    """The enabled cameras by the worker that holds them, those waiting, and those arriving."""
+    held: dict[str, list[WorkerCamera]] = {}
+    waiting: list[WorkerCamera] = []
+    arriving: list[WorkerCamera] = []
+    rows = session.execute(
+        select(
+            Camera.id,
+            Camera.name,
+            Camera.agent_id,
+            Camera.runner_id,
+            func.greatest(Camera.last_seen_at, Camera.updated_at),
+        )
+        .where(Camera.deleted_at.is_(None), Camera.enabled)
+        .order_by(Camera.id)
+    )
+    for camera_id, name, pinned_to, runner, touched_at in rows:
+        camera = WorkerCamera(str(camera_id), str(name) or str(camera_id), pinned_to is not None)
+        if pinned_to is not None:
+            held.setdefault(str(pinned_to), []).append(camera)
+        elif runner is not None and runner in live:
+            held.setdefault(str(runner), []).append(camera)
+        elif live and (now - touched_at).total_seconds() <= LIVE_S:
+            arriving.append(camera)
+        else:
+            waiting.append(camera)
+    return held, waiting, arriving
+
+
 def fleet(session: Session, agents: list[AgentHealth], *, now: datetime | None = None) -> Fleet:
     """Whether the edge workers are healthy, and what each runs and how loaded it is.
 
@@ -636,7 +682,13 @@ def fleet(session: Session, agents: list[AgentHealth], *, now: datetime | None =
     The workers are healthy when at least one is running, none has stopped,
     is failing its self-check or is overloaded, and no enabled camera is
     waiting for a worker. A worker that was added and has not started yet
-    is not a problem of its own: it is shown, and takes no part.
+    is a problem only when cameras are pinned to it, since nothing reads them.
+
+    A camera no worker holds is not waiting at once. Workers ask for their
+    cameras once a minute, so one that was just added, switched on or let go
+    by another worker is taken at a running worker's next poll. It counts as
+    waiting ``LIVE_S`` seconds after it was last read or changed, or at once
+    when no worker is running to take it.
 
     Args:
         session: The request's database session.
@@ -649,21 +701,7 @@ def fleet(session: Session, agents: list[AgentHealth], *, now: datetime | None =
         for a in agents
         if a.last_seen_at is not None and (now - a.last_seen_at).total_seconds() <= LIVE_S
     }
-    held: dict[str, list[WorkerCamera]] = {}
-    waiting: list[WorkerCamera] = []
-    rows = session.execute(
-        select(Camera.id, Camera.name, Camera.agent_id, Camera.runner_id)
-        .where(Camera.deleted_at.is_(None), Camera.enabled)
-        .order_by(Camera.id)
-    )
-    for camera_id, name, pinned_to, runner in rows:
-        camera = WorkerCamera(str(camera_id), str(name) or str(camera_id), pinned_to is not None)
-        if pinned_to is not None:
-            held.setdefault(str(pinned_to), []).append(camera)
-        elif runner is not None and runner in live:
-            held.setdefault(str(runner), []).append(camera)
-        else:
-            waiting.append(camera)
+    held, waiting, arriving = _shared_out(session, live, now)
     workers = [worker(a, held.get(a.agent_id, []), now) for a in agents]
     problems: list[str] = []
     if not workers:
@@ -673,12 +711,11 @@ def fleet(session: Session, agents: list[AgentHealth], *, now: datetime | None =
     problems.extend(p for w in workers for p in w.problems)
     if waiting:
         names = ", ".join(c.name for c in waiting)
-        problems.append(
-            f"{len(waiting)} camera{'' if len(waiting) == 1 else 's'} waiting for a worker: {names}"
-        )
+        problems.append(f"{count(len(waiting), 'camera')} waiting for a worker: {names}")
     return Fleet(
         workers=workers,
         waiting=waiting,
+        arriving=arriving,
         problems=problems,
         next_worker_id=next_worker_id({a.agent_id for a in agents}),
     )

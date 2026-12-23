@@ -23,6 +23,22 @@
     if (message && !confirm(message.replace('{n}', String(n)))) event.preventDefault();
   });
 
+  // A form marked data-once is sent once: the answer to a double-click's first
+  // press is shown nowhere, and for a new worker that answer holds its only key.
+  document.addEventListener('submit', (event) => {
+    const form = event.target;
+    if (event.defaultPrevented || !('once' in form.dataset)) return;
+    if (form.dataset.once === 'sent') {
+      event.preventDefault();
+      return;
+    }
+    form.dataset.once = 'sent';
+  });
+  // Coming back to the page with the browser's Back button may show it as it was left.
+  window.addEventListener('pageshow', () => {
+    for (const form of document.querySelectorAll('form[data-once]')) form.dataset.once = '';
+  });
+
   // Enter in an input marked data-enter-clicks presses the button after it
   // instead of the form's first submit button.
   document.addEventListener('keydown', (event) => {

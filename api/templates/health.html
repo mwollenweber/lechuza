@@ -46,7 +46,7 @@
       <div class="k">{{ n_running }} of {{ fleet.workers | length }} worker{{ '' if fleet.workers | length == 1 else 's' }} running · processing {{ fleet.cameras }} camera{{ '' if fleet.cameras == 1 else 's' }}{% if fleet.load_percent is not none %} · {{ '%.0f' % fleet.load_percent }}% load{{ ' on average' if n_running > 1 else '' }}{% endif %}</div>
     </div>
     {% if not fleet.healthy %}
-    <form method="post" action="/edge/workers">
+    <form method="post" action="/edge/workers" data-once>
       <input type="hidden" name="worker_id" value="{{ fleet.next_worker_id }}">
       <button class="ok" title="adds {{ fleet.next_worker_id }} and shows its key once, with the lines that start it">Provision a new worker</button>
     </form>
@@ -56,6 +56,7 @@
   <ul class="problems">{% for p in fleet.problems %}<li>{{ p }}</li>{% endfor %}</ul>
   <p class="note">The button adds <span class="mono">{{ fleet.next_worker_id }}</span> and shows its key and the lines that start it on another computer. Within a minute of starting it takes an even share of the {{ fleet.shared }} camera{{ '' if fleet.shared == 1 else 's' }} any worker may run{% if fleet.pinned %}; the {{ fleet.pinned }} pinned to one worker stay{{ 's' if fleet.pinned == 1 else '' }} with it, so a worker overloaded by pinned cameras needs some of them moved or switched off instead{% endif %}.{% set unstarted = fleet.workers | selectattr('state', 'equalto', 'not started') | list %}{% if unstarted %} Already added and not started yet: <span class="mono">{{ unstarted | map(attribute='agent.agent_id') | join(', ') }}</span>. Start {{ 'it' if unstarted | length == 1 else 'them' }} with the key shown when {{ 'it was' if unstarted | length == 1 else 'they were' }} added, or remove {{ 'it' if unstarted | length == 1 else 'them' }} on the <a href="/edge">workers page</a>.{% endif %}</p>
   {% endif %}
+  {% if fleet.arriving %}<p class="note">Being given to a worker, within a minute or two: {{ fleet.arriving | map(attribute='name') | join(', ') }}.</p>{% endif %}
   {% if fleet.workers %}
   <div class="scroll" style="margin-top:12px"><table>
     <tr><th>worker</th><th>status</th><th colspan="2">load</th><th class="num">memory used</th><th>cameras it is processing</th><th>last heartbeat</th></tr>
@@ -75,7 +76,7 @@
     {% endfor %}
   </table></div>
   {% endif %}
-  <p class="note">A worker is running while it has been heard from in the last {{ live_min }} minutes; it sends a heartbeat every minute. Load is its host's 5-minute load average as a share of its CPUs: 100% is every CPU busy, and from {{ '%.0f' % overloaded_percent }}% it is overloaded. A worker is also not healthy when its own self-check fails or under a tenth of its memory is free, and the workers are not healthy while a camera waits for one. Cameras any worker may run are shared out evenly among the running workers.</p>
+  <p class="note">A worker is running while it has been heard from in the last {{ live_min }} minutes; it sends a heartbeat every minute. Load is its host's 5-minute load average as a share of its CPUs: 100% is every CPU busy, and from {{ '%.0f' % overloaded_percent }}% it is overloaded. A worker is also not healthy when its own self-check fails or under a tenth of its memory is free, and the workers are not healthy while a camera has waited more than {{ live_min }} minutes for one, or is pinned to one that has not started. Cameras any worker may run are shared out evenly among the running workers.</p>
 </section>
 {% endif %}
 

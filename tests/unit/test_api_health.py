@@ -186,6 +186,14 @@ def test_a_worker_is_healthy_until_it_stops_fails_or_is_overloaded() -> None:
     new = health.worker(_agent(quiet_s=None), [], NOW)
     assert (new.state, new.running, new.problems) == ("not started", False, [])
 
+    # Unless cameras are pinned to it: no other worker may read them.
+    gate = health.WorkerCamera("gate", "Gate", pinned=True)
+    pinned = health.worker(_agent(quiet_s=None), [gate], NOW)
+    assert pinned.state == "not started"
+    assert pinned.problems == [
+        "porch has not started, and 1 camera only it may run is not being read: Gate"
+    ]
+
 
 def test_a_worker_with_no_report_or_an_old_one_is_healthy_with_no_load() -> None:
     silent = health.worker(_agent(), [], NOW)

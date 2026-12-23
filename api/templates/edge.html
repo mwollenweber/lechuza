@@ -30,7 +30,7 @@ LECHUZA_AGENT_KEY={{ new_key[1] }}</pre>
     {% endfor %}
   </table>
   {% if unassigned %}<p class="stat">{{ unassigned }} enabled camera{{ '' if unassigned == 1 else 's' }} waiting for a worker.</p>{% endif %}
-  <form method="post" action="/edge/workers" class="row" style="margin-top:10px">
+  <form method="post" action="/edge/workers" data-once class="row" style="margin-top:10px">
     <label>New worker's id <input type="text" name="worker_id" placeholder="worker-2" pattern="[a-z0-9][a-z0-9-]{0,63}" required><small>Lower-case letters, digits and dashes. Each worker has its own key.</small></label>
     <button>Add a worker</button>
   </form>

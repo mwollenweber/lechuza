@@ -185,7 +185,8 @@ home LAN                                  AWS us-east-1, one VPC
   load average as a share of its CPUs) and memory, and the cameras it is
   processing. A worker that stopped, fails its self-check, is at 90% load
   or more, or has under a tenth of its memory free makes them not
-  healthy, as does a camera waiting for a worker; the page then offers
+  healthy, as does a camera that has waited three minutes for a worker or
+  is pinned to one that never started; the page then offers
   "Provision a new worker", which adds one on `/edge` and shows its key
   and how to start it (`infra/edge/README.md`). Below that: response
   times by route over the last five minutes, how full each lane and the connection pool are, database and

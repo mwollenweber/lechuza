@@ -470,6 +470,7 @@ def set_camera_enabled(session: Session, camera_id: str, enabled: bool) -> Camer
     """
     camera = _camera(session, camera_id)
     camera.enabled = enabled
+    camera.updated_at = datetime.now(tz=UTC)
     return camera
 
 
@@ -745,6 +746,7 @@ def update_camera(session: Session, camera_id: str, fields: dict[str, object]) -
     for key, value in fields.items():
         if key != "id":
             setattr(camera, key, value)
+    camera.updated_at = datetime.now(tz=UTC)
     return camera
 
 

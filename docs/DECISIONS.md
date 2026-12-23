@@ -2600,14 +2600,19 @@ worker to take some of the load.
   five minutes is not held against a worker.
 - **The cameras listed are the API's own record** of who holds what
   (`camera.agent_id`, else `camera.runner_id` while that worker runs),
-  the same rows the sharing works on. A shared camera whose worker
-  stopped is listed as waiting.
+  the same rows the sharing works on. A shared camera nobody holds is
+  "being given to a worker" for three minutes after it was last read or
+  changed (`last_seen_at`, `updated_at`) while any worker runs, since
+  workers ask for cameras once a minute: a new camera, or a new worker
+  taking its share, does not turn the page red. After that, or at once
+  when no worker is running, it is waiting and is a problem.
 - **The button adds a worker; it does not start a computer.** Nothing in
   AWS reaches a worker: each is a box that calls in with its key. So the
   button posts the next free id (`worker-N`) to `/edge/workers`, which
   shows the key once and the three commands that start it. The id is
   chosen when the page is drawn, so pressing twice or reloading the answer
-  adds one worker, not two. Starting cloud machines from the API was not
+  adds one worker, not two. The page sends the form once (`data-once`), or
+  a double-click would show "already exists" in place of the key. Starting cloud machines from the API was not
   done: it would give the API's role the right to launch them and add a
   cost per press.
 - **A new worker takes only cameras any worker may run.** The page says
@@ -2615,6 +2620,6 @@ worker to take some of the load.
   by pinned cameras is not helped by another worker.
 - **A worker added and never started** is shown as "not started" and is
   not a problem of its own, or the page would stay red until the box is
-  up. The `default` agent an API given `LECHUZA_AGENT_KEY` makes at
+  up. It is one when enabled cameras are pinned to it: nothing reads them. The `default` agent an API given `LECHUZA_AGENT_KEY` makes at
   startup is one such until an edge uses that key.
 - The "Edge agents" table is gone: its columns are in the workers table.

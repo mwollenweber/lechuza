@@ -292,7 +292,9 @@ def test_unhealthy_workers_offer_a_new_worker_that_takes_a_share(
     assert "an even share of the 4 cameras any worker may run." in text
     # The button names a worker nobody has yet and posts it to the workers page.
     assert PROVISION in text
-    form = text.split('<form method="post" action="/edge/workers">')[1].split("</form>")[0]
+    form = text.split('<form method="post" action="/edge/workers" data-once>')[1].split("</form>")[
+        0
+    ]
     assert 'name="worker_id" value="worker-2"' in form
 
     added = client.post("/edge/workers", data={"worker_id": "worker-2"})
@@ -344,3 +346,63 @@ def test_cameras_nobody_runs_make_the_workers_unhealthy(app: FastAPI, client: ht
     assert "<li>worker-1 has not reported for 4m" in text
     assert "<li>1 camera waiting for a worker: Canal St</li>" in text
     assert "0 of 1 worker running · processing 0 cameras</div>" in text
+
+
+def test_a_camera_pinned_to_a_worker_that_never_started_is_a_problem(
+    app: FastAPI, client: httpx.Client
+) -> None:
+    _no_workers(app)
+    running = _worker(app, "worker-a")
+    _worker(app, "worker-b")
+    _poll(client, running, 0.4)
+    assert "Edge workers: healthy" in client.get("/health").text
+
+    form = {**STREAM, "id": "gate", "name": "Gate", "agent_id": "worker-b"}
+    client.post("/cameras/new", data=form)
+    text = client.get("/health").text
+    assert "Edge workers: not healthy" in text
+    assert "<li>worker-b has not started, and 1 camera only it may run is not being read" in text
+
+
+def test_a_camera_on_its_way_to_a_worker_is_not_a_problem_until_nobody_takes_it(
+    app: FastAPI, client: httpx.Client
+) -> None:
+    _no_workers(app)
+    first, second = _worker(app, "worker-a"), _worker(app, "worker-b")
+    _poll(client, first, 0.4)
+    arriving = "Being given to a worker, within a minute or two: "
+
+    # Just added: the running worker takes it at its next poll.
+    for n in range(2):
+        client.post("/cameras/new", data={**STREAM, "id": f"street-{n}", "name": f"Street {n}"})
+    text = client.get("/health").text
+    assert "Edge workers: healthy" in text
+    assert f"{arriving}Street 0, Street 1." in text
+    assert len(_poll(client, first, 0.4)) == 2
+    assert arriving not in client.get("/health").text
+
+    # A worker that starts is handed its share, in two polls.
+    _poll(client, second, 0.4)
+    assert len(_poll(client, first, 0.4)) == 1
+    text = client.get("/health").text
+    assert "Edge workers: healthy" in text
+    assert f"{arriving}Street 1." in text
+
+    # Nobody took it in three minutes, though workers are running.
+    old = datetime.now(tz=UTC) - timedelta(minutes=4)
+    with app.state.sessions() as session, session.begin():
+        session.execute(update(Camera).values(last_seen_at=old, updated_at=old))
+    text = client.get("/health").text
+    assert "Edge workers: not healthy" in text
+    assert "<li>1 camera waiting for a worker: Street 1</li>" in text
+
+    # Switched off and on again, it is on its way once more.
+    for enabled in ("0", "1"):
+        client.post("/cameras/street-1/enabled", data={"enabled": enabled}, follow_redirects=False)
+    assert "Edge workers: healthy" in client.get("/health").text
+
+
+def test_the_forms_that_show_a_new_key_are_sent_once(app: FastAPI, client: httpx.Client) -> None:
+    _no_workers(app)
+    for url in ("/health", "/edge"):
+        assert '<form method="post" action="/edge/workers" data-once' in client.get(url).text
