@@ -190,8 +190,10 @@ cameras:
       max_jump_fraction: 0.25
       personnel:               # police and federal agents on foot; see vision/personnel.py
         enabled: true          # runs with analytics.police; false keeps police detection to vehicles
-        markings: [NOPD, POLICE, SHERIFF, OPSO, FBI, ERO, HSI, DEA, ATF, CBP, TROOPER]   # each decides alone
-        paired: [ICE, AGENT, SWAT, MARSHAL, FEDERAL, DEPUTY]   # count only beside a second marking
+        markings: [NOPD, POLICE, SHERIFF, OPSO, FBI, HSI, DEA, ATF, CBP, TROOPER, BORDER PATROL, FEDERALAGENT]
+                               # each decides alone; several words must be read together on one line.
+                               # ERO is left out: on street cameras it was read off things that are not police
+        paired: [ICE, AGENT, SWAT, MARSHAL, FEDERAL, DEPUTY, SRT]   # count only beside a second marking
                                # in the same frame: POLICE ICE is a vest, ICE OUT is a shirt
         unless: [ABOLISH, DEFUND, MELT, FUCK, CHINGA, STOP]   # read anywhere on the person, it is a slogan
         unless_before: ["NO", "NOT", ANTI]   # cancel only the marking they stand right before: NO ICE
@@ -202,10 +204,10 @@ cameras:
         face_hold_s: 60        # a face waits this long at most for the verdict on the person it is on
         alert: true            # send each officer event to the channels under alerts:; on by default
         alert_cooldown_s: 600  # as police.alert_cooldown_s, counted separately from vehicles
-        looks:                 # uniform, tactical gear, badge: a CLIP encoder and one zero-shot head per look
+        looks:                 # uniform, tactical gear, badge: a CLIP encoder and one trained head per look
           enabled: false       # needs the encoder on disk first: `edge fetch-models --config edge.yaml`
           decide: false        # false: evidence beside lettering only. true: a matched look alone makes an officer
-          heads_dir: null      # heads named personnel-<look>-<model>.npz; null is the shipped zero-shot heads
+          heads_dir: null      # heads named personnel-<look>-<model>.npz; null is the shipped heads
           threshold: 0.9       # median crop probability at which a person shows a look
           min_samples: 3       # scored crops needed before a look can match
 

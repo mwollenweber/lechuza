@@ -62,22 +62,25 @@ DEFAULT_PERSON_MARKINGS: Final = (
     "SHERIFF",
     "OPSO",
     "FBI",
-    "ERO",
     "HSI",
     "DEA",
     "ATF",
     "CBP",
     "TROOPER",
+    "BORDER PATROL",
+    "FEDERALAGENT",
 )
 """Words that mark an officer or agent by themselves: POLICE, as on the back of a duty
-vest, and the agency names printed on vests and jackets (ERO and HSI are the two arms
-of ICE). POLICE alone also matches a private guard's SECURITY POLICE jacket; a vest
-that reads only POLICE is worth that."""
-DEFAULT_PERSON_PAIRED: Final = ("ICE", "AGENT", "SWAT", "MARSHAL", "FEDERAL", "DEPUTY")
+vest, and the agency names printed on vests and jackets (HSI is an arm of ICE). POLICE
+alone also matches a private guard's SECURITY POLICE jacket; a vest that reads only POLICE
+is worth that. BORDER PATROL needs both words together on one line; FEDERALAGENT is FEDERAL
+AGENT as the reader often joins it. ERO, the other arm of ICE, is left out: street cameras
+read it off things that are not police (``docs/DECISIONS.md``, 2026-12-22)."""
+DEFAULT_PERSON_PAIRED: Final = ("ICE", "AGENT", "SWAT", "MARSHAL", "FEDERAL", "DEPUTY", "SRT")
 """Words that mark an officer only beside another marking read on the person in the
 same frame (POLICE ICE, FEDERAL AGENT, DEPUTY MARSHAL). Alone they are on protest
 shirts (ICE OUT), job titles (REAL ESTATE AGENT) and names (MARSHALL, which MARSHAL
-matches as a prefix)."""
+matches as a prefix). SRT, a response team's patch, is three letters alone, as ERO was."""
 DEFAULT_NEGATIONS: Final = ("ABOLISH", "DEFUND", "MELT", "FUCK", "CHINGA", "STOP")
 """Words that, read on the same person in the same frame as a marking, mean a
 slogan on a shirt or a sign (ABOLISH ICE, DEFUND POLICE), not a uniform."""
@@ -447,7 +450,8 @@ class PersonLooksConfig(BaseModel):
     Off by default. When on, the agent needs the pinned image encoder on
     disk (``edge fetch-models``; the encoder is ``police.appearance.model``
     under ``police.appearance.models_dir``) and one head per look. The
-    heads are zero-shot and were not measured on this site's cameras.
+    shipped heads are trained on press photographs and were not measured
+    on this site's cameras.
     """
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
@@ -456,8 +460,8 @@ class PersonLooksConfig(BaseModel):
     decide: bool = False
     """True lets a matched look make a person police without any lettering.
     False, the default, records the looks on a person the lettering made
-    police and nothing more, as ``police.appearance`` does for vehicles: the
-    shipped uniform head scored a plain navy rectangle 0.89."""
+    police and nothing more, as ``police.appearance`` does for vehicles: about one civilian
+    crop in a hundred held out reached each look's threshold, and a camera sees mostly those."""
     heads_dir: Path | None = None
     """Where the heads from ``scripts/police_head.py`` are; ``None`` is the shipped ones."""
     threshold: float = Field(default=0.9, gt=0, lt=1)

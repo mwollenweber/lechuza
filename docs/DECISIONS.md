@@ -2493,7 +2493,6 @@ or removed as the video needs.
   kept in the UI), a form for the settings instead of JSON, and letting an
   owner who is not an admin onboard a camera.
 
-
 ## 2026-12-22 Ring cameras: the app's sign-in, a ticket for the edge, a live view kept open
 
 The owner asked that Ring cameras could be added.
@@ -2603,6 +2602,256 @@ main timeline, like the ones the police timeline had.
   still works. The about page's Plates tile goes to `kind=plate`.
 - **Analytics** is sent `kind=plate` like the other kinds, since it is a
   value `api/analytics.py` lists; `cam=` and `who=` are still not sent.
+
+## 2026-12-22 Person looks: heads trained on labelled press photographs
+
+The owner gathered 1,812 photographs of police and immigration agents at
+work and asked for them to become a training set and for the models to be
+updated. The uniform, tactical and badge heads shipped since 2026-12-08
+were made from text prompts and had never been measured on people.
+
+**The set.** `scripts/person_set.py cut` runs the person detector over each
+photograph and keeps every box at least 64 px wide: 8,155 crops from 1,793
+photographs. `sheets` puts the largest four clear boxes of each photograph
+(at least 80 px wide, 1.2 times taller than wide, detector confidence 0.6)
+on contact sheets of 60: 5,032 crops on 84 sheets. Each cell gets one
+letter:
+
+- `T` tactical kit: a plate carrier or vest with gear, a helmet, a long gun.
+- `U` a uniform without that kit.
+- `J` plain clothes marked as law enforcement: a badge on the belt or on a
+  chain, an agency polo, a raid jacket.
+- `C` a civilian.
+- `X` unusable: blurred, cut off, two people, or not possible to tell.
+
+**Who labelled.** Claude did, in seven runs of twelve or thirteen sheets,
+each sharing a sheet with the next. No person has reviewed the labels.
+420 crops were labelled twice and 390 (92.9%) got the same letter. Every
+disagreement was whether a crop was usable (`X` against another letter);
+none was officer against civilian. A crop with two different letters is
+`X`. Rules that were settled along the way:
+
+- Honour guards with ceremonial rifles and mounted officers in riding
+  helmets are `U`. The labellers split on them; 22 cells were changed from
+  `T` after looking at each.
+- Soldiers and the National Guard are labelled by what they wear.
+- Protesters and reporters in helmets or respirators are `C`.
+- Plain clothes with only a holstered gun visible are `X`.
+
+**An audit after the first training** set 73 more crops to `X`
+(`labels --unusable`):
+
+- 65 riders of the Police Unity Tour, a charity bicycle ride, labelled `J`
+  by some labellers and `C` or `X` by others. They were one in seven of the
+  `J` crops, and the first badge head gave its highest scores to blue
+  cycling jerseys. Riders labelled `C` were left as they were.
+- 8 crops labelled `C`, found by looking at the 45 civilians the first
+  heads scored highest: two men with a badge on the belt, one in a
+  military dress uniform, one with only a gun on the belt, and four where
+  it is not possible to tell. The 45 officers scored lowest were looked at
+  too and nothing was changed. Taking wrong labels out of the civilians
+  the heads score highest makes the false positive figures below a little
+  kinder than an audit of every crop would.
+
+The set the heads are trained on is T 1,937, U 792, J 383, C 1,291, with
+629 crops `X`.
+
+**Training.** `scripts/police_head.py train --set <set> --look <look> --l2
+0.1` fits one logistic head per look on the pinned TinyCLIP embedding: `T`
+against `C` and `U` against `C` on the whole crop, `J` against `C` on the
+torso. Each crop is also learned from shrunk to 128 and to 64 px wide and
+compressed, as a distant camera gives it. The photographs are split five
+ways and each fifth is scored by a head fitted to the rest, so the people
+of one photograph are never on both sides. Those held-out scores also set
+the head's scale and bias (Platt scaling, the two classes weighted alike),
+and the head that ships is fitted to everything.
+
+**Results, on photographs held out.** "Text" is the head shipped before,
+which was not trained, scored on the same crops. The last two columns are
+the share of officers and of civilians at or above 0.9, the threshold the
+edge applies.
+
+| look | head | AUC | recall at 1% false positives | officers at 0.9 | civilians at 0.9 |
+| --- | --- | --- | --- | --- | --- |
+| tactical | text | 0.973 | 0.67 | 0.94 | 0.126 |
+| tactical | trained | 0.990 | 0.83 | 0.85 | 0.011 |
+| uniform | text | 0.923 | 0.45 | 0.88 | 0.232 |
+| uniform | trained | 0.981 | 0.81 | 0.78 | 0.007 |
+| badge (`J`, torso) | text | 0.783 | 0.03 | 0.43 | 0.111 |
+| badge (`J`, torso) | trained | 0.980 | 0.82 | 0.79 | 0.005 |
+
+Taking the three looks together, 86.4% of the 3,112 officer crops reach
+0.9 on at least one look and 2.0% of the 1,291 civilian crops do (26). The
+text heads reached it for 93.7% and 29.8% (385). The trained heads give up
+seven points of officers to remove more than nine in ten of the wrong
+matches. (An officer crop is held out for its own look; the other two
+heads were not trained on it, though they may have been trained on a
+civilian in the same photograph.)
+
+The 26 civilians are mostly of three kinds: reporters and photographers in
+helmets, respirators, PRESS vests or with large camera rigs; people whose
+box takes in part of an officer, such as someone being arrested; and
+officials in suits or agency jackets standing among officers.
+
+On small crops, as AUC and recall at 1% false positives:
+
+| look | head | 128 px wide | 64 px wide |
+| --- | --- | --- | --- |
+| tactical | text | 0.960, 0.65 | 0.900, 0.40 |
+| tactical | trained | 0.984, 0.77 | 0.957, 0.58 |
+| uniform | text | 0.898, 0.32 | 0.763, 0.14 |
+| uniform | trained | 0.972, 0.70 | 0.919, 0.43 |
+| badge | text | 0.787, 0.02 | 0.726, 0.07 |
+| badge | trained | 0.965, 0.75 | 0.924, 0.55 |
+
+**Tried and dropped**, on the labels as they were before the audit.
+
+- Other looks as negatives. A tactical head trained against civilians,
+  uniforms and plain clothes together told `T` from `C` worse (AUC 0.985,
+  recall at 1% 0.74) than one trained against civilians alone (0.990,
+  0.83); for uniform, 0.958 and 0.56 against 0.979 and 0.79. So each head
+  is trained against civilians only, and the looks overlap: 46% of the
+  tactical crops reach 0.9 as a uniform and 17% of the uniforms as
+  tactical. A look says a person is dressed as law enforcement, roughly of
+  this kind. It does not say which kind.
+- Ridge strength from 0.01 to 1. 0.1 had the best AUC for both looks.
+- Training without the small copies. At 64 px the AUC fell to 0.941
+  (tactical) and 0.881 (uniform), from 0.956 and 0.906 with them, for no
+  gain at full size.
+- Holding out near-duplicate photographs together (whole-photo embeddings
+  with cosine 0.9 or more) instead of single photographs. The AUC was the
+  same to three places, so the script holds out by photograph.
+- One head for every officer against civilians: AUC 0.965, recall at 1%
+  0.70, worse than each of the three.
+- Adding the camera's people (below) as civilians changed nothing on the
+  held-out photographs. They were left out so that they stay a check the
+  heads have not seen.
+
+**Checks outside the photographs.**
+
+- 126 people cut from 238 saved frames of one front-gate camera, all
+  civilians when looked at one by one. None reaches 0.9 on any look. The
+  highest scores are 0.33 (uniform), 0.79 (tactical) and 0.80 (badge).
+  None reached it with the text heads either (0.89, 0.89 and 0.77).
+- Flat images, the check of 2026-12-08. Olive scores 0.89 as a uniform and
+  0.90 as tactical gear; navy 0.72 as a uniform (0.84 with the text head);
+  white 0.63; noise 0.38 at most. The trained heads have only ever seen
+  people, and olive is what they learned to connect with kit.
+
+**Lettering on the same crops**, with the shipped word lists: a marking is
+read on 943 of the 3,112 officers (30%: `T` 39%, `U` 3%, `J` 41%) and on
+18 of the 1,291 civilians (1.4%: seven Unity Tour riders whose jerseys
+read POLICE, and eleven people beside an officer whose lettering falls
+inside their box). Lettering misses two officers in three even in sharp
+photographs, which is what the looks could add. On officers with no
+marking the reader most often found ICE alone (83, and on 11 civilians,
+which is why it is paired), BORDER PATROL (22), FEDERALAGENT as one word
+(22) and SRT (22), the last three on no civilian. The word lists were
+changed after this count; see the next entry.
+
+**Not done, and why.**
+
+- The vehicle head is unchanged. The photographs hold 754 vehicle crops,
+  mostly unmarked SUVs, armoured trucks and vehicles with agents standing
+  in front: not marked police cars against civilian cars. The right data
+  for that head is an admin's labels on a site's own crops.
+- `looks.decide` stays false. One civilian crop in fifty reaching the
+  threshold is many wrong officer events on a street where nearly everyone
+  is a civilian. The edge takes the median over at least three crops of a
+  person, which should help, but the photographs are stills and that was
+  not measured.
+- No footage of an officer on a camera has been scored, and the civilians
+  of the set are the protesters, reporters and bystanders of news
+  photographs, not people walking past a house.
+- The photographs, the crops and the labels are not in the repository.
+  About 1,560 of the photographs are from Wikimedia Commons (public domain
+  or CC BY) and about 250 are news photographs. A head is 512 weights, a
+  scale and a bias.
+
+## 2026-12-22 Person lettering: ERO removed; BORDER PATROL, FEDERALAGENT and SRT added
+
+The owner reported many false officer sightings on the live cameras that
+rested on the word ERO alone. ERO (Enforcement and Removal Operations, an
+arm of ICE) was one of the words that decide alone since the lists were
+split. On a street the reader returns those three letters as a word from
+lettering that has nothing to do with ICE; what it was on was not looked
+at here.
+
+The labelled photographs of the entry above did not show this, which is
+the point to keep. In them ERO was read on 57 officers and one civilian,
+as clean as any word on the list. They are press photographs of
+operations; a camera on a street sees other lettering.
+
+- **ERO is no longer a default marking**, alone or paired. On the
+  photographs that costs 42 of the 943 officers a marking was read on
+  (most are a vest patch that reads only ERO; seven are "ICE-ERO" or "ERO
+  TRAINING" on a polo). Pairing it instead would have kept four of them
+  and still counted a stray ERO beside a stray ICE. A site that wants the
+  word lists it under `police.personnel.paired`; listed under `markings`,
+  what it makes is labeled "not police" by the API (below).
+- **BORDER PATROL decides alone**, as a marking of two words: both must be
+  read together on one line. 17 more officers, no civilian. Listing BORDER
+  and PATROL as paired words would also catch the two words stacked on two
+  lines (29 officers), but each would then count beside any other paired
+  word, a stray ICE included; not done.
+- **FEDERALAGENT decides alone.** The reader returned FEDERAL AGENT as one
+  word 27 times in 77. FEDERAL matches the start of it and AGENT does not,
+  so the pair never formed. 22 more officers, no civilian.
+- **SRT is paired**, not alone. Alone it would add 22 officers and no
+  civilian in the photographs, which is what ERO looked like there. Paired
+  it adds two: on most of those vests SRT is the only line read.
+- A word that cancels a marking it stands right before (`unless_before`)
+  now also cancels a marking of several words: "NO BORDER PATROL" gives no
+  marking. Before, only one-word markings were looked for there.
+
+Each count above is that word by itself against the lists as they were;
+many of the same vests read two of them, and together the three add 27
+officers. On the photographs, with the lists as they are now: a marking on
+928 of the 3,112 officers (943 before: 42 lost with ERO, 27 gained) and on
+17 of the 1,291 civilians (18). The loss is taken for the false sightings
+it ends on the street, which the photographs cannot count.
+
+**Stored sightings.** The sightings ERO already made stay stored as
+police, and an edge that has not been updated goes on sending them.
+`api/police_recheck.py` (`recheck_words`) runs hourly in the worker,
+beside the lights recheck, and once with `python -m api.police_recheck`:
+
+- It labels "not police" every unlabeled officer sighting whose only
+  markings are retired words (`RETIRED_MARKINGS`, which holds ERO). That
+  is what an admin's click on the sighting does: the label passes to the
+  faces found on that person, and their people lose the `police` tag.
+- A face with such a verdict whose officer sighting is not stored, or is
+  labeled "not police", takes the label by itself. That covers a face
+  stored after its officer sighting was labeled.
+- It leaves any sighting that has a label, and an officer sighting with a
+  face an admin confirmed as police. An admin who labels one "police"
+  again is not overruled an hour later.
+- It locks each sighting and reads its labels again before labeling it, and
+  commits one at a time; an admin's label takes the same lock. A label an
+  admin gives while the job runs is therefore never covered by the rule's.
+- It leaves a sighting on which BORDER PATROL or FEDERALAGENT was read
+  (`NEW_MARKINGS`). An older edge kept those among the lines read, not the
+  markings, so the sighting looks like ERO alone and is an officer by the
+  lists now. Those stay for an admin.
+- It leaves a sighting with ERO beside another marking (ERO and ICE).
+  The API does not know the edge's lists, so it cannot say whether the
+  rest would still count; under the defaults now, ICE alone would not.
+  Those stay for an admin.
+- It deletes nothing. The lights recheck takes the verdict off a vehicle,
+  which is then a plain vehicle sighting. An officer sighting without a
+  verdict is a stored picture of a passer-by with no reason on it, and
+  deleting it cannot be undone. Labeled, it is treated as every sighting
+  labeled "not police" is: off the map, the stats and every timeline but
+  an admin's, where it shows as a false positive and counts as one in the
+  police view's tally. It can still be looked at, and the label changed.
+- The label is the rule's, not an admin's, and nothing stored tells the
+  two apart. Each one is written to the worker's log with the sighting's
+  id, camera, time and markings.
+
+Not done: alerts. An edge that still lists ERO goes on alerting until it
+runs this version; the API cannot hold those back. The other three-letter
+words that decide alone (FBI, HSI, DEA, ATF, CBP) were not looked at;
+nothing was reported against them.
 
 ## 2026-12-22 The health page answers "are the edge workers healthy?" and offers a new one
 

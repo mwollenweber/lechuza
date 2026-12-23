@@ -154,6 +154,19 @@ def tag_on_arrival(event: Event) -> None:
         tag_sighting(event)
 
 
+def lock_sighting(session: Session, event_id: uuid.UUID) -> bool:
+    """Hold a sighting's row until the transaction ends; False when it is not stored.
+
+    The newest label wins, so whoever labels a sighting on what its labels
+    are now takes this first: an admin's click and the hourly recheck
+    (``api.police_recheck``) then run one after the other, and the second
+    sees the first's label. With an officer sighting and its faces, the
+    officer sighting is locked first.
+    """
+    row = select(Event.id).where(Event.id == event_id).with_for_update()
+    return session.scalar(row) is not None
+
+
 def identity_is_police(session: Session, identity_id: uuid.UUID) -> bool:
     """True when an admin confirmed a face sighting of this person as police."""
     stmt = (
@@ -207,7 +220,7 @@ def resync_identities(session: Session) -> None:
         sync_identity(session, identity_id)
 
 
-def _faces_of(officer_id: uuid.UUID) -> Select[Event]:
+def faces_of(officer_id: uuid.UUID) -> Select[Event]:
     """The face sightings whose verdict rests on the officer sighting ``officer_id``."""
     return (
         select(Event)
@@ -230,7 +243,7 @@ def relabeled(session: Session, event: Event, verdict: str) -> None:
     if event.police is None:
         return
     if event.kind == "officer":
-        for face in session.scalars(_faces_of(event.id)).unique():
+        for face in session.scalars(faces_of(event.id)).unique():
             session.add(Label(event_id=face.id, verdict=verdict, true_text=""))
             relabeled(session, face, verdict)
         return
