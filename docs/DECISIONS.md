@@ -2801,6 +2801,13 @@ beside the lights recheck, and once with `python -m api.police_recheck`:
 - It leaves any sighting that has a label, and an officer sighting with a
   face an admin confirmed as police. An admin who labels one "police"
   again is not overruled an hour later.
+- It locks each sighting and reads its labels again before labeling it, and
+  commits one at a time; an admin's label takes the same lock. A label an
+  admin gives while the job runs is therefore never covered by the rule's.
+- It leaves a sighting on which BORDER PATROL or FEDERALAGENT was read
+  (`NEW_MARKINGS`). An older edge kept those among the lines read, not the
+  markings, so the sighting looks like ERO alone and is an officer by the
+  lists now. Those stay for an admin.
 - It leaves a sighting with ERO beside another marking (ERO and ICE).
   The API does not know the edge's lists, so it cannot say whether the
   rest would still count; under the defaults now, ICE alone would not.

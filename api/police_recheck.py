@@ -42,15 +42,17 @@ not been updated goes on sending more.
     deleted: the sighting, its pictures and its verdict stay. The label
     takes it off the map, the stats and every timeline but an admin's,
     where it shows as a false positive, and an admin who labels it
-    "police" again is not overruled. Run with :func:`recheck`.
+    "police" again is not overruled. A sighting on which one of
+    :data:`NEW_MARKINGS` was read is left to an admin. Run with :func:`recheck`.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import sys
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Final
 
@@ -59,14 +61,13 @@ from sqlalchemy.orm import Session
 
 from api.db import make_engine, make_session_factory
 from api.models import Event, Label, PoliceMatch
-from api.police import faces_of, relabeled, verdict_tags
+from api.police import faces_of, lock_sighting, relabeled, verdict_tags
 from api.settings import Settings
 
 log = logging.getLogger(__name__)
 
 BAR_KEY = "lights_min_bar_fraction"
 RED_KEY = "lights_min_red_fraction"
-_BATCH: Final = 500
 RETIRED_MARKINGS: Final = frozenset({"ERO"})
 """Words that marked a person by themselves and no longer do; see :func:`recheck_words`.
 
@@ -76,6 +77,17 @@ cameras read those three letters off things that are not police
 marking is left alone, so an edge may still list one under
 ``police.personnel.paired``; listed under ``markings``, what it makes is
 labeled here."""
+NEW_MARKINGS: Final = ("BORDER PATROL", "FEDERALAGENT")
+"""Words that mark a person by themselves since 2026-12-22 (``edge.config``).
+
+An edge from before stored them among the lines it read and not among the
+markings, so a sighting whose only marking is retired may still be an
+officer by the words in force now. :func:`recheck_words` leaves it to an
+admin. Words the edge knew then need no second look: it judged them."""
+_NOT_WORD: Final = re.compile(r"[^A-Z0-9]+")
+_FOLD: Final = str.maketrans({"0": "O", "1": "I", "5": "S", "8": "B", "2": "Z", "6": "G"})
+_PREFIX_FROM: Final = 5
+"""These three as in ``vision.police``; a test holds them together."""
 
 
 @dataclass(frozen=True)
@@ -195,21 +207,39 @@ def _only_retired(markings: Iterable[object] | None) -> bool:
     return bool(words) and words <= RETIRED_MARKINGS
 
 
-def _on_retired_words(session: Session, subject: str) -> list[Event]:
+def _reads_new_marking(reads: Iterable[Mapping[str, object]] | None) -> bool:
+    """True when a stored line of lettering holds one of :data:`NEW_MARKINGS`.
+
+    Compared as ``vision.police.find_markings`` does, which the API image
+    does not carry: digits that look like letters folded, the words next to
+    each other on one line, a word of five letters or more also matching
+    the start of a longer one.
+    """
+    for read in reads or ():
+        words = _NOT_WORD.sub(" ", str(read.get("text", "")).upper()).translate(_FOLD).split()
+        for marking in NEW_MARKINGS:
+            keys = marking.split()
+            for i in range(len(words) - len(keys) + 1):
+                pairs = zip(words[i : i + len(keys)], keys, strict=True)
+                if all(w == k or (len(k) >= _PREFIX_FROM and w.startswith(k)) for w, k in pairs):
+                    return True
+    return False
+
+
+def _on_retired_words(session: Session, subject: str) -> list[uuid.UUID]:
     """The unlabeled ``subject`` sightings judged by lettering that is all retired words."""
     rows = session.execute(
-        select(PoliceMatch.event_id, PoliceMatch.markings).where(
+        select(PoliceMatch.event_id, PoliceMatch.markings, PoliceMatch.reads).where(
             PoliceMatch.subject == subject,
             PoliceMatch.reason == "markings",
             not_(exists(select(1).where(Label.event_id == PoliceMatch.event_id))),
         )
     )
-    wanted = [event_id for event_id, markings in rows if _only_retired(markings)]
-    found: list[Event] = []
-    for i in range(0, len(wanted), _BATCH):
-        batch = wanted[i : i + _BATCH]
-        found += session.scalars(select(Event).where(Event.id.in_(batch))).unique()
-    return found
+    return [
+        event_id
+        for event_id, markings, reads in rows
+        if _only_retired(markings) and not _reads_new_marking(reads)
+    ]
 
 
 def _verdict(session: Session, event_id: uuid.UUID) -> str:
@@ -218,8 +248,11 @@ def _verdict(session: Session, event_id: uuid.UUID) -> str:
     return session.scalar(newest.limit(1)) or ""
 
 
-def _label_not_police(session: Session, event: Event) -> None:
-    """Label one sighting as an admin's click would, and say so in the log."""
+def _label_not_police(session: Session, event_id: uuid.UUID) -> bool:
+    """Label one locked sighting as an admin's click would, and say so in the log."""
+    event = session.get(Event, event_id)
+    if event is None:  # pragma: no cover - its row is locked
+        return False
     log.info(
         "police sighting labeled not police: it rests on a word that no longer marks a person",
         extra={
@@ -231,6 +264,33 @@ def _label_not_police(session: Session, event: Event) -> None:
     )
     session.add(Label(event_id=event.id, verdict="not_police", true_text=""))
     relabeled(session, event, "not_police")
+    return True
+
+
+def _recheck_officer(session: Session, officer_id: uuid.UUID) -> bool:
+    """Label one officer sighting, unless it is gone or an admin has spoken meanwhile."""
+    if not lock_sighting(session, officer_id) or _verdict(session, officer_id):
+        return False
+    for face_id in sorted(face.id for face in session.scalars(faces_of(officer_id)).unique()):
+        if lock_sighting(session, face_id) and _verdict(session, face_id) == "police":
+            return False
+    return _label_not_police(session, officer_id)
+
+
+def _recheck_face(session: Session, face_id: uuid.UUID) -> bool:
+    """Label one face whose officer sighting is not stored or is labeled "not police"."""
+    officer_id = session.scalar(
+        select(PoliceMatch.person_event_id).where(PoliceMatch.event_id == face_id)
+    )
+    if (
+        officer_id is not None
+        and lock_sighting(session, officer_id)
+        and _verdict(session, officer_id) != "not_police"
+    ):
+        return False  # its officer sighting is unlabeled or confirmed: the face goes with it
+    if not lock_sighting(session, face_id) or _verdict(session, face_id):
+        return False
+    return _label_not_police(session, face_id)
 
 
 def recheck_words(session: Session) -> int:
@@ -240,32 +300,23 @@ def recheck_words(session: Session) -> int:
     that person (:func:`api.police.relabeled`), so their people lose the
     ``police`` tag with it. An officer sighting with a face an admin
     confirmed as police is left, faces and all: an admin's word outranks
-    the rule. A face whose officer sighting is not stored, or is labeled
-    "not police", takes the label by itself.
+    the rule. So is one on which a word was read that marks a person now
+    and did not then (:data:`NEW_MARKINGS`). A face whose officer sighting
+    is not stored, or is labeled "not police", takes the label by itself.
+
+    Commits after each sighting. Each is locked and its labels read again
+    before it is labeled, so an admin who labels it while this runs is not
+    overruled, and is kept waiting for one sighting at most.
 
     Returns:
         The number of sightings labeled here; the faces that followed their
-        officer are not counted. The caller commits.
+        officer are not counted.
     """
     labeled = 0
-    for officer in _on_retired_words(session, "person"):
-        faces = list(session.scalars(faces_of(officer.id)).unique())
-        if any(_verdict(session, face.id) == "police" for face in faces):
-            continue
-        _label_not_police(session, officer)
-        labeled += 1
-    session.flush()
-    for face in _on_retired_words(session, "face"):
-        officer_id = face.police.person_event_id if face.police is not None else None
-        if (
-            officer_id is not None
-            and session.get(Event, officer_id) is not None
-            and _verdict(session, officer_id) != "not_police"
-        ):
-            continue  # its officer sighting is unlabeled or confirmed: the face goes with it
-        _label_not_police(session, face)
-        labeled += 1
-    session.flush()
+    for subject, one in (("person", _recheck_officer), ("face", _recheck_face)):
+        for event_id in _on_retired_words(session, subject):
+            labeled += one(session, event_id)
+            session.commit()
     if labeled:
         log.info("police recheck: retired words", extra={"labeled": labeled})
     return labeled

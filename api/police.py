@@ -154,6 +154,19 @@ def tag_on_arrival(event: Event) -> None:
         tag_sighting(event)
 
 
+def lock_sighting(session: Session, event_id: uuid.UUID) -> bool:
+    """Hold a sighting's row until the transaction ends; False when it is not stored.
+
+    The newest label wins, so whoever labels a sighting on what its labels
+    are now takes this first: an admin's click and the hourly recheck
+    (``api.police_recheck``) then run one after the other, and the second
+    sees the first's label. With an officer sighting and its faces, the
+    officer sighting is locked first.
+    """
+    row = select(Event.id).where(Event.id == event_id).with_for_update()
+    return session.scalar(row) is not None
+
+
 def identity_is_police(session: Session, identity_id: uuid.UUID) -> bool:
     """True when an admin confirmed a face sighting of this person as police."""
     stmt = (

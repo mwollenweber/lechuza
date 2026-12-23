@@ -371,7 +371,8 @@ def add_label(session: Session, event_id: uuid.UUID, verdict: str, true_text: st
     if verdict not in VERDICTS + POLICE_VERDICTS:
         msg = "unknown verdict"
         raise ValueError(msg)
-    event = session.get(Event, event_id)
+    # Locked before the label is numbered, so the hourly recheck cannot put a newer one on top.
+    event = session.get(Event, event_id) if police.lock_sighting(session, event_id) else None
     if event is None:
         msg = "unknown event"
         raise ValueError(msg)
