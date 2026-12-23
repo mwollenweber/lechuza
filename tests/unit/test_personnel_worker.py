@@ -37,7 +37,7 @@ from edge.personnel import (
 from vision.alpr import Box
 from vision.faces import RawFace
 from vision.objects import RawObject
-from vision.personnel import LOOKS, FaceLink
+from vision.personnel import LOOKS, FaceLink, person_markings
 from vision.text import TextRead
 
 SUB = (576, 704, 3)
@@ -527,6 +527,38 @@ def test_personnel_settings_load_from_the_config_file(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="markings"):
         load_config(path)
+
+
+@pytest.mark.parametrize(
+    ("lines", "found"),
+    [
+        (["ERO"], []),  # three letters the street cameras read off things that are not police
+        (["ICE-ERO"], []),  # and ICE alone is a paired word
+        (["HSI"], ["HSI"]),
+        (["BORDER PATROL"], ["BORDER PATROL"]),
+        (["U.S. BORDER PATROL"], ["BORDER PATROL"]),
+        (["BORDER", "PATROL"], []),  # the two words count only read together on one line
+        (["NEIGHBORHOOD PATROL"], []),
+        (["NO BORDER PATROL"], []),  # a sign
+        (["ABOLISH", "BORDER PATROL"], []),
+        (["FEDERALAGENT"], ["FEDERALAGENT", "FEDERAL"]),  # FEDERAL AGENT as the reader joins it
+        (["FEDERAL AGENT"], ["AGENT", "FEDERAL"]),
+        (["FEDERAL"], []),
+        (["SRT"], []),  # a special response team's patch, three letters again: paired
+        (["ICE", "SRT"], ["ICE", "SRT"]),
+    ],
+)
+def test_the_default_words_on_a_person(lines: list[str], found: list[str]) -> None:
+    personnel = PersonnelConfig()
+    assert "ERO" not in {*personnel.markings, *personnel.paired}
+    markings = person_markings(
+        [TextRead(text=line, confidence=0.9, box=Box(0, 0, 10, 10)) for line in lines],
+        personnel.markings,
+        paired=personnel.paired,
+        unless=personnel.unless,
+        unless_before=personnel.unless_before,
+    )
+    assert [m.marking for m in markings] == found
 
 
 class Recorder:

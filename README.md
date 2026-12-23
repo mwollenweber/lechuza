@@ -535,11 +535,17 @@ detector finds (`police.personnel`, on by default; `enabled: false` keeps
 police detection to vehicles). It cuts the person out of the main stream
 and reads the lettering on them with the same text reader, comparing the
 words with two lists. Words under `police.personnel.markings` (NOPD,
-POLICE, SHERIFF, OPSO, FBI, ERO, HSI, DEA, ATF, CBP and TROOPER by
-default) count alone, so a vest that reads only "POLICE" counts. Words
-under `paired` (ICE, AGENT, SWAT, MARSHAL, FEDERAL and DEPUTY) count only
-beside a second marking read on the person in the same frame, so "POLICE
-ICE" on a vest counts and "ICE OUT" on a shirt does not. A marking read in at least two frames makes the person
+POLICE, SHERIFF, OPSO, FBI, HSI, DEA, ATF, CBP, TROOPER, BORDER PATROL and
+FEDERALAGENT by default) count alone, so a vest that reads only "POLICE"
+counts. BORDER PATROL counts when the two words are read together on one
+line, and FEDERALAGENT is "FEDERAL AGENT" as the reader often returns it,
+joined. Words under `paired` (ICE, AGENT, SWAT, MARSHAL, FEDERAL, DEPUTY
+and SRT) count only beside a second marking read on the person in the same
+frame, so "POLICE ICE" on a vest counts and "ICE OUT" on a shirt does not.
+ERO, an arm of ICE, is on neither list: on street cameras those three
+letters were read off things that are not police. The worker labels "not
+police" the stored officer sightings that rest on it alone, hourly
+(`api/police_recheck.py`). A marking read in at least two frames makes the person
 police when they leave frame. A marking read beside one of the words
 under `unless` (ABOLISH, DEFUND, MELT, STOP and two more) is a slogan and
 counts for nothing, so a shirt that reads "ABOLISH ICE" is not an agent.
@@ -570,21 +576,34 @@ marked Not police stays where it was and loses the badge and the tags the
 verdict put on it, and its person loses the `police` tag unless another
 sighting still carries it. A tag an admin added by hand is never removed.
 
-Uniforms, tactical gear and badges are a second signal, off by default:
-`police.personnel.looks` scores each person crop (and its torso, for the
-badge) with the CLIP encoder `police.appearance` uses and one linear head
-per look, shipped in `vision/heads/`. Run `edge fetch-models --config
-edge.yaml` once first. The heads are zero-shot, made from text prompts
-(`scripts/police_head.py prompts --subject uniform|tactical|badge`), and
-have not been measured on photographs of people: no labelled set was
-available. The one check made is not encouraging. A plain navy rectangle
-scored 0.89 as a uniform against a threshold of 0.9, so a dark blue shirt
-is likely to match. For that reason looks are evidence only by default,
+Uniforms, tactical gear and marked plain clothes are a second signal, off
+by default: `police.personnel.looks` scores each person crop (and its
+torso, for the look named `badge`) with the CLIP encoder
+`police.appearance` uses and one linear head per look, shipped in
+`vision/heads/`. Run `edge fetch-models --config edge.yaml` once first.
+Since 2026-12-22 the heads are trained on labelled crops cut from 1,812
+press and agency photographs: 3,112 of officers and 1,291 of civilians
+(`scripts/person_set.py`, then `scripts/police_head.py train --set`). On
+photographs held out, 86% of the officers reach the 0.9 threshold for at
+least one look and 2.0% of the civilians do. The heads made from text
+prompts that shipped before reached it for 94% and 30%. `badge` now means
+plain clothes marked as law enforcement: a badge on the belt or on a
+chain, an agency polo, a raid jacket.
+
+These numbers come from photographs, which are sharper and closer than a
+camera's view, and the labels were made by Claude and not reviewed by a
+person. The one check on camera footage is that none of 126 people seen by
+a front-gate camera, all civilians, reached the threshold. No footage of
+an officer has been scored. A flat olive image scores 0.89 as a uniform
+and 0.90 as tactical gear, so olive or camouflage clothing may match. A
+camera also sees far more civilians than officers, so even 2% is many
+wrong matches, and reporters in helmets, respirators or PRESS vests are
+among them. For those reasons looks stay evidence only by default,
 recorded on a person the lettering made police. `looks: {decide: true}`
 lets a look whose median reaches `threshold` over at least `min_samples`
 crops make an officer event with no lettering ("looks only" on the card);
-expect false positives until the heads are replaced with ones trained on
-labelled crops (`scripts/police_head.py train`).
+expect false positives. The method and every measurement are in
+`docs/DECISIONS.md` (2026-12-22).
 
 Known limits. Lettering is whatever the reader can read at that distance:
 a word on a costume, a security guard's "AGENT" or "SECURITY POLICE"

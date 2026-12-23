@@ -17,9 +17,11 @@ shirt. A frame in which a negating word is also read on the person
 Looks (optional): the CLIP image encoder of ``vision.appearance`` with one
 linear head per look in :data:`LOOKS`. ``uniform`` and ``tactical`` (the
 helmet, plate carrier and rifle of a SWAT team) are scored on the whole
-person, ``badge`` on the torso, where a badge is large enough to count for
-anything. The heads are zero-shot and not measured on this site's cameras;
-whether a look can make a verdict by itself is the caller's choice
+person, ``badge`` on the torso, where a badge or an agency name is large
+enough to count for anything. The shipped heads are trained on labelled
+crops of press photographs and measured on photographs held out
+(``docs/DECISIONS.md``, 2026-12-22), not on this site's cameras; whether a
+look can make a verdict by itself is the caller's choice
 (:func:`judge_person`).
 
 Nothing here identifies anyone. A verdict says that a person is dressed or
@@ -55,7 +57,9 @@ from vision.text import TextRead
 
 LOOKS: Final = ("uniform", "tactical", "badge")
 """What a person can look like, each with a head of its own: a patrol uniform,
-the militarised kit of a tactical team, and a badge on the chest or belt."""
+the militarised kit of a tactical team, and plain clothes marked as law
+enforcement (a badge on the belt or on a chain, an agency polo, a raid
+jacket), which keeps the name ``badge``."""
 TORSO: Final = (0.12, 0.62)
 """Top and bottom of the torso as fractions of a person box's height: below
 the head, above the legs. The badge head is scored on this band."""
@@ -88,10 +92,20 @@ def _matches(word: str, key: str) -> bool:
 
 
 def _cancelled(text: str, marking: str, before: set[str]) -> bool:
-    """True when ``marking`` is read in ``text`` only right after a word of ``before``."""
-    key = fold(marking)
+    """True when ``marking`` is read in ``text`` only right after a word of ``before``.
+
+    A marking of several words (``BORDER PATROL``) is found where its words
+    stand together, as :func:`vision.police.find_markings` finds it, and the
+    word before its first is the one that cancels it.
+    """
+    keys = fold(marking).split()
     words = fold(text).split()
-    places = [i for i, word in enumerate(words) if _matches(word, key)]
+    span = len(keys)
+    places = [
+        i
+        for i in range(len(words) - span + 1)
+        if all(_matches(w, k) for w, k in zip(words[i : i + span], keys, strict=True))
+    ]
     return bool(places) and all(i > 0 and words[i - 1] in before for i in places)
 
 
@@ -150,7 +164,7 @@ class LooksBackend(Protocol):
 
 
 def bundled_looks_head(look: str, model: str) -> Path:
-    """The zero-shot head shipped with the package for ``look`` and ``model``."""
+    """The head shipped with the package for ``look`` and ``model``."""
     name = f"personnel-{look}-{model}.npz"
     with resources.as_file(resources.files("vision.heads") / name) as path:
         return Path(path)
@@ -161,7 +175,7 @@ def load_looks_heads(model: str, directory: Path | None = None) -> dict[str, Lin
 
     Raises:
         FileNotFoundError: A head is missing; ``scripts/police_head.py prompts
-            --subject <look>`` makes one.
+            --subject <look>`` makes one from text, ``train --set`` from labelled crops.
     """
     heads: dict[str, LinearHead] = {}
     for look in LOOKS:

@@ -710,10 +710,14 @@ def purge_expired_identities(sessions: sessionmaker[Session], now: datetime | No
 
 
 def recheck_police(sessions: sessionmaker[Session]) -> int:
-    """Hold stored lights-only police sightings to the limits now; see ``api.police_recheck``."""
+    """Hold stored police sightings to the lights limits and the words now.
+
+    Returns the number of sightings changed; see ``api.police_recheck``.
+    """
     try:
         with sessions() as session:
             removed = police_recheck.recheck(session)
+            removed += police_recheck.recheck_words(session)
             session.commit()
     except Exception:  # pylint: disable=broad-exception-caught
         # Housekeeping must not stop the queue; the next hour tries again.
@@ -726,7 +730,7 @@ def run(settings: Settings, jobs: FaceJobs, *, once: bool = False) -> int:
     """Poll the face queue and handle jobs until interrupted.
 
     Between batches, expired auto identities are purged hourly, stored police
-    sightings are rechecked against the lights limits hourly, and
+    sightings are rechecked against the lights limits and the words hourly, and
     ``jobs.consolidate`` runs every ``settings.face_merge_interval_s``.
 
     Args:

@@ -93,11 +93,20 @@ the comparison with MobileCLIP-S0, TinyCLIP-ViT-8M-16 and CLIP ViT-B/32 is
 in `docs/DECISIONS.md` (2026-12-04).
 
 The person looks (``police.personnel.looks``, off by default) use the same
-image encoder and three more heads made on 2026-12-08 from the text branch
-and tokenizer pinned above, both verified against the hashes in the table:
+image encoder and three more heads:
 `vision/heads/personnel-uniform-tinyclip-vit-39m-16.npz`,
-`personnel-tactical-...` and `personnel-badge-...` (about 7 KB each;
-prompts and input hashes in their metadata). Rebuilding the vehicle head
-from the same inputs reproduced the shipped one to within 3e-7, so the
-inputs are the ones it was made from. The heads are not measured on
-photographs of people; see `docs/DECISIONS.md` (2026-12-08).
+`personnel-tactical-...` and `personnel-badge-...` (about 5 KB each).
+Since 2026-12-22 they are trained on labelled person crops
+(`scripts/person_set.py` makes the set; `scripts/police_head.py train
+--set <set> --look <look> --l2 0.1` makes a head). Each head's metadata
+holds the number of crops and photographs, the labels it was trained on
+and what it scored on photographs held out; the method is in
+`docs/DECISIONS.md` (2026-12-22). The photographs, the crops and the
+labels are not in the repository, so the heads cannot be rebuilt from it.
+
+The heads they replace were made on 2026-12-08 from the text branch and
+tokenizer pinned above, both verified against the hashes in the table, and
+`scripts/police_head.py prompts --subject uniform|tactical|badge` still
+makes them. Rebuilding the vehicle head from the same inputs reproduced
+the shipped one to within 3e-7, so the inputs are the ones it was made
+from.
