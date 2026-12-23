@@ -141,3 +141,6 @@ def configure_logging(
     # only its warnings and errors are worth the uplink.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
+    # At DEBUG websockets logs each handshake's URL, which for Ring holds the
+    # live-view ticket, and every message.
+    logging.getLogger("websockets").setLevel(logging.WARNING)

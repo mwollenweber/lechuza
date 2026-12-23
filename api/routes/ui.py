@@ -1240,8 +1240,11 @@ async def camera_create(
     except (ValidationError, ValueError, EdgeSecretsError) as exc:
         error = _explain(exc)
     # A problem to put right, or a place to check: no camera was created either way.
+    # The page lists the account's cameras for Nest and Ring, which waits on Google or
+    # Ring, so it is made in the thread pool and not on the event loop.
     chosen = raw.get("adapter", "")
-    return _onboarding(
+    return await run_in_threadpool(
+        _onboarding,
         request,
         session,
         request.app.state.nest,

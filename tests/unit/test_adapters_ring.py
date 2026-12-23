@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 import time
 from pathlib import Path
@@ -35,6 +36,7 @@ from edge.config import (
     RingCameraConfig,
     camera_from_registry,
 )
+from edge.logsetup import configure_logging
 from edge.ring import webrtc
 from edge.ring.capture import RingCapture
 from edge.ring.webrtc import RingLiveError, RingLiveStream
@@ -542,6 +544,22 @@ async def test_the_signalling_socket_names_rings_app_and_carries_messages() -> N
         assert await socket.recv() == "PING"
         await socket.close()
     assert agents == ["android:com.ringapp"]
+
+
+async def test_the_ticket_is_not_logged_even_at_debug(capsys: pytest.CaptureFixture[str]) -> None:
+    configure_logging("DEBUG", json_lines=False)
+
+    async def server(socket: ServerConnection) -> None:
+        await socket.wait_closed()
+
+    async with serve(server, "127.0.0.1", 0) as listening:
+        port = listening.sockets[0].getsockname()[1]
+        socket = await webrtc.connect_signalling(f"ws://127.0.0.1:{port}/ws?token=ticket-1")
+        await socket.close()
+    logging.getLogger("edge").debug("still at debug")
+    logged = capsys.readouterr().err
+    assert "still at debug" in logged
+    assert "ticket-1" not in logged
 
 
 async def test_a_socket_that_does_not_open_never_quotes_its_address() -> None:

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import boto3
@@ -13,6 +14,7 @@ from fastapi import FastAPI
 
 from api.models import Agent, Camera
 from api.ring import RingStore
+from api.routes import ui
 from common.nest.http import HttpError
 from common.ring import client as ring_client
 from edge.adapters.ring import ApiRing, RingCamera
@@ -149,6 +151,29 @@ def test_onboard_a_ring_camera_from_the_accounts_list(
     assert next(c for c in registry if c["id"] == "driveway")["config"]["device_id"] == "111"
     unpicked = client.post("/camera/driveway/config", data={**ring_camera, "device_id": "x"})
     assert "device_id: pick the Ring camera" in unpicked.text
+
+
+@pytest.mark.parametrize("adapter", ["ring", "nest"])
+def test_a_form_shown_again_asks_for_the_cameras_off_the_event_loop(
+    client: httpx.Client, monkeypatch: pytest.MonkeyPatch, adapter: str
+) -> None:
+    """A slow Ring or Google must not hold up every other request."""
+    on_loop: list[bool] = []
+
+    def devices(_store: object) -> tuple[list[object], str]:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            on_loop.append(False)
+        else:
+            on_loop.append(True)
+        return [], "slow today"
+
+    monkeypatch.setattr(ui, f"_{adapter}_devices", devices)
+    shown = client.post("/cameras/new", data={"adapter": adapter, "name": ""})
+    assert "give the camera a name" in shown.text
+    assert "slow today" in shown.text
+    assert on_loop == [False]
 
 
 def test_a_refused_sign_in_changes_nothing(app: FastAPI, client: httpx.Client) -> None:
