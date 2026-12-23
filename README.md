@@ -189,6 +189,66 @@ Things to know:
   repeat steps 1 and 2. Onboarded cameras keep their rows and resume once
   the account is connected again.
 
+### Onboarding a Ring camera
+
+Ring cameras and video doorbells offer no RTSP feed and nothing to reach on
+the LAN. Their video comes from Ring's servers over WebRTC, as a *live
+view* like the one the Ring app shows. Everything is done in the UI, as an
+admin: **Cameras → + onboard a camera → Ring camera**, whose first step
+links to the Ring account page (`/cameras/ring`). Nothing is added to
+`.env` on either host.
+
+1. **Sign in** (once per Ring account). Type the account's email and
+   password. Ring then sends a verification code by text or email, or the
+   account's authenticator app shows one; type the password again with the
+   code. The password goes to Ring with that request and is kept nowhere.
+   What Ring returns, a refresh token, is saved to Secrets Manager
+   (`lechuza/ring`).
+2. **Onboard.** The page lists the account's cameras and doorbells, wired
+   ones first, including those another account shares with it. *Onboard*
+   opens the usual onboarding steps with the camera picked and named, and
+   the camera starts on the edge within one heartbeat.
+
+The edge holds no Ring credentials. A Ring token can do whatever the Ring
+app can, so it stays in the API. For each live view the edge asks the API
+with its agent key (`POST /v1/agent/ring/{camera_id}/live`). The API serves
+only cameras onboarded in the UI and assigned to that agent (or to no
+agent), takes the camera's number from the registry, and answers with that
+number and a ticket for Ring's signalling socket. The edge opens the socket
+and sets the live view up itself, and the video comes to it from Ring. A
+Ring camera listed only in edge.local.yaml is refused (`NOT_ONBOARDED`);
+onboard it in the UI instead.
+
+Things to know:
+
+- Ring publishes no API for a camera owner's video. lechuza signs in and
+  asks for a live view the way Ring's own apps do, as the open-source
+  projects [python-ring-doorbell](https://github.com/python-ring-doorbell/python-ring-doorbell)
+  and [ring-client-api](https://github.com/dgreif/ring) worked out. Ring
+  does not support this and can change or block it without notice.
+- It has been tested against a local stand-in for Ring's servers, not yet
+  against a Ring account. See `docs/STATUS.md`.
+- lechuza watches a camera by keeping a live view open. A camera on
+  battery wakes for every live view and a constant one drains it within
+  days, so this suits wired cameras. The Ring app may list each live view
+  in the camera's history.
+- Ring ends a live view after a while (about ten minutes). The edge opens
+  the next one; expect a gap of a few seconds each time.
+- Ring has one stream, so detection, plates and faces all read it. The
+  edge asks for H264; a camera that sends only another codec will not
+  connect, and the edge's log then names the codecs Ring offered.
+- The edge needs outbound internet access, including UDP, for the video.
+- The ticket Ring issues is for the whole account, not one camera. See
+  `docs/DECISIONS.md` for what that leaves a worker's key able to do.
+- *Disconnect* on the page forgets the sign-in here. Ring keeps it valid
+  until lechuza's entry is also removed under *Control Center → Authorized
+  Client Devices* in the Ring app.
+- On AWS the host's role must be allowed the new secret: apply
+  `infra/aws/terraform` once before connecting an account (`docs/DEPLOY.md`).
+- Locally the secret lives in LocalStack, which forgets it when its
+  container is recreated. The page then shows *not connected*; sign in
+  again. Onboarded cameras keep their rows and resume.
+
 ### Adding an EarthCam webcam
 
 EarthCam's public webcams stream HLS from `videos-N.earthcam.com`. The

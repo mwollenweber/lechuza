@@ -581,7 +581,7 @@ def test_the_police_view_narrows_to_vehicles_or_people_and_to_chosen_cameras(
         assert listed(http, "") == {officer, cruiser, patrol}
         assert listed(http, "&who=vehicles") == {cruiser, patrol}
         assert listed(http, "&who=people") == {officer}
-        assert listed(http, "&who=dogs") == {officer, cruiser, patrol}  # not a choice: both
+        assert listed(http, "&who=dogs") == {officer, cruiser, patrol}  # not a choice: all
         assert listed(http, "&cam=back-yard") == {patrol}
         assert listed(http, "&cam=front-gate&cam=back-yard") == {officer, cruiser, patrol}
         assert listed(http, "&cam=alley") == set()

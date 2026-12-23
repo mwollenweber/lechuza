@@ -78,6 +78,19 @@ data "aws_iam_policy_document" "host" {
     resources = ["arn:aws:secretsmanager:${var.region}:${data.aws_caller_identity.current.account_id}:secret:${var.name}/nest-*"]
   }
 
+  # The Ring account is written from the UI (/cameras/ring), and again each
+  # time Ring replaces its refresh token.
+  statement {
+    sid = "RingSecret"
+    actions = [
+      "secretsmanager:GetSecretValue",
+      "secretsmanager:PutSecretValue",
+      "secretsmanager:CreateSecret",
+      "secretsmanager:DescribeSecret",
+    ]
+    resources = ["arn:aws:secretsmanager:${var.region}:${data.aws_caller_identity.current.account_id}:secret:${var.name}/ring-*"]
+  }
+
   # What the edge workers are sent: camera credentials and alert channels,
   # written from the UI (api/edgeconf.py).
   statement {

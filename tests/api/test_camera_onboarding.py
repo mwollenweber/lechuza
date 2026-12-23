@@ -30,10 +30,11 @@ def test_onboarding_is_one_workflow_for_every_kind_of_camera(client: httpx.Clien
     cameras = client.get("/cameras").text
     assert 'href="/cameras/new"' in cameras
     assert "/cameras/nest" not in cameras
+    assert "/cameras/ring" not in cameras
 
     # Step 1 asks what kind of camera it is, and nothing else yet.
     kinds = client.get("/cameras/new").text
-    for kind in ("dahua", "generic", "nest", "youtube", "earthcam"):
+    for kind in ("dahua", "generic", "nest", "ring", "youtube", "earthcam"):
         assert f'href="/cameras/new?adapter={kind}"' in kinds, kind
     assert "<form" not in kinds.split("<main>")[1]
     assert "What kind of camera is it?" in kinds
@@ -45,6 +46,7 @@ def test_onboarding_is_one_workflow_for_every_kind_of_camera(client: httpx.Clien
         "dahua": ("host", "username", "password", "rtsp_port"),
         "generic": ("sub_url", "main_url"),
         "nest": ("device_id",),
+        "ring": ("device_id",),
         "youtube": ("video_id", "max_height"),
         "earthcam": ("earthcam_link",),
     }
@@ -67,6 +69,10 @@ def test_onboarding_is_one_workflow_for_every_kind_of_camera(client: httpx.Clien
     nest = client.get("/cameras/new?adapter=nest").text
     assert "Connect your Google account" in nest
     assert 'href="/cameras/new?adapter=nest"' in client.get("/cameras/nest").text
+    # A Ring camera's first step is the Ring account, reached the same way.
+    ring = client.get("/cameras/new?adapter=ring").text
+    assert "Connect your Ring account" in ring
+    assert 'href="/cameras/new?adapter=ring"' in client.get("/cameras/ring").text
 
 
 def test_a_camera_gets_its_id_from_its_name_and_belongs_to_whoever_onboards_it(

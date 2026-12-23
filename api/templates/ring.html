@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block main %}
+<h2>Ring account <a class="tile-link" href="/cameras/new?adapter=ring">back to onboarding a camera</a></h2>
+{% if error %}<div class="card" style="border-color:var(--bad)" role="alert">{{ error }}</div>{% endif %}
+
+<section class="card">
+  <p style="margin-top:0">Ring cameras have no RTSP feed and nothing to reach on the LAN. Ring sends their video from its servers over WebRTC, as a live view like the one in the Ring app. This page is part of <a href="/cameras/new?adapter=ring">onboarding a Ring camera</a>: sign in once to the Ring account that owns the cameras, and then pick each camera from the list.</p>
+  <p class="stat">Status:
+    {% if account %}<span class="badge correct">connected</span> as <span class="mono">{{ account.email }}</span>
+    {% else %}<span class="badge none">not connected</span>{% endif %}
+    · the grant Ring issues is stored in Secrets Manager as <span class="mono">{{ secret_id }}</span>, never in the database or on the edge
+  </p>
+  <p class="stat" style="margin-bottom:0">Ring publishes no API for camera owners. lechuza signs in the way the Ring app does, which Ring does not support and can change or block without notice.</p>
+</section>
+
+<form class="card onboard" method="post" action="/cameras/ring/connect">
+  <fieldset>
+    <legend>1 · Sign in to Ring {% if account %}<span class="badge correct">done</span>{% endif %}</legend>
+    {% if code_how %}
+    <p role="status" style="border-left:3px solid var(--accent); padding:4px 12px; margin:0 0 8px">Ring asks for the verification code {{ code_how }}. Type the password again, with the code.</p>
+    {% elif account %}
+    <p class="stat" style="margin:0 0 8px">Sign in again only to change the account, or if Ring stopped accepting the saved sign-in.</p>
+    {% endif %}
+    <label>Ring account's email <input type="text" name="email" value="{{ email }}" inputmode="email" autocomplete="username" required></label>
+    <label>Ring account's password <input type="password" name="password" autocomplete="current-password" required><small>Sent to Ring once, to sign in, and not kept anywhere. Only what Ring returns is kept, in Secrets Manager.</small></label>
+    <label>Verification code <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="12" {{ 'required autofocus' if code_how else '' }}><small>{% if code_how %}The code {{ code_how }}.{% else %}Leave it empty the first time unless the code comes from an authenticator app. Ring then sends one by text or email, and this form asks for it.{% endif %}</small></label>
+  </fieldset>
+  <div class="row"><button class="ok" type="submit">{{ 'Sign in again' if account else 'Sign in' }}</button></div>
+</form>
+
+{% if account %}
+<section class="card">
+  <h3 style="margin:0 0 8px">2 · Pick a camera to onboard</h3>
+  {% if device_error %}<p style="color:var(--bad)">{{ device_error }}</p>{% endif %}
+  {% if devices %}
+  <table>
+    <tr><th>name</th><th>model</th><th>power</th><th>status</th><th>Ring's number</th><th></th></tr>
+    {% for d in devices %}
+    <tr>
+      <td>{{ d.name }}{% if d.shared %} <span class="stat">(shared with this account)</span>{% endif %}</td>
+      <td class="mono" style="font-size:12px">{{ d.kind }}</td>
+      <td>{% if d.battery %}<span class="badge not_a_plate">battery</span>{% else %}wired{% endif %}</td>
+      <td>{% if d.online %}online{% else %}<span class="stat">offline</span>{% endif %}</td>
+      <td class="mono" style="font-size:12px">{{ d.device_id }}</td>
+      <td>
+        {% if d.device_id in onboarded %}<a class="tile-link" href="/camera/{{ onboarded[d.device_id] }}/config">onboarded as {{ onboarded[d.device_id] }}</a>
+        {% else %}<a class="tile-link" href="/cameras/new?adapter=ring&amp;device_id={{ d.device_id | urlencode }}&amp;name={{ d.name | urlencode }}">onboard</a>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% elif not device_error %}
+  <p>This Ring account has no cameras or doorbells.</p>
+  {% endif %}
+  <p class="stat">lechuza watches a camera by keeping a live view of it open. A camera on battery wakes for every live view and a constant one drains it within days, so this suits wired cameras. Ring ends a live view after a while (about ten minutes) and the edge opens the next, a gap of a few seconds; the Ring app may list each one in the camera's history. Video comes from Ring, so the edge needs outbound internet access, including UDP. It is handed a ticket for each live view by this API and holds no Ring sign-in of its own.</p>
+</section>
+
+<form class="card onboard" method="post" action="/cameras/ring/disconnect">
+  <fieldset>
+    <legend>Disconnect</legend>
+    <p style="margin:0">Forgets the sign-in here; onboarded Ring cameras stop at their next reconnect. Ring keeps the sign-in valid until you also remove lechuza's entry under <em>Control Center → Authorized Client Devices</em> in the Ring app.</p>
+  </fieldset>
+  <div class="row"><button type="submit">Disconnect the Ring account</button></div>
+</form>
+{% endif %}
+{% endblock %}

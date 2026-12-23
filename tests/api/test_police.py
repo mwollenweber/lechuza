@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import threading
 import uuid
 from datetime import datetime, timedelta
@@ -733,6 +734,35 @@ def test_a_state_police_plate_makes_a_police_vehicle_sighting(
     assert f"/event/{trooper}" in client.get("/tag/state police plate").text
     # It is a plate read, like a sighting of a plate tagged police.
     assert "Not a plate" in detail
+
+
+def test_the_police_view_tells_police_plates_from_lettering_and_lights(
+    client: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    lettered = _police_event(client, agent_headers)
+    lit = _police_event(client, agent_headers, {**POLICE, "reason": "lights", "markings": []})
+    trooper = _government(client, agent_headers, "A123", "state_police")
+    member = _government(client, agent_headers, "FP1234", "fop")
+    tagged = _post(client, agent_headers, "995GXB", "995GX8")
+    _tag_plate(client, "995GXB", "police")
+    sightings = (lettered, lit, trooper, member, tagged)
+
+    def listed(http: httpx.Client, url: str) -> set[str]:
+        page = http.get(url).text
+        return {event for event in sightings if f'id="{event}"' in page}
+
+    for http in (client, anon):
+        for path in ("/timeline", "/camera/front-gate"):
+            assert listed(http, f"{path}?kind=police") == set(sightings)
+            assert listed(http, f"{path}?kind=police&who=vehicles") == {lettered, lit}
+            assert listed(http, f"{path}?kind=police&who=plates") == {trooper, member, tagged}
+            assert listed(http, f"{path}?kind=police&who=people") == set()
+
+    page = html.unescape(anon.get("/timeline?kind=police&who=plates").text)
+    form = page.split('class="card police-filter"')[1].split("</form>")[0]
+    assert 'href="/timeline?show=all&kind=police&who=plates" class="on"' in form
+    assert 'href="/timeline?show=all&kind=police&who=vehicles" class=""' in form
 
 
 def test_an_officer_prestige_plate_makes_a_police_vehicle_sighting(

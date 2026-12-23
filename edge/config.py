@@ -25,6 +25,15 @@ NEST_OPEN_TIMEOUT_S: Final = 150.0
 client waits out Google's per-minute command quota and retries throttled calls
 for up to 105 s. Here, not in ``edge.nest``, so the config can check
 ``nest_connect_after_s`` against it without loading aiortc."""
+RING_OPEN_TIMEOUT_S: Final = 75.0
+"""Longest a Ring capture waits for a live view to open: a ticket from the API,
+Ring's signalling socket, its answer (a camera on battery has to wake first)
+and the video track."""
+RING_CONNECT_AFTER_S: Final = 120.0
+"""Seconds a Ring reader may spend opening, or waiting for a new live view's
+first frame, before it is treated as wedged. Above the capture's own limits
+(75 s to open, 45 s to the first frame), so it only catches a capture that
+hangs past them."""
 YOUTUBE_CONNECT_AFTER_S: Final = 90.0
 """Seconds a YouTube reader may spend opening, or waiting for a new session's
 first frame. Opening asks YouTube for the stream (several requests, 10 s
@@ -673,6 +682,22 @@ class NestCameraConfig(_CameraBase):
     """SDM device ID, as the UI's Google Nest page lists it; not a secret."""
 
 
+class RingCameraConfig(_CameraBase):
+    """A Ring camera or video doorbell, streamed over WebRTC from Ring's servers.
+
+    Ring offers a single live view, so ``sub`` and ``main`` both read it and
+    ``main_stream`` has no effect.
+
+    The Ring account is connected in the UI (``/cameras/ring``) and the
+    camera must be onboarded there; the API holds the account, so the edge
+    needs ``api`` configured and no credentials of its own.
+    """
+
+    adapter: Literal["ring"]
+    device_id: str = Field(pattern=r"^[0-9]{1,20}$")
+    """Ring's number for the camera, as the UI's Ring page lists it; not a secret."""
+
+
 class EarthCamCameraConfig(_CameraBase):
     """A public EarthCam webcam, read over HLS from the camera's EarthCam page.
 
@@ -738,6 +763,7 @@ CameraConfig = Annotated[
     DahuaCameraConfig
     | GenericCameraConfig
     | NestCameraConfig
+    | RingCameraConfig
     | EarthCamCameraConfig
     | YouTubeCameraConfig,
     Field(discriminator="adapter"),
@@ -788,9 +814,9 @@ class AgentConfig(BaseModel):
     thumbnail_width: int = Field(default=320, gt=0)
     health_interval_s: float = Field(default=60.0, gt=0)
     stale_after_s: float = Field(default=30.0, gt=0)
-    """Seconds without a frame before a reader is treated as wedged. On every
-    camera but Nest it is also the limit for a stuck open and for a new
-    session's first frame."""
+    """Seconds without a frame before a reader is treated as wedged. On most
+    cameras it is also the limit for a stuck open and for a new session's
+    first frame; Nest, Ring and YouTube cameras get longer for those."""
     nest_connect_after_s: float = Field(default=180.0, gt=NEST_OPEN_TIMEOUT_S)
     """Seconds a Nest reader may spend opening, or waiting for a new session's
     first frame, before it is treated as wedged. Must be above the capture's own

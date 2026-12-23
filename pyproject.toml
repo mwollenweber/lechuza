@@ -22,7 +22,8 @@ edge = [
     "jinja2>=3.1",
     "insightface>=0.7",
     "boto3>=1.35",
-    "aiortc>=1.15",  # Google Nest cameras stream only over WebRTC
+    "aiortc>=1.15",  # Google Nest and Ring cameras stream only over WebRTC
+    "websockets>=15",  # Ring sets a live view up over a WebSocket
     "rapidocr>=3.10",
     "yt-dlp>=2026.12.6",  # resolves a YouTube live stream to its HLS playlist
 ]

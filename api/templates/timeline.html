@@ -18,7 +18,7 @@
   {% if not query %}
   <nav>
     {% if camera_obj %}{% set base = '/camera/' ~ camera ~ '?' %}{% elif camera %}{% set base = '/timeline?camera=' ~ camera ~ '&' %}{% else %}{% set base = '/timeline?' %}{% endif %}
-    {# The police view's narrowing (vehicles or people, and the cameras) stays while only the view changes. #}
+    {# The police view's narrowing (vehicles, plates or people, and the cameras) stays while only the view changes. #}
     {% set k = (('&kind=' ~ kind) if kind else '') ~ narrowing %}
     <a href="{{ base }}show=all{{ k }}" class="{{ 'on' if show == 'all' else '' }}" title="verified and unverified sightings">all</a>
     <a href="{{ base }}show=unlabeled{{ k }}" class="{{ 'on' if show == 'unlabeled' else '' }}" title="sightings still waiting for a verdict">unlabeled</a>
@@ -40,7 +40,7 @@
 {% endblock %}
 {% block main %}
 {% if kind == 'police' and not query %}
-{# Narrowing the police view: vehicles or people, and (off a camera's own page) which cameras. #}
+{# Narrowing the police view: vehicles seen to be police, vehicles with a police plate, or people, and (off a camera's own page) which cameras. #}
 {% set here = ('/camera/' ~ camera) if camera_obj else '/timeline' %}
 {% set cams = namespace(q='') %}{% for c in picked %}{% set cams.q = cams.q ~ '&cam=' ~ (c | urlencode) %}{% endfor %}{% set cams = cams.q %}
 {% set also = ('&camera=' ~ camera) if camera and not camera_obj else '' %}
@@ -51,7 +51,7 @@
   {% if who %}<input type="hidden" name="who" value="{{ who }}">{% endif %}
   <div class="toggle" role="group" aria-label="Police sightings of">
     <span class="stat">Police</span>
-    {% for value, label, hint in (('', 'Both', 'police vehicles and police people'), ('vehicles', 'Vehicles', 'police vehicles only'), ('people', 'People', 'officers and agents, and their faces, only')) %}
+    {% for value, label, hint in (('', 'All', 'police vehicles, police license plates and police people'), ('vehicles', 'Vehicles', 'only vehicles with police lettering or flashing blue lights seen on them'), ('plates', 'Plates', 'only sightings judged police by the license plate: a police or public plate, or one tagged police'), ('people', 'People', 'officers and agents, and their faces, only')) %}
     <a href="{{ here }}?show={{ show }}&kind=police{{ also }}{{ ('&who=' ~ value) if value else '' }}{{ cams }}" class="{{ 'on' if who == value else '' }}" title="{{ hint }}"{% if who == value %} aria-current="true"{% endif %}>{{ label }}</a>
     {% endfor %}
   </div>

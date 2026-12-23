@@ -266,8 +266,8 @@ def test_about_without_cameras_or_sightings_makes_no_claims_about_them(
     assert "in New Orleans log" not in page.text
     assert "This site has" not in page.text
     assert "lechuza works with security cameras that stream video over RTSP" in page.text
-    assert "and with Google Nest cameras." in page.text
-    assert "such as Ring or Blink, cannot be added." in page.text
+    assert "and with Google Nest and Ring cameras" in page.text
+    assert "such as Blink, cannot be added." in page.text
     assert "sightings logged" not in page.text
     assert "is deleted" not in page.text
     assert "came back on more than one day" not in page.text

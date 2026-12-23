@@ -9,6 +9,7 @@
       <option value="dahua" {{ 'selected' if form.adapter == 'dahua' else '' }}>Dahua (RTSP + CGI on the LAN)</option>
       <option value="generic" {{ 'selected' if form.adapter == 'generic' else '' }}>Generic RTSP</option>
       <option value="nest" {{ 'selected' if form.adapter == 'nest' else '' }}>Google Nest (WebRTC through Google)</option>
+      <option value="ring" {{ 'selected' if form.adapter == 'ring' else '' }}>Ring (WebRTC through Ring)</option>
       <option value="earthcam" {{ 'selected' if form.adapter == 'earthcam' else '' }}>EarthCam public webcam</option>
       <option value="youtube" {{ 'selected' if form.adapter == 'youtube' else '' }}>YouTube live stream</option>
     </select>
@@ -28,6 +29,12 @@
     <label>Nest device ID <input type="text" name="device_id" value="{{ form.device_id }}" placeholder="AVPHwEu…" pattern="[A-Za-z0-9_-]{1,256}"><small>Filled in for you when you pick the camera from the Google account's list.</small></label>
     {% endif %}
     <p class="stat" style="margin:4px 0">Video comes from Google, not the LAN, so the edge needs outbound internet access, including UDP. It gets short-lived access tokens from this API and needs no Nest credentials of its own. Nest has one stream, used for detection, plates and faces alike.</p>
+  </div>
+
+  <div data-adapters="ring" class="nest-guide">
+    <p style="margin:4px 0">Sign in once to the <a href="/cameras/ring"><strong>Ring account</strong></a> that owns the camera, then pick the camera from its list.</p>
+    <label>Ring's number for the camera <input type="text" name="device_id" value="{{ form.device_id }}" placeholder="123456789" pattern="[0-9]{1,20}" inputmode="numeric"><small>Filled in for you when you pick the camera from the Ring account's list.</small></label>
+    <p class="stat" style="margin:4px 0">Video comes from Ring, not the LAN, so the edge needs outbound internet access, including UDP. It is handed a ticket for each live view by this API and needs no Ring sign-in of its own. Ring has one stream, used for detection, plates and faces alike, and ends each live view after a while; the edge opens the next.</p>
   </div>
 
   <div class="row" data-adapters="dahua">
