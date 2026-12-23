@@ -71,7 +71,9 @@ joined; read as two words it already counts through ``paired``.
 ERO, the other arm of ICE, is not here: on the street cameras those three letters
 were read off things that are not police often enough to make many false officer
 sightings, though in press photographs they were read on next to nobody but agents
-(``docs/DECISIONS.md``, 2026-12-22). A site that wants it lists it itself."""
+(``docs/DECISIONS.md``, 2026-12-22). A site that wants it lists it under ``paired``,
+to count beside a second marking; what rests on it alone the API labels "not police"
+(``api.police_recheck``)."""
 DEFAULT_PERSON_PAIRED: Final = ("ICE", "AGENT", "SWAT", "MARSHAL", "FEDERAL", "DEPUTY", "SRT")
 """Words that mark an officer only beside another marking read on the person in the
 same frame (POLICE ICE, FEDERAL AGENT, DEPUTY MARSHAL). Alone they are on protest

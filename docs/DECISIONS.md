@@ -2669,7 +2669,8 @@ operations; a camera on a street sees other lettering.
   (most are a vest patch that reads only ERO; seven are "ICE-ERO" or "ERO
   TRAINING" on a polo). Pairing it instead would have kept four of them
   and still counted a stray ERO beside a stray ICE. A site that wants the
-  word lists it under `police.personnel.markings` or `paired`.
+  word lists it under `police.personnel.paired`; listed under `markings`,
+  what it makes is labeled "not police" by the API (below).
 - **BORDER PATROL decides alone**, as a marking of two words: both must be
   read together on one line. 17 more officers, no civilian. Listing BORDER
   and PATROL as paired words would also catch the two words stacked on two
@@ -2692,7 +2693,37 @@ officers. On the photographs, with the lists as they are now: a marking on
 17 of the 1,291 civilians (18). The loss is taken for the false sightings
 it ends on the street, which the photographs cannot count.
 
-Not done: sightings already stored that rest on ERO alone keep their
-police verdict until an admin labels them. The other three-letter words
-that decide alone (FBI, HSI, DEA, ATF, CBP) were not looked at; nothing
-was reported against them.
+**Stored sightings.** The sightings ERO already made stay stored as
+police, and an edge that has not been updated goes on sending them.
+`api/police_recheck.py` (`recheck_words`) runs hourly in the worker,
+beside the lights recheck, and once with `python -m api.police_recheck`:
+
+- It labels "not police" every unlabeled officer sighting whose only
+  markings are retired words (`RETIRED_MARKINGS`, which holds ERO). That
+  is what an admin's click on the sighting does: the label passes to the
+  faces found on that person, and their people lose the `police` tag.
+- A face with such a verdict whose officer sighting is not stored, or is
+  labeled "not police", takes the label by itself. That covers a face
+  stored after its officer sighting was labeled.
+- It leaves any sighting that has a label, and an officer sighting with a
+  face an admin confirmed as police. An admin who labels one "police"
+  again is not overruled an hour later.
+- It leaves a sighting with ERO beside another marking (ERO and ICE).
+  The API does not know the edge's lists, so it cannot say whether the
+  rest would still count; under the defaults now, ICE alone would not.
+  Those stay for an admin.
+- It deletes nothing. The lights recheck takes the verdict off a vehicle,
+  which is then a plain vehicle sighting. An officer sighting without a
+  verdict is a stored picture of a passer-by with no reason on it, and
+  deleting it cannot be undone. Labeled, it is treated as every sighting
+  labeled "not police" is: off the map, the stats and every timeline but
+  an admin's, where it shows as a false positive and counts as one in the
+  police view's tally. It can still be looked at, and the label changed.
+- The label is the rule's, not an admin's, and nothing stored tells the
+  two apart. Each one is written to the worker's log with the sighting's
+  id, camera, time and markings.
+
+Not done: alerts. An edge that still lists ERO goes on alerting until it
+runs this version; the API cannot hold those back. The other three-letter
+words that decide alone (FBI, HSI, DEA, ATF, CBP) were not looked at;
+nothing was reported against them.

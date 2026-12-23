@@ -483,7 +483,9 @@ joined. Words under `paired` (ICE, AGENT, SWAT, MARSHAL, FEDERAL, DEPUTY
 and SRT) count only beside a second marking read on the person in the same
 frame, so "POLICE ICE" on a vest counts and "ICE OUT" on a shirt does not.
 ERO, an arm of ICE, is on neither list: on street cameras those three
-letters were read off things that are not police. A marking read in at least two frames makes the person
+letters were read off things that are not police. The worker labels "not
+police" the stored officer sightings that rest on it alone, hourly
+(`api/police_recheck.py`). A marking read in at least two frames makes the person
 police when they leave frame. A marking read beside one of the words
 under `unless` (ABOLISH, DEFUND, MELT, STOP and two more) is a slogan and
 counts for nothing, so a shirt that reads "ABOLISH ICE" is not an agent.

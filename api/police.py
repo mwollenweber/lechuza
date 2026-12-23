@@ -201,7 +201,7 @@ def resync_identities(session: Session) -> None:
         sync_identity(session, identity_id)
 
 
-def _faces_of(officer_id: uuid.UUID) -> Select[Event]:
+def faces_of(officer_id: uuid.UUID) -> Select[Event]:
     """The face sightings whose verdict rests on the officer sighting ``officer_id``."""
     return (
         select(Event)
@@ -224,7 +224,7 @@ def relabeled(session: Session, event: Event, verdict: str) -> None:
     if event.police is None:
         return
     if event.kind == "officer":
-        for face in session.scalars(_faces_of(event.id)).unique():
+        for face in session.scalars(faces_of(event.id)).unique():
             session.add(Label(event_id=face.id, verdict=verdict, true_text=""))
             relabeled(session, face, verdict)
         return

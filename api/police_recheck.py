@@ -1,6 +1,6 @@
-"""Hold stored lights-only police sightings to the lights limits in force now.
+"""Hold stored police sightings to the rules in force now: the lights limits and the words.
 
-The edge decides whether flashing blue is a light bar's when a vehicle
+Lights first. The edge decides whether flashing blue is a light bar's when a vehicle
 leaves the frame, with the limits it had then
 (``police.lights.min_bar_fraction`` and ``min_red_fraction``; each event
 records them in ``thresholds``). When the limits are tightened, the
@@ -29,26 +29,53 @@ stored, not its frames, so the size test is what is replayed. Whether the
 red strobed (``red_flashing``) is known only for sightings made since
 2026-12-14; an older one with enough red is given the benefit of the doubt
 and kept.
+
+Then the words. A word can leave the lists that mark a person
+(``edge.config``) because on a street it was read off things that are not
+police. The sightings it made stay stored as police, and an edge that has
+not been updated goes on sending more.
+
+:func:`recheck_words`
+    Labels "not police" every unlabeled person sighting whose only
+    markings are words of :data:`RETIRED_MARKINGS`, and the faces found on
+    that person, as an admin's click on the sighting would. Nothing is
+    deleted: the sighting, its pictures and its verdict stay. The label
+    takes it off the map, the stats and every timeline but an admin's,
+    where it shows as a false positive, and an admin who labels it
+    "police" again is not overruled. Run with :func:`recheck`.
 """
 
 from __future__ import annotations
 
 import logging
 import sys
+import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Final
 
 from sqlalchemy import ColumnElement, exists, not_, select
 from sqlalchemy.orm import Session
 
 from api.db import make_engine, make_session_factory
 from api.models import Event, Label, PoliceMatch
-from api.police import verdict_tags
+from api.police import faces_of, relabeled, verdict_tags
 from api.settings import Settings
 
 log = logging.getLogger(__name__)
 
 BAR_KEY = "lights_min_bar_fraction"
 RED_KEY = "lights_min_red_fraction"
+_BATCH: Final = 500
+RETIRED_MARKINGS: Final = frozenset({"ERO"})
+"""Words that marked a person by themselves and no longer do; see :func:`recheck_words`.
+
+ERO (an arm of ICE) left the edge's defaults on 2026-12-22: the street
+cameras read those three letters off things that are not police
+(``docs/DECISIONS.md``). A sighting with one of these beside another
+marking is left alone, so an edge may still list one under
+``police.personnel.paired``; listed under ``markings``, what it makes is
+labeled here."""
 
 
 @dataclass(frozen=True)
@@ -162,6 +189,88 @@ def recheck(session: Session) -> int:
     return removed
 
 
+def _only_retired(markings: Iterable[object] | None) -> bool:
+    """True when ``markings`` names at least one word and every one is retired."""
+    words = {" ".join(str(word).upper().split()) for word in markings or ()} - {""}
+    return bool(words) and words <= RETIRED_MARKINGS
+
+
+def _on_retired_words(session: Session, subject: str) -> list[Event]:
+    """The unlabeled ``subject`` sightings judged by lettering that is all retired words."""
+    rows = session.execute(
+        select(PoliceMatch.event_id, PoliceMatch.markings).where(
+            PoliceMatch.subject == subject,
+            PoliceMatch.reason == "markings",
+            not_(exists(select(1).where(Label.event_id == PoliceMatch.event_id))),
+        )
+    )
+    wanted = [event_id for event_id, markings in rows if _only_retired(markings)]
+    found: list[Event] = []
+    for i in range(0, len(wanted), _BATCH):
+        batch = wanted[i : i + _BATCH]
+        found += session.scalars(select(Event).where(Event.id.in_(batch))).unique()
+    return found
+
+
+def _verdict(session: Session, event_id: uuid.UUID) -> str:
+    """The verdict of the newest label on a sighting, or an empty string."""
+    newest = select(Label.verdict).where(Label.event_id == event_id).order_by(Label.id.desc())
+    return session.scalar(newest.limit(1)) or ""
+
+
+def _label_not_police(session: Session, event: Event) -> None:
+    """Label one sighting as an admin's click would, and say so in the log."""
+    log.info(
+        "police sighting labeled not police: it rests on a word that no longer marks a person",
+        extra={
+            "event_id": str(event.id),
+            "camera": event.camera_id,
+            "started_at": event.started_at.isoformat(),
+            "markings": list(event.police.markings) if event.police is not None else [],
+        },
+    )
+    session.add(Label(event_id=event.id, verdict="not_police", true_text=""))
+    relabeled(session, event, "not_police")
+
+
+def recheck_words(session: Session) -> int:
+    """Label "not police" the unlabeled person sightings that rest on retired words alone.
+
+    An officer sighting takes the label and passes it to the faces found on
+    that person (:func:`api.police.relabeled`), so their people lose the
+    ``police`` tag with it. An officer sighting with a face an admin
+    confirmed as police is left, faces and all: an admin's word outranks
+    the rule. A face whose officer sighting is not stored, or is labeled
+    "not police", takes the label by itself.
+
+    Returns:
+        The number of sightings labeled here; the faces that followed their
+        officer are not counted. The caller commits.
+    """
+    labeled = 0
+    for officer in _on_retired_words(session, "person"):
+        faces = list(session.scalars(faces_of(officer.id)).unique())
+        if any(_verdict(session, face.id) == "police" for face in faces):
+            continue
+        _label_not_police(session, officer)
+        labeled += 1
+    session.flush()
+    for face in _on_retired_words(session, "face"):
+        officer_id = face.police.person_event_id if face.police is not None else None
+        if (
+            officer_id is not None
+            and session.get(Event, officer_id) is not None
+            and _verdict(session, officer_id) != "not_police"
+        ):
+            continue  # its officer sighting is unlabeled or confirmed: the face goes with it
+        _label_not_police(session, face)
+        labeled += 1
+    session.flush()
+    if labeled:
+        log.info("police recheck: retired words", extra={"labeled": labeled})
+    return labeled
+
+
 @dataclass
 class Score:
     """What the limits make of the labeled lights-only sightings."""
@@ -203,12 +312,12 @@ def score(session: Session) -> Score:
 
 
 def run(settings: Settings) -> int:
-    """Recheck once against the configured database; returns the number removed."""
+    """Recheck once against the configured database; returns the number of sightings changed."""
     sessions = make_session_factory(make_engine(settings.database_url))
     with sessions() as session:
-        removed = recheck(session)
+        changed = recheck(session) + recheck_words(session)
         session.commit()
-    return removed
+    return changed
 
 
 if __name__ == "__main__":  # pragma: no cover
