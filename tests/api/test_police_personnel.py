@@ -21,6 +21,7 @@ from api.models import Camera, Event, FaceMatch, Tag
 from api.settings import Settings
 from api.storage import event_key
 from tests.api.conftest import BUCKET
+from tests.api.helpers import seen
 from tests.api.test_agent_api import CAMERAS, EVENT
 from tests.api.test_faces import _crop, _face_key, _match, jobs  # noqa: F401
 from tests.api.test_police import _police_event
@@ -591,7 +592,7 @@ def test_the_police_view_narrows_to_vehicles_or_people_and_to_chosen_cameras(
 
     # The toggle and the cameras, with what is chosen marked, and each keeping the other.
     page = html.unescape(anon.get("/timeline?kind=police&who=people&cam=front-gate").text)
-    form = page.split('class="card police-filter"')[1].split("</form>")[0]
+    form = page.split('class="card timeline-filter"')[1].split("</form>")[0]
     assert 'href="/timeline?show=all&kind=police&who=people&cam=front-gate" class="on"' in form
     assert 'href="/timeline?show=all&kind=police&who=vehicles&cam=front-gate" class=""' in form
     assert 'href="/timeline?show=all&kind=police&cam=front-gate" class=""' in form
@@ -604,9 +605,11 @@ def test_the_police_view_narrows_to_vehicles_or_people_and_to_chosen_cameras(
     page = html.unescape(client.get("/timeline?kind=police&who=people&cam=front-gate").text)
     assert 'name="back" value="/timeline?show=all&kind=police&who=people&cam=front-gate"' in page
 
-    # Only the police view narrows: the others have no such controls and ignore the link.
-    page = client.get("/timeline?who=people&cam=back-yard").text
-    assert 'class="card police-filter"' not in page
+    # Only the police view narrows to vehicles or people: the others have no such toggle
+    # and ignore the link.
+    page = client.get("/timeline?who=people").text
+    assert 'aria-label="Police sightings of"' not in page
+    assert 'name="who"' not in page
     assert f'id="{cruiser}"' in page
     # A camera's own page narrows to vehicles or people, and has no cameras to pick.
     page = html.unescape(client.get("/camera/front-gate?kind=police&who=vehicles").text)
@@ -614,3 +617,82 @@ def test_the_police_view_narrows_to_vehicles_or_people_and_to_chosen_cameras(
     assert f'id="{officer}"' not in page
     assert 'href="/camera/front-gate?show=all&kind=police&who=people"' in page
     assert 'name="cam"' not in page
+
+
+def test_every_timeline_narrows_to_plates_faces_or_police_and_to_chosen_cameras(
+    client: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    more = [{**CAMERAS[0], "id": name, "name": name} for name in ("back-yard", "alley")]
+    client.post("/v1/agent/heartbeat", json={"cameras": [*CAMERAS, *more]}, headers=agent_headers)
+    plate = seen(client, agent_headers, 0, plate="ABC123")  # at the front gate
+    far_plate = seen(client, agent_headers, 0, plate="XYZ789", camera="back-yard")
+    face = seen(client, agent_headers, 0, face=True)
+    far_face = seen(client, agent_headers, 0, face=True, camera="back-yard")
+    officer = _officer(client, agent_headers)  # at the front gate
+    cruiser = _police_event(client, agent_headers, camera="back-yard")  # no plate was read
+    sightings = (plate, far_plate, face, far_face, officer, cruiser)
+
+    def listed(http: httpx.Client, query: str, path: str = "/timeline") -> set[str]:
+        page = http.get(f"{path}?show=all{query}").text
+        return {event for event in sightings if f'id="{event}"' in page}
+
+    for http in (client, anon):
+        assert listed(http, "") == set(sightings)
+        assert listed(http, "&kind=plate") == {plate, far_plate}
+        assert listed(http, "&kind=person") == {face, far_face}
+        assert listed(http, "&kind=police") == {officer, cruiser}
+        # Links from before the toggle: a vehicle is a plate read or a police vehicle.
+        assert listed(http, "&kind=vehicle") == {plate, far_plate, cruiser}
+        assert listed(http, "&kind=dogs") == set(sightings)  # not a choice: everything
+        # The cameras narrow every one of them.
+        assert listed(http, "&cam=back-yard") == {far_plate, far_face, cruiser}
+        assert listed(http, "&cam=front-gate&cam=back-yard") == set(sightings)
+        assert listed(http, "&cam=alley") == set()
+        assert listed(http, "&kind=plate&cam=front-gate") == {plate}
+        assert listed(http, "&kind=person&cam=back-yard") == {far_face}
+        assert listed(http, "&kind=police&cam=front-gate") == {officer}
+        # A camera that is not listed is no narrowing at all.
+        assert listed(http, "&kind=plate&cam=nowhere") == {plate, far_plate}
+        # A camera's own page narrows the same way, to its own sightings.
+        assert listed(http, "&kind=plate", "/camera/back-yard") == {far_plate}
+        assert listed(http, "&kind=person&cam=front-gate", "/camera/back-yard") == {far_face}
+
+
+def test_the_filter_card_marks_what_is_chosen_and_every_link_keeps_the_narrowing(
+    client: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    more = [{**CAMERAS[0], "id": name, "name": name} for name in ("back-yard", "alley")]
+    client.post("/v1/agent/heartbeat", json={"cameras": [*CAMERAS, *more]}, headers=agent_headers)
+    seen(client, agent_headers, 0, plate="XYZ789", camera="back-yard")
+
+    # The toggle and the cameras, with what is chosen marked, and each keeping the other.
+    page = html.unescape(anon.get("/timeline?kind=plate&cam=back-yard").text)
+    assert "<title>License plates" in page
+    form = page.split('class="card timeline-filter"')[1].split("</form>")[0]
+    assert 'href="/timeline?show=all&kind=plate&cam=back-yard" class="on"' in form
+    assert 'href="/timeline?show=all&cam=back-yard" class=""' in form
+    assert 'href="/timeline?show=all&kind=person&cam=back-yard" class=""' in form
+    assert 'href="/timeline?show=all&kind=police&cam=back-yard" class=""' in form
+    assert 'name="kind" value="plate"' in form
+    assert 'name="cam" value="back-yard" checked' in form
+    assert 'name="cam" value="front-gate" >' in form
+    assert 'href="/timeline?show=all&kind=plate">all cameras</a>' in form
+    assert 'aria-label="Police sightings of"' not in form
+    # Everything is the choice until another is made, and has no kind to send.
+    form = anon.get("/timeline").text.split('class="card timeline-filter"')[1].split("</form>")[0]
+    assert 'href="/timeline?show=all" class="on"' in form
+    assert 'name="kind"' not in form
+    assert "all cameras</a>" not in form
+    # The view links, the older page and an admin's forms come back to the same narrowing.
+    assert "show=unlabeled&kind=plate&cam=back-yard" in page
+    page = html.unescape(client.get("/timeline?kind=plate&cam=back-yard").text)
+    assert 'name="back" value="/timeline?show=all&kind=plate&cam=back-yard"' in page
+    page = html.unescape(client.get("/timeline?show=hidden&cam=back-yard").text)
+    assert 'href="/timeline?show=hidden&kind=person&cam=back-yard"' in page
+    # A camera's own page has the toggle and no cameras to pick; a search has neither.
+    page = html.unescape(anon.get("/camera/front-gate?kind=person").text)
+    assert 'href="/camera/front-gate?show=all&kind=plate" class=""' in page
+    assert 'href="/camera/front-gate?show=all&kind=person" class="on"' in page
+    assert 'name="cam"' not in page
+    assert "<form" not in page.split("<main>")[1]  # nothing to submit, so no form
+    assert 'class="card timeline-filter"' not in anon.get("/search", params={"q": "ABC"}).text

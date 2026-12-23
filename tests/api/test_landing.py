@@ -64,7 +64,7 @@ def test_a_visitor_lands_on_the_explanation(
     # What is kept: the camera's own retention, and no address.
     assert "A sighting recorded now is deleted, with its pictures, after 7 days." in text
     assert "Eleonore at Camp" not in text
-    for href in ("/timeline", "/timeline?kind=vehicle", "/stats", "/about"):
+    for href in ("/timeline", "/timeline?kind=plate", "/stats", "/about"):
         assert f'href="{href}"' in text, href
     # Each claim about someone else's system links its source.
     assert 'href="https://www.flocksafety.com/blog/' in text
