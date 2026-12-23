@@ -683,6 +683,15 @@ def test_the_filter_card_marks_what_is_chosen_and_every_link_keeps_the_narrowing
     assert 'href="/timeline?show=all" class="on"' in form
     assert 'name="kind"' not in form
     assert "all cameras</a>" not in form
+    # The card is closed before the sightings, by a tag and not by one escaped into text: left
+    # open, it takes in the first sighting's form, and the live refresh finds no sightings.
+    for path, tag in (("/timeline", "form"), ("/camera/back-yard", "div")):
+        for http in (client, anon):
+            raw = http.get(path).text
+            card = raw.split('class="card timeline-filter"')[1].split("<section ")[0]
+            assert f"&lt;/{tag}&gt;" not in raw
+            # The card's own opening tag is cut off by the split, so one more closes than opens.
+            assert card.count(f"</{tag}>") == card.count(f"<{tag} ") + 1
     # The view links, the older page and an admin's forms come back to the same narrowing.
     assert "show=unlabeled&kind=plate&cam=back-yard" in page
     page = html.unescape(client.get("/timeline?kind=plate&cam=back-yard").text)
