@@ -33,6 +33,8 @@ HEALTH_RETRY_S = 3600.0
 
 NEST_TIMEOUT_S = 90.0
 """Nest calls wait on Google and on the API's per-device command quota (up to a minute)."""
+RING_TIMEOUT_S = 30.0
+"""Ring calls wait on Ring, which the API asks at most twice."""
 
 
 SERVER_LIVE_S: Final = 180.0
@@ -60,8 +62,8 @@ class ApiRejectedError(ApiError):
         self.status = status
 
 
-class NestApiError(ApiError):
-    """The API refused a Nest call; ``reason`` mirrors Google's error status.
+class CameraServiceError(ApiError):
+    """The API refused a call it makes to a camera's maker for the edge.
 
     Attributes:
         status: HTTP status from the API.
@@ -74,6 +76,14 @@ class NestApiError(ApiError):
         self.status = status
         self.reason = reason
         self.message = message
+
+
+class NestApiError(CameraServiceError):
+    """The API refused a Nest call; ``reason`` mirrors Google's error status."""
+
+
+class RingApiError(CameraServiceError):
+    """The API refused a Ring call; ``reason`` says why (``NOT_CONNECTED``, ``UPSTREAM``...)."""
 
 
 class ApiClient:
@@ -128,13 +138,39 @@ class ApiClient:
             ApiError: If the API cannot be reached.
         """
         path = f"/v1/agent/nest/{camera_id}/{action}"
+        return self._camera_call(path, body, NEST_TIMEOUT_S, NestApiError)
+
+    def ring(
+        self, camera_id: str, action: str, body: dict[str, object] | None = None
+    ) -> dict[str, object]:
+        """Call one of the Ring endpoints for a camera.
+
+        ``action`` is ``device`` (a GET) or ``live`` (a POST, with an empty
+        body). The API holds the Ring account; ``live`` returns what one live
+        view needs and no more.
+
+        Raises:
+            RingApiError: If the API answers with an error.
+            ApiError: If the API cannot be reached.
+        """
+        path = f"/v1/agent/ring/{camera_id}/{action}"
+        return self._camera_call(path, body, RING_TIMEOUT_S, RingApiError)
+
+    def _camera_call(
+        self,
+        path: str,
+        body: dict[str, object] | None,
+        timeout_s: float,
+        error: type[CameraServiceError],
+    ) -> dict[str, object]:
+        """GET ``path``, or POST ``body`` to it, and return the JSON object it answers."""
         url = f"{self.base_url}{path}"
         try:
             if body is None:
-                response = self._client.get(url, headers=self._headers, timeout=NEST_TIMEOUT_S)
+                response = self._client.get(url, headers=self._headers, timeout=timeout_s)
             else:
                 response = self._client.post(
-                    url, json=body, headers=self._headers, timeout=NEST_TIMEOUT_S
+                    url, json=body, headers=self._headers, timeout=timeout_s
                 )
         except httpx.HTTPError as exc:
             msg = f"{path}: {type(exc).__name__}"
@@ -149,7 +185,7 @@ class ApiClient:
                 reason, message = str(detail.get("reason", "")), str(detail.get("message", ""))
             elif detail is not None:
                 message = str(detail)
-            raise NestApiError(path, response.status_code, reason, message)
+            raise error(path, response.status_code, reason, message)
         if response.status_code == 204 or not response.content:
             return {}
         data = response.json()

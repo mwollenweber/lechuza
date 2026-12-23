@@ -48,8 +48,8 @@ def camera_fields(entry: dict[str, object]) -> dict[str, object]:
         msg = "cameras: every camera needs an id of lower-case letters, digits and dashes"
         raise ValueError(msg)
     adapter = entry.get("adapter")
-    if adapter not in ("dahua", "generic", "nest", "earthcam", "youtube"):
-        msg = f"{camera_id}: adapter must be dahua, generic, nest, earthcam or youtube"
+    if adapter not in ("dahua", "generic", "nest", "ring", "earthcam", "youtube"):
+        msg = f"{camera_id}: adapter must be dahua, generic, nest, ring, earthcam or youtube"
         raise ValueError(msg)
     place = entry.get("location")
     place = place if isinstance(place, dict) else {}

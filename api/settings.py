@@ -45,6 +45,8 @@ class Settings:
     session_ttl_hours: int = 168
     nest_secret_id: str = "lechuza/nest"  # noqa: S105 - a secret's name, not a value
     """Secrets Manager secret holding the Google Nest account, written from the UI."""
+    ring_secret_id: str = "lechuza/ring"  # noqa: S105 - a secret's name, not a value
+    """Secrets Manager secret holding the Ring account's grant, written from the UI."""
     edge_secret_id: str = "lechuza/edge"  # noqa: S105 - a secret's name, not a value
     """Secrets Manager secret holding the values edge workers are sent: camera
     credentials and alert channels, written from the UI (``api.edgeconf``)."""
@@ -99,6 +101,7 @@ class Settings:
             cookie_secure=os.environ.get("LECHUZA_COOKIE_SECURE", "") == "1",
             session_ttl_hours=int(os.environ.get("LECHUZA_SESSION_TTL_HOURS", "168")),
             nest_secret_id=os.environ.get("NEST_SECRET_ID", "lechuza/nest"),
+            ring_secret_id=os.environ.get("RING_SECRET_ID", "lechuza/ring"),
             edge_secret_id=os.environ.get("EDGE_SECRET_ID", "lechuza/edge"),
             face_merge_threshold=float(os.environ.get("FACE_MERGE_THRESHOLD", "0.5")),
             face_merge_interval_s=int(os.environ.get("FACE_MERGE_INTERVAL_S", "600")),

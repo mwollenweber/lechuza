@@ -23,6 +23,7 @@ from api.geocode import Geocoder
 from api.health import RequestLog
 from api.jobs import JobQueue, NullQueue
 from api.nest import NestStore
+from api.ring import RingStore
 from api.routes import account, agent, edge, health, sightmap, stats, ui
 from api.settings import Settings, origin
 from api.stats import StatsCache
@@ -240,6 +241,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.requests = RequestLog()
     application.state.started_at = datetime.now(tz=UTC)
     application.state.nest = NestStore(settings.nest_secret_id, settings.aws_endpoint_url)
+    application.state.ring = RingStore(settings.ring_secret_id, settings.aws_endpoint_url)
     application.state.edge_secrets = EdgeSecrets(settings.edge_secret_id, settings.aws_endpoint_url)
     # Street addresses typed on the camera forms; off unless an endpoint is named.
     application.state.geocoder = Geocoder(settings.geocoder_url, near=settings.map_center)

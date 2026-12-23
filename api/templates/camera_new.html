@@ -50,6 +50,23 @@
     <input type="hidden" name="device_id" value="{{ form.device_id }}">
     {% endif %}
     <small>The edge needs outbound internet access, including UDP. It needs no Nest password of its own.</small>
+    {% elif chosen == 'ring' %}
+    {% if ring_devices %}
+    <label>Which camera
+      <select name="device_id" required>
+        {% for d in ring_devices %}<option value="{{ d.device_id }}" {{ 'selected' if form.device_id == d.device_id else '' }}>{{ d.name }}{{ ' (battery)' if d.battery else '' }}{{ ' (offline)' if not d.online else '' }}</option>{% endfor %}
+      </select>
+      <small>The cameras on your Ring account. To use another account, <a href="/cameras/ring">sign in to it</a>.</small>
+    </label>
+    {% else %}
+    <div class="nest-guide">
+      {% if ring_error %}<p style="color:var(--warn); margin:0 0 6px">{{ ring_error }}</p>{% endif %}
+      <p style="margin:0 0 6px">A Ring camera's video comes from Ring, so first sign in to the Ring account that owns the camera. It is done once, and every Ring camera after that is picked from a list here.</p>
+      <p style="margin:0"><a href="/cameras/ring"><strong>Connect your Ring account</strong></a>, then come back to this page.</p>
+    </div>
+    <input type="hidden" name="device_id" value="{{ form.device_id }}">
+    {% endif %}
+    <small>The edge needs outbound internet access, including UDP. It needs no Ring password of its own. A camera on battery is drained by being watched all day; wired cameras suit this.</small>
     {% elif chosen == 'youtube' %}
     <label>Link to the live stream <input type="text" name="video_id" value="{{ form.video_id }}" placeholder="https://www.youtube.com/watch?v=xqdukYhcGEU" required><small>Paste the link from your browser's address bar while the stream plays. The stream must be public and live.</small></label>
     <label>Tallest picture

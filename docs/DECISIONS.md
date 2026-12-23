@@ -2493,3 +2493,88 @@ or removed as the video needs.
   kept in the UI), a form for the settings instead of JSON, and letting an
   owner who is not an admin onboard a camera.
 
+
+## 2026-12-22 Ring cameras: the app's sign-in, a ticket for the edge, a live view kept open
+
+The owner asked that Ring cameras could be added.
+
+- **Ring has no API for this.** It gives a camera's owner no RTSP feed and
+  no developer programme like Google's Device Access. What exists is what
+  Ring's own apps use, as worked out by two open-source projects:
+  python-ring-doorbell (behind Home Assistant's Ring integration) and
+  ring-client-api (behind Homebridge's). lechuza speaks the same protocol,
+  and names itself as Ring's Android app as they do, because Ring issues
+  an OAuth client to nobody else. Ring does not support this and can
+  change or block it without notice; the Ring page and the README say so.
+- **Its own small client, not those libraries.** `common/ring/client.py`
+  makes four HTTPS calls with the standard library, like the Nest client,
+  so the API image gains no dependency. The edge needs only the
+  signalling (`edge/ring/webrtc.py`); it already has aiortc for Nest, and
+  gains `websockets`, which was in the lock file already.
+- **The password is used once.** An admin types the account's email,
+  password and verification code at `/cameras/ring`. They go to Ring in
+  one request; the refresh token that comes back is what is kept. Every
+  Ring account has two-step verification, so the first request, without a
+  code, only makes Ring send one. Nothing is kept between the two steps:
+  the page asks for the password again with the code, rather than hold a
+  password on the server for a minute. The UUID that names this client to
+  Ring is made from the secret's name and the email, so both requests
+  carry the same one and connecting again adds no second entry to the
+  account's authorized devices.
+- **One secret, written by the API only**, `lechuza/ring`, as the Nest
+  account is. Ring replaces the refresh token each time an access token is
+  made from it (about hourly), so the API saves every new one. If a save
+  fails the API logs it and goes on with the token in memory; a restart
+  before the next save would then need the account connected again. When
+  Ring refuses a grant the API reads the secret once more, in case another
+  process saved a newer one, and after that does not ask Ring again until
+  an admin signs in: every Ring camera's health check comes through the
+  same grant, and Ring throttles a client whose sign-ins keep failing.
+  This assumes one API process, as production runs; two would each rotate
+  the token under the other.
+- **The edge gets a ticket, not a token.** A Ring token can do whatever
+  the app can: read recordings, change settings, and on an account with a
+  Ring Alarm more than cameras. It stays in the API. For each live view
+  the edge asks `POST /v1/agent/ring/{camera_id}/live`. The API applies
+  the checks it applies for Nest (onboarded in the UI, this worker's,
+  enabled), takes the camera's number from the registry, and returns that
+  number and a ticket for Ring's signalling socket. The edge opens the
+  socket, offers WebRTC, and the video comes to it from Ring.
+- **What the ticket leaves open.** Ring issues it for the account, not
+  for one camera. Whoever holds a worker's key can get a ticket by naming
+  a camera that worker runs, and could then ask the socket for a live view
+  of another camera on the same Ring account, if they know its number. The
+  API tells a worker only the numbers of its own cameras. This is weaker
+  than Nest, where the API makes every call and names the device itself.
+  As far as the open-source clients show, a ticket opens nothing but that
+  socket. Closing the gap means the API carrying the signalling socket for
+  the edge and filling in the camera's number: one long-lived WebSocket
+  per Ring camera through a single API process, each dropped by every
+  deploy. Not done; it is the next step if Ring cameras of several owners
+  ever share one account.
+- **A live view kept open.** Ring has no continuous stream to subscribe
+  to. lechuza opens a live view, tells Ring to keep it (`activate_session`,
+  then a ping every five seconds), and reads it until Ring ends it, which
+  it does after a while (about ten minutes). The capture then ends and the
+  reader's usual backoff opens the next, as with a Nest camera on battery.
+  The cost is the camera's: one on battery wakes for each live view and a
+  constant one drains it in days, and the Ring app may list every live
+  view in the camera's history. The page says so beside the list, and
+  lists wired cameras first.
+- **Nest and Ring share the capture.** The thread, event loop and frame
+  queue that turn a WebRTC session into something `StreamReader` can read
+  moved from `edge/nest/capture.py` to `edge/webrtc_capture.py`; each
+  maker supplies only how its session is negotiated.
+- **H264 only.** aiortc decodes H264 and VP8. A camera that sends only
+  H265 will not connect; the edge logs the codecs Ring's answer offered.
+- **No migration.** `camera.device_id`, added for Nest, holds Ring's
+  number for the camera.
+- **On AWS the host's role needs the new secret** (`RingSecret` in
+  `infra/aws/terraform/compute.tf`), which takes a `terraform apply`.
+- **Not verified against Ring.** The tests run the sign-in, the rotation,
+  the agent endpoints and the whole live view against local stand-ins: a
+  fake of Ring's HTTP endpoints, and a fake signalling server whose camera
+  is an aiortc peer, answering the way the open-source clients say Ring
+  does (`sendrecv` to a receive-only offer, candidates in their own
+  messages). Nobody has signed in to a Ring account with it yet. The
+  shape of Ring's messages is the part most likely to need a fix.

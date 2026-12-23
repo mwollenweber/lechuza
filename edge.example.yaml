@@ -14,7 +14,7 @@ agent:
   thumbnail_interval_s: 10   # minimum seconds between thumbnails
   thumbnail_width: 320
   health_interval_s: 60
-  stale_after_s: 30         # a reader silent this long is replaced; also the limit to open and get a first frame
+  stale_after_s: 30         # a reader silent this long is replaced; also the limit to open and get a first frame (Ring: 120)
   nest_connect_after_s: 180  # Nest only: its limit to open and get a first frame; must be above 150
   # The agent exits (code 3) when it stops doing its job, so Docker's restart
   # policy starts it fresh; see edge/watchdog.py. Defaults shown.
@@ -223,6 +223,22 @@ cameras:
   #   analytics:
   #     alpr: false
   #     face: true
+
+  # A Ring camera or doorbell must be onboarded in the UI (/cameras/ring),
+  # which also signs in to the Ring account; the edge then gets it from the
+  # registry. The API hands out a ticket for each live view and picks the
+  # device from the registry, so an entry here alone is refused
+  # (NOT_ONBOARDED). Shown for the shape only. Video comes over WebRTC from
+  # Ring's servers, so there is no host and the edge holds no Ring
+  # credentials; api: must be set. Ring has one stream, read for both sub
+  # and main. A camera on battery is drained by being watched all day.
+  # - id: driveway
+  #   name: Driveway (Ring Stick Up Cam)
+  #   adapter: ring
+  #   device_id: "123456789"   # Ring's number for the camera, as /cameras/ring lists it
+  #   analytics:
+  #     alpr: true
+  #     face: false
 
   # A public EarthCam webcam, read over HLS. `page` is the camera's page
   # under www.earthcam.com and `cam` its name there (the ?cam= in its link).
