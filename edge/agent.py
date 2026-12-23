@@ -33,6 +33,7 @@ from edge.adapters.dahua import DahuaCamera
 from edge.adapters.earthcam import EarthCamCamera
 from edge.adapters.generic import GenericCamera
 from edge.adapters.nest import ApiSdm, NestCamera
+from edge.adapters.ring import ApiRing, RingCamera
 from edge.adapters.youtube import YouTubeCamera
 from edge.alerts import AlertDispatcher, AlertSender, EmailSender, SlackSender, WebhookSender
 from edge.alpr import (
@@ -46,6 +47,7 @@ from edge.alpr import (
 from edge.api_client import ApiClient, EventSpool, Uplink
 from edge.capture import CaptureFactory, StreamReader, open_ffmpeg_capture
 from edge.config import (
+    RING_CONNECT_AFTER_S,
     YOUTUBE_CONNECT_AFTER_S,
     AgentConfig,
     AlertConfig,
@@ -57,6 +59,7 @@ from edge.config import (
     EmailAlertConfig,
     GenericCameraConfig,
     NestCameraConfig,
+    RingCameraConfig,
     SlackAlertConfig,
     StreamPolicy,
     WebhookAlertConfig,
@@ -134,19 +137,36 @@ def nest_source(api: ApiConfig) -> ApiSdm:
         return _nest_sources[key]
 
 
+_ring_sources: dict[tuple[str, str], ApiRing] = {}
+_ring_lock = threading.Lock()
+
+
+def ring_source(api: ApiConfig) -> ApiRing:
+    """The API-backed Ring client every Ring camera of this agent shares.
+
+    The API holds the Ring account; one shared client keeps one HTTP
+    connection pool to it.
+    """
+    key = (api.url, api.key_env)
+    with _ring_lock:
+        if key not in _ring_sources:
+            _ring_sources[key] = ApiRing(ApiClient(api.url, api.key_env))
+        return _ring_sources[key]
+
+
 def build_adapter(config: CameraConfig, api: ApiConfig | None = None) -> CameraAdapter:
     """Create the adapter a camera config asks for, with credentials from the environment.
 
     Args:
         config: One camera entry from the edge config.
-        api: The API Nest cameras stream through; Nest needs it.
+        api: The API Nest and Ring cameras stream through; they need it.
 
     Returns:
         A ready adapter.
 
     Raises:
         MissingCredentialsError: If the named environment variables are unset,
-            or a Nest camera runs without an API.
+            or a Nest or Ring camera runs without an API.
     """
     if isinstance(config, DahuaCameraConfig):
         return DahuaCamera.from_env(
@@ -164,6 +184,11 @@ def build_adapter(config: CameraConfig, api: ApiConfig | None = None) -> CameraA
             msg = f"camera {config.id}: Nest cameras stream through the API; set api"
             raise MissingCredentialsError(msg)
         return NestCamera(config.id, config.device_id, nest_source(api))
+    if isinstance(config, RingCameraConfig):
+        if api is None:
+            msg = f"camera {config.id}: Ring cameras stream through the API; set api"
+            raise MissingCredentialsError(msg)
+        return RingCamera(config.id, config.device_id, ring_source(api))
     if isinstance(config, EarthCamCameraConfig):
         return EarthCamCamera(config.id, config.page, config.cam)
     if isinstance(config, YouTubeCameraConfig):
@@ -295,8 +320,8 @@ class CameraRunner(threading.Thread):
         settings: Host-wide agent settings.
         adapter: Adapter built for the camera.
         capture_factory: How RTSP sessions are opened; tests inject a fake. An
-            adapter that opens its own sessions (Nest, YouTube) is used instead of the
-            FFmpeg default.
+            adapter that opens its own sessions (Nest, Ring, YouTube) is used
+            instead of the FFmpeg default.
         backend_factory: Builds the ALPR models when ``analytics.alpr`` is on.
         object_backend_factory: Builds the vehicle/person detector.
         face_backend_factory: Builds the face detector when ``analytics.face`` is on.
@@ -342,13 +367,16 @@ class CameraRunner(threading.Thread):
         if isinstance(adapter, CaptureSource) and capture_factory is open_ffmpeg_capture:
             capture_factory = adapter.open_capture
         self._factory = capture_factory
-        # Nest, EarthCam and YouTube have one stream; every profile reads the sub reader.
+        # Nest, Ring, EarthCam and YouTube have one stream; every profile reads the sub reader.
         self.single_stream = isinstance(
-            config, NestCameraConfig | EarthCamCameraConfig | YouTubeCameraConfig
+            config,
+            NestCameraConfig | RingCameraConfig | EarthCamCameraConfig | YouTubeCameraConfig,
         )
         connect_after_s = settings.stale_after_s
         if isinstance(config, NestCameraConfig):
             connect_after_s = settings.nest_connect_after_s
+        elif isinstance(config, RingCameraConfig):
+            connect_after_s = max(settings.stale_after_s, RING_CONNECT_AFTER_S)
         elif isinstance(config, YouTubeCameraConfig):
             connect_after_s = max(settings.stale_after_s, YOUTUBE_CONNECT_AFTER_S)
         self.connect_after_s = connect_after_s

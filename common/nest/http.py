@@ -15,6 +15,8 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 TIMEOUT_SECONDS = 30
+MAX_ERROR_BODY = 4000
+"""Characters of an error response kept on :class:`HttpError`."""
 
 
 class HttpError(RuntimeError):
@@ -24,20 +26,24 @@ class HttpError(RuntimeError):
         status: HTTP status code, or 0 when no response arrived (reason NETWORK_ERROR).
         reason: Google API error status (for example RESOURCE_EXHAUSTED), if present.
         message: Error message from the response body, if present.
+        body: The start of the response body as sent, for callers that need
+            more of it than ``reason`` and ``message``. Left out of ``str()``.
     """
 
-    def __init__(self, status: int, reason: str, message: str) -> None:
+    def __init__(self, status: int, reason: str, message: str, body: str = "") -> None:
         """Initialize the error.
 
         Args:
             status: HTTP status code.
             reason: Google API error status, or an empty string.
             message: Error message from the body, or an empty string.
+            body: The start of the response body, or an empty string.
         """
         super().__init__(f"HTTP {status} {reason}: {message}".strip())
         self.status = status
         self.reason = reason
         self.message = message
+        self.body = body
 
 
 def _parse_error(exc: urllib.error.HTTPError) -> HttpError:
@@ -46,7 +52,7 @@ def _parse_error(exc: urllib.error.HTTPError) -> HttpError:
     try:
         body = json.loads(raw)
     except json.JSONDecodeError:
-        return HttpError(exc.code, reason, message)
+        return HttpError(exc.code, reason, message, raw[:MAX_ERROR_BODY])
     err = body.get("error")
     if isinstance(err, dict):
         reason = str(err.get("status", ""))
@@ -55,7 +61,7 @@ def _parse_error(exc: urllib.error.HTTPError) -> HttpError:
         # OAuth token endpoint errors look like {"error": "invalid_grant", ...}.
         reason = err
         message = str(body.get("error_description", ""))
-    return HttpError(exc.code, reason, message)
+    return HttpError(exc.code, reason, message, raw[:MAX_ERROR_BODY])
 
 
 def request_json(

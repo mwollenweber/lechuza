@@ -24,6 +24,7 @@ from api.edgeconf import EdgeSecrets, EdgeSecretsError
 from api.jobs import JobQueue, NullQueue
 from api.models import Agent, Camera, Event, FaceMatch, HotlistHit, PlateRead, PoliceMatch
 from api.nest import NestNotReadyError, NestStore, NestStoreError
+from api.ring import RingNotReadyError, RingStore, RingStoreError
 from api.schemas import (
     MAX_HEALTH_BYTES,
     AgentHealthIn,
@@ -41,12 +42,15 @@ from api.schemas import (
     NestSessionOut,
     PlateListsOut,
     PoliceIn,
+    RingDeviceOut,
+    RingLiveOut,
     UploadOut,
     UploadRequest,
 )
 from api.storage import MORE_PICTURES, Storage, event_key
 from common.nest.http import HttpError
 from common.nest.sdm import CameraUnavailableError
+from common.ring.client import GrantRefusedError, RingError
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/agent", tags=["agent"])
@@ -64,6 +68,11 @@ def get_storage(request: Request) -> Storage:
 def get_nest(request: Request) -> NestStore:
     """The app's Nest account store."""
     return request.app.state.nest  # type: ignore[no-any-return]
+
+
+def get_ring(request: Request) -> RingStore:
+    """The app's Ring account store."""
+    return request.app.state.ring  # type: ignore[no-any-return]
 
 
 def get_edge_secrets(request: Request) -> EdgeSecrets:
@@ -463,37 +472,52 @@ def _problem(status: int, reason: str, message: str, **headers: str) -> HTTPExce
     )
 
 
-def _nest_device(session: Session, agent: Agent, camera_id: str, *, running: bool) -> str:
-    """The SDM device ID behind one of this agent's onboarded Nest cameras.
+ACCOUNT_CAMERAS = {"nest": "Nest", "ring": "Ring"}
+"""Adapters whose cameras belong to an account connected in the UI, with their names."""
+
+
+def _account_device(
+    session: Session, agent: Agent, camera_id: str, adapter: str, *, running: bool
+) -> str:
+    """The device ID behind one of this agent's onboarded Nest or Ring cameras.
 
     Only cameras an admin onboarded in the UI qualify: the device ID comes
-    from the registry, never from the edge, so an agent key can reach the
-    devices an admin picked and nothing else on the Google account.
+    from the registry, never from the edge, so an agent key is given the
+    devices an admin picked and nothing else on the account.
 
     Args:
         session: Database session.
         agent: The calling agent.
         camera_id: Camera the edge is running.
+        adapter: ``nest`` or ``ring``.
         running: Whether the call starts or keeps a session (refused for a
             disabled camera); stopping one is always allowed.
 
     Raises:
-        HTTPException: 404 if no such Nest camera is this agent's (or
+        HTTPException: 404 if no such camera of that kind is this agent's (or
             unassigned), 409 if it is disabled or was not onboarded in the UI.
     """
+    kind = ACCOUNT_CAMERAS[adapter]
     camera = session.get(Camera, camera_id)
     if (
         camera is None
         or camera.deleted_at is not None
-        or camera.adapter != "nest"
+        or camera.adapter != adapter
         or camera.agent_id not in {None, agent.id}
     ):
-        raise _problem(404, "NOT_FOUND", f"no Nest camera {camera_id} for this agent")
+        raise _problem(404, "NOT_FOUND", f"no {kind} camera {camera_id} for this agent")
     if camera.source != "ui" or not camera.device_id:
-        raise _problem(409, "NOT_ONBOARDED", "onboard this Nest camera in the UI at /cameras/nest")
+        raise _problem(
+            409, "NOT_ONBOARDED", f"onboard this {kind} camera in the UI at /cameras/{adapter}"
+        )
     if running and not camera.enabled:
         raise _problem(409, "DISABLED", f"camera {camera_id} is disabled")
     return camera.device_id
+
+
+def _nest_device(session: Session, agent: Agent, camera_id: str, *, running: bool) -> str:
+    """The SDM device ID behind one of this agent's onboarded Nest cameras."""
+    return _account_device(session, agent, camera_id, "nest", running=running)
 
 
 def _sdm[T](call: Callable[[], T]) -> T:
@@ -520,10 +544,13 @@ def _sdm[T](call: Callable[[], T]) -> T:
         raise _problem(502, "UPSTREAM", "google refused the nest grant") from exc
 
 
-def _audit(request: Request, agent: Agent, camera_id: str, action: str) -> None:
-    """One log line per Nest call, so streaming from an unexpected place stands out."""
+def _audit(
+    request: Request, agent: Agent, camera_id: str, action: str, service: str = "nest"
+) -> None:
+    """One log line per Nest or Ring call, so streaming from an unexpected place stands out."""
     log.info(
-        "nest call",
+        "%s call",
+        service,
         extra={
             "agent_id": agent.id,
             "camera": camera_id,
@@ -622,3 +649,74 @@ def nest_stop(
     _audit(request, agent, camera_id, "stop")
     _sdm(lambda: nest.stop_webrtc(device_id, body.media_session_id))
     return Response(status_code=204)
+
+
+def _ring[T](call: Callable[[], T]) -> T:
+    """Run one Ring call, turning failures into errors the edge understands."""
+    try:
+        return call()
+    except RingNotReadyError as exc:
+        raise _problem(409, "NOT_CONNECTED", str(exc)) from exc
+    except RingStoreError as exc:
+        log.exception("ring secret unavailable")
+        raise _problem(503, "UNAVAILABLE", "ring credentials unavailable") from exc
+    except GrantRefusedError as exc:
+        raise _problem(
+            409, "NOT_CONNECTED", "ring refused the saved sign-in; connect it at /cameras/ring"
+        ) from exc
+    except RingError as exc:
+        log.warning("ring's answer was unusable: %s", exc)
+        raise _problem(502, "UPSTREAM", "ring's answer could not be used") from exc
+    except HttpError as exc:
+        if exc.status == 429:
+            raise _problem(
+                429, "RESOURCE_EXHAUSTED", "ring throttled the call", **{"Retry-After": "60"}
+            ) from exc
+        log.warning("ring refused a call: HTTP %s %s", exc.status, exc.reason)
+        raise _problem(502, exc.reason or "UPSTREAM", "ring refused the call") from exc
+
+
+@router.get("/ring/{camera_id}/device", response_model=RingDeviceOut)
+def ring_device(
+    request: Request,
+    response: Response,
+    *,
+    camera_id: str = PathParam(pattern=CAMERA_ID),
+    session: Session = Depends(get_session),  # noqa: B008
+    agent: Agent = Depends(current_agent),  # noqa: B008
+    ring: RingStore = Depends(get_ring),  # noqa: B008
+) -> RingDeviceOut:
+    """What Ring reports about one onboarded camera; the edge's health check."""
+    device_id = _account_device(session, agent, camera_id, "ring", running=False)
+    session.commit()  # release the connection before waiting on Ring
+    _audit(request, agent, camera_id, "device", "ring")
+    response.headers["Cache-Control"] = "no-store"
+    device = _ring(lambda: ring.device(device_id))
+    if device is None:
+        raise _problem(409, "FAILED_PRECONDITION", "the ring account no longer has this camera")
+    return RingDeviceOut(
+        name=device.name, kind=device.kind, online=device.online, battery=device.battery
+    )
+
+
+@router.post("/ring/{camera_id}/live", response_model=RingLiveOut)
+def ring_live(
+    request: Request,
+    response: Response,
+    *,
+    camera_id: str = PathParam(pattern=CAMERA_ID),
+    session: Session = Depends(get_session),  # noqa: B008
+    agent: Agent = Depends(current_agent),  # noqa: B008
+    ring: RingStore = Depends(get_ring),  # noqa: B008
+) -> RingLiveOut:
+    """A ticket for one live view of an onboarded camera, and the device to ask for.
+
+    The refresh token and access tokens stay in the API. The ticket opens
+    Ring's signalling socket, where the edge sets up the live view; Ring
+    issues it for the account, not for one camera (see ``api.ring``).
+    """
+    device_id = _account_device(session, agent, camera_id, "ring", running=True)
+    session.commit()
+    _audit(request, agent, camera_id, "live", "ring")
+    response.headers["Cache-Control"] = "no-store"
+    return RingLiveOut(device_id=device_id, ticket=_ring(ring.ticket))

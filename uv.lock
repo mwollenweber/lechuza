@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.14"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -1142,6 +1142,7 @@ edge = [
     { name = "onvif-zeep" },
     { name = "opencv-python" },
     { name = "rapidocr" },
+    { name = "websockets" },
     { name = "yt-dlp" },
 ]
 worker = [
@@ -1204,6 +1205,7 @@ requires-dist = [
     { name = "sqlalchemy", marker = "extra == 'api'", specifier = ">=2.0" },
     { name = "sqlalchemy", marker = "extra == 'worker'", specifier = ">=2.0" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'api'", specifier = ">=0.30" },
+    { name = "websockets", marker = "extra == 'edge'", specifier = ">=15" },
     { name = "yt-dlp", marker = "extra == 'edge'", specifier = ">=2026.12.6" },
 ]
 provides-extras = ["edge", "api", "worker"]

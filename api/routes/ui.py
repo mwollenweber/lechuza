@@ -14,7 +14,7 @@ import logging
 import re
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
@@ -40,12 +40,14 @@ from api.kept import NotCountedError
 from api.localtime import show as show_local
 from api.models import Camera, Event, Identity, User
 from api.nest import NestAccount, NestNotReadyError, NestStore, NestStoreError
-from api.routes.agent import get_jobs, get_nest, get_storage
+from api.ring import RingAccount, RingNotReadyError, RingStore, RingStoreError
+from api.routes.agent import get_jobs, get_nest, get_ring, get_storage
 from api.schemas import CameraDetailsForm, CameraForm, CameraSettingsForm
 from api.storage import MORE_PICTURES, Storage
 from common.nest import auth as nest_auth
 from common.nest.http import HttpError
 from common.nest.sdm import Device
+from common.ring.client import RingAuthError, RingDevice, RingError, TwoFactorRequiredError
 from vision.plates import normalize_plate, tidy_plate
 
 log = logging.getLogger(__name__)
@@ -889,7 +891,8 @@ def camera_new(
     one it is the form for that kind, in numbered steps: connect it, say
     where it is, choose what it looks for. A Nest camera's first step is
     the Google account, connected at ``/cameras/nest``, which links back
-    here with the chosen device.
+    here with the chosen device; a Ring camera's is the Ring account, at
+    ``/cameras/ring``.
     """
     admin = users.require_admin(request)
     adapter = adapter if adapter in ADAPTERS else ""
@@ -916,6 +919,11 @@ ADAPTERS: dict[str, tuple[str, str]] = {
         "A Nest Cam or Nest Doorbell. Its video comes from Google, through the Google account "
         "that owns it.",
     ),
+    "ring": (
+        "Ring camera",
+        "A Ring camera or video doorbell. Its video comes from Ring, through the Ring account "
+        "that owns it.",
+    ),
     "youtube": (
         "YouTube live stream",
         "A camera that is already broadcast live and in public on YouTube.",
@@ -940,6 +948,9 @@ def _onboarding(  # pylint: disable=too-many-arguments
 ) -> HTMLResponse:
     """The onboarding page: the kinds of camera, or the form for the ``chosen`` one."""
     devices, nest_error = _nest_devices(nest) if chosen == "nest" else ([], "")
+    ring_devices, ring_error = (
+        _ring_devices(request.app.state.ring) if chosen == "ring" else ([], "")
+    )
     return _page(
         request,
         session,
@@ -952,6 +963,8 @@ def _onboarding(  # pylint: disable=too-many-arguments
         form=form,
         nest_devices=devices,
         nest_error=nest_error,
+        ring_devices=ring_devices,
+        ring_error=ring_error,
         error=error,
         found=found,
     )
@@ -1078,6 +1091,117 @@ def nest_authorize(
     except (ValueError, RuntimeError) as exc:
         return _nest_render(request, session, nest, error=str(exc))
     return RedirectResponse("/cameras/nest", status_code=303)
+
+
+def _ring_devices(ring: RingStore) -> tuple[list[RingDevice], str]:
+    """Cameras on the Ring account, or an explanation of why there are none."""
+    try:
+        return ring.devices(), ""
+    except RingNotReadyError as exc:
+        return [], str(exc)
+    except (RingStoreError, RingError, HttpError) as exc:
+        return [], f"Ring: {exc}"
+
+
+@router.get("/cameras/ring", response_class=HTMLResponse)
+def ring_page(
+    request: Request,
+    session: Session = Depends(get_session),  # noqa: B008
+    ring: RingStore = Depends(get_ring),  # noqa: B008
+) -> HTMLResponse:
+    """Connect the Ring account and list its cameras."""
+    users.require_admin(request)
+    return _ring_render(request, session, ring)
+
+
+def _ring_render(  # pylint: disable=too-many-arguments
+    request: Request,
+    session: Session,
+    ring: RingStore,
+    *,
+    error: str = "",
+    email: str = "",
+    code_how: str = "",
+) -> HTMLResponse:
+    """The Ring page; ``code_how`` says where the verification code Ring asked for is."""
+    account: RingAccount | None = None
+    try:
+        account = ring.load()
+    except RingStoreError as exc:
+        error = error or str(exc)
+    devices, device_error = _ring_devices(ring) if account else ([], "")
+    onboarded = {c.device_id: c.id for c in queries.cameras(session) if c.adapter == "ring"}
+    return _page(
+        request,
+        session,
+        "ring.html",
+        title="Ring",
+        account=account,
+        secret_id=ring.secret_id,
+        email=email or (account.email if account else ""),
+        code_how=code_how,
+        devices=devices,
+        device_error=device_error,
+        onboarded=onboarded,
+        error=error,
+    )
+
+
+@dataclass(frozen=True)
+class _RingSignIn:
+    """What the Ring page's sign-in form sends."""
+
+    email: str
+    password: str = field(repr=False)
+    code: str
+
+
+def _ring_sign_in(
+    email: str = Form(default=""),
+    password: str = Form(default=""),
+    code: str = Form(default=""),
+) -> _RingSignIn:
+    """The sign-in form's fields, the code without the spaces Ring's text shows it with."""
+    return _RingSignIn(email.strip(), password, "".join(code.split()))
+
+
+@router.post("/cameras/ring/connect", response_model=None)
+def ring_connect(
+    request: Request,
+    form: _RingSignIn = Depends(_ring_sign_in),  # noqa: B008
+    session: Session = Depends(get_session),  # noqa: B008
+    ring: RingStore = Depends(get_ring),  # noqa: B008
+) -> Response:
+    """Sign in to Ring and save the grant it returns; the password is not kept.
+
+    Ring asks every account for a verification code. Without one on the
+    form, Ring sends it (or names the authenticator app) and the page asks
+    for it; the password is typed again with it, since nothing kept it.
+    """
+    try:
+        if not (form.email and form.password):
+            msg = "type the Ring account's email and password"
+            raise ValueError(msg)
+        ring.connect(form.email, form.password, form.code)
+    except TwoFactorRequiredError as exc:
+        return _ring_render(request, session, ring, email=form.email, code_how=exc.how)
+    except (ValueError, RingAuthError, RingStoreError) as exc:
+        return _ring_render(request, session, ring, error=str(exc), email=form.email)
+    return RedirectResponse("/cameras/ring", status_code=303)
+
+
+@router.post("/cameras/ring/disconnect", response_model=None)
+def ring_disconnect(
+    request: Request,
+    session: Session = Depends(get_session),  # noqa: B008
+    ring: RingStore = Depends(get_ring),  # noqa: B008
+) -> Response:
+    """Forget the Ring grant; its cameras stop at their next reconnect."""
+    try:
+        ring.disconnect()
+    except RingStoreError as exc:
+        return _ring_render(request, session, ring, error=str(exc))
+    return RedirectResponse("/cameras/ring", status_code=303)
 
 
 @router.post("/cameras/new", response_model=None)

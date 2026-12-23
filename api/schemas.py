@@ -534,6 +534,26 @@ class NestSessionOut(BaseModel):
     expires_at: datetime
 
 
+class RingDeviceOut(BaseModel):
+    """Response to ``GET /v1/agent/ring/{camera_id}/device``: what Ring reports."""
+
+    name: str
+    kind: str
+    online: bool
+    battery: bool
+
+
+class RingLiveOut(BaseModel):
+    """Response to ``POST /v1/agent/ring/{camera_id}/live``: what one live view needs.
+
+    ``ticket`` opens Ring's signalling socket and is a secret; ``device_id``
+    is the camera the registry holds, which the edge asks that socket for.
+    """
+
+    device_id: str
+    ticket: str
+
+
 _YOUTUBE_LINK = re.compile(
     r"^(?:https?://)?(?:www\.|m\.)?"
     r"(?:youtube\.com/(?:watch\?(?:[^#]*&)?v=|live/|embed/)|youtu\.be/)"
@@ -576,6 +596,43 @@ def earthcam_camera(value: str) -> tuple[str, str] | None:
     return (match["page"], match["cam"]) if match else None
 
 
+_CONNECTION: dict[str, tuple[tuple[str, ...], str]] = {
+    "dahua": (("host",), "host: required for a Dahua camera"),
+    "generic": (("sub_url_env",), "sub_url: required for a camera reached by its stream address"),
+    "nest": (
+        ("device_id",),
+        "device_id: pick the Nest camera (connect the account at /cameras/nest first)",
+    ),
+    "ring": (
+        ("device_id",),
+        "device_id: pick the Ring camera (connect the account at /cameras/ring first)",
+    ),
+    "youtube": (
+        ("video_id",),
+        "video_id: required for a YouTube live stream (the v= part of its link)",
+    ),
+    "earthcam": (
+        ("page", "cam"),
+        "earthcam_link: required for an EarthCam camera (its link with ?cam=)",
+    ),
+}
+"""For each kind of camera: the form fields that reach it, and what to say when one is empty."""
+
+
+def _require_connection(cleaned: dict[str, object]) -> None:
+    """Refuse a camera form that lacks what reaching a camera of its kind takes.
+
+    Raises:
+        ValueError: Naming the field to fill in.
+    """
+    adapter = str(cleaned.get("adapter") or "dahua")
+    fields, problem = _CONNECTION.get(adapter, ((), ""))
+    filled = all(cleaned.get(name) for name in fields)
+    # Ring numbers its cameras; anything else was not picked from the account's list.
+    if not filled or (adapter == "ring" and not str(cleaned["device_id"]).isdigit()):
+        raise ValueError(problem)
+
+
 def _where(raw: dict[str, str]) -> dict[str, str]:
     """A camera form's location and street address, tidied, both of which it must have.
 
@@ -607,7 +664,7 @@ class CameraForm(BaseModel):
 
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
     name: str = Field(default="", max_length=128)
-    adapter: Literal["dahua", "generic", "nest", "earthcam", "youtube"] = "dahua"
+    adapter: Literal["dahua", "generic", "nest", "ring", "earthcam", "youtube"] = "dahua"
     location: str = Field(min_length=1, max_length=256)
     address: str = Field(min_length=1, max_length=MAX_ADDRESS)
     lat: float | None = Field(default=None, ge=-90, le=90)
@@ -730,23 +787,8 @@ class CameraForm(BaseModel):
         cleaned: dict[str, object] = {k: v for k, v in raw.items() if v != ""}
         for flag in cls.FLAGS:
             cleaned[flag] = raw.get(flag, "") in ("1", "on", "true")
-        adapter = cleaned.get("adapter") or "dahua"
-        if adapter == "dahua" and not cleaned.get("host"):
-            msg = "host: required for a Dahua camera"
-            raise ValueError(msg)
-        if adapter == "nest" and not cleaned.get("device_id"):
-            msg = "device_id: pick the Nest camera (connect the account at /cameras/nest first)"
-            raise ValueError(msg)
-        if adapter == "youtube" and not cleaned.get("video_id"):
-            msg = "video_id: required for a YouTube live stream (the v= part of its link)"
-            raise ValueError(msg)
-        if adapter == "earthcam" and not (cleaned.get("page") and cleaned.get("cam")):
-            msg = "earthcam_link: required for an EarthCam camera (its link with ?cam=)"
-            raise ValueError(msg)
+        _require_connection(cleaned)
         cleaned.setdefault("credentials_env", "DAHUA")
-        if cleaned.get("adapter") == "generic" and not cleaned.get("sub_url_env"):
-            msg = "sub_url: required for a camera reached by its stream address"
-            raise ValueError(msg)
         # After the connection, as on the form: how to reach the camera, then where it is.
         cleaned.update(_where(raw))
         return cls.model_validate(cleaned)

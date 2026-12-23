@@ -110,6 +110,19 @@ at its end.
   On 2026-12-07 `main` was at `9fb7c64`; the only open PR was
   Dependabot's #59 (filelock).
 
+- Ring cameras (2026-12-22): an admin signs in to the Ring account at
+  `/cameras/ring`, the grant is kept in Secrets Manager (`lechuza/ring`),
+  and the edge keeps a live view of each onboarded camera open with a
+  ticket from the API (`/v1/agent/ring/{camera_id}/live`). See README
+  "Onboarding a Ring camera" and `docs/DECISIONS.md`. Open Ring items:
+  - Nothing has been run against a Ring account. The tests use local
+    stand-ins for Ring's endpoints and signalling server. The first
+    sign-in and the first live view are still to do, on a wired camera.
+  - On AWS, `terraform apply` must add `RingSecret` to the host's role
+    before an account can be connected.
+  - Edge sites need an image built from this change (it adds the
+    `websockets` package).
+
 ## What runs where
 
 - **AWS** (us-east-1, since 2026-11-07): one

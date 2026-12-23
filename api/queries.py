@@ -749,7 +749,7 @@ def _detection(camera: Camera) -> dict[str, object]:
     return dict(detection) if isinstance(detection, dict) else {}
 
 
-SINGLE_STREAM_ADAPTERS = frozenset({"nest", "earthcam", "youtube"})
+SINGLE_STREAM_ADAPTERS = frozenset({"nest", "ring", "earthcam", "youtube"})
 """Adapters whose cameras have one stream, read for main and sub alike (``CameraRunner.reader``)."""
 
 
