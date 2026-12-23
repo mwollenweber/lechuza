@@ -92,10 +92,20 @@ def _matches(word: str, key: str) -> bool:
 
 
 def _cancelled(text: str, marking: str, before: set[str]) -> bool:
-    """True when ``marking`` is read in ``text`` only right after a word of ``before``."""
-    key = fold(marking)
+    """True when ``marking`` is read in ``text`` only right after a word of ``before``.
+
+    A marking of several words (``BORDER PATROL``) is found where its words
+    stand together, as :func:`vision.police.find_markings` finds it, and the
+    word before its first is the one that cancels it.
+    """
+    keys = fold(marking).split()
     words = fold(text).split()
-    places = [i for i, word in enumerate(words) if _matches(word, key)]
+    span = len(keys)
+    places = [
+        i
+        for i in range(len(words) - span + 1)
+        if all(_matches(w, k) for w, k in zip(words[i : i + span], keys, strict=True))
+    ]
     return bool(places) and all(i > 0 and words[i - 1] in before for i in places)
 
 

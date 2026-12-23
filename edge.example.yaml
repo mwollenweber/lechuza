@@ -190,8 +190,10 @@ cameras:
       max_jump_fraction: 0.25
       personnel:               # police and federal agents on foot; see vision/personnel.py
         enabled: true          # runs with analytics.police; false keeps police detection to vehicles
-        markings: [NOPD, POLICE, SHERIFF, OPSO, FBI, ERO, HSI, DEA, ATF, CBP, TROOPER]   # each decides alone
-        paired: [ICE, AGENT, SWAT, MARSHAL, FEDERAL, DEPUTY]   # count only beside a second marking
+        markings: [NOPD, POLICE, SHERIFF, OPSO, FBI, HSI, DEA, ATF, CBP, TROOPER, BORDER PATROL, FEDERALAGENT]
+                               # each decides alone; several words must be read together on one line.
+                               # ERO is left out: on street cameras it was read off things that are not police
+        paired: [ICE, AGENT, SWAT, MARSHAL, FEDERAL, DEPUTY, SRT]   # count only beside a second marking
                                # in the same frame: POLICE ICE is a vest, ICE OUT is a shirt
         unless: [ABOLISH, DEFUND, MELT, FUCK, CHINGA, STOP]   # read anywhere on the person, it is a slogan
         unless_before: ["NO", "NOT", ANTI]   # cancel only the marking they stand right before: NO ICE

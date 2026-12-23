@@ -285,3 +285,21 @@ def test_common_words_count_only_beside_another_marking(lines: list[str], found:
         unless_before=["NO", "NOT"],
     )
     assert [m.marking for m in markings] == found
+
+
+@pytest.mark.parametrize(
+    ("lines", "found"),
+    [
+        (["STATE POLICE"], ["STATE POLICE"]),
+        (["NO STATE POLICE"], []),  # the word before the first of the two cancels both
+        (["STATE NO POLICE"], []),  # not the two words together
+        (["NO STATE POLICE", "STATE POLICE"], ["STATE POLICE"]),  # cancelled in one line only
+        (["STATE POLICE", "BADGE NO 4521"], ["STATE POLICE"]),
+        (["NOT STATE POLICE HERE STATE POLICE"], ["STATE POLICE"]),  # read once without it
+    ],
+)
+def test_a_marking_of_several_words_is_cancelled_as_one(lines: list[str], found: list[str]) -> None:
+    markings = person_markings(
+        [_read(line) for line in lines], ["STATE POLICE"], unless_before=["NO", "NOT"]
+    )
+    assert [m.marking for m in markings] == found

@@ -53,22 +53,31 @@ DEFAULT_PERSON_MARKINGS: Final = (
     "SHERIFF",
     "OPSO",
     "FBI",
-    "ERO",
     "HSI",
     "DEA",
     "ATF",
     "CBP",
     "TROOPER",
+    "BORDER PATROL",
+    "FEDERALAGENT",
 )
 """Words that mark an officer or agent by themselves: POLICE, as on the back of a duty
-vest, and the agency names printed on vests and jackets (ERO and HSI are the two arms
-of ICE). POLICE alone also matches a private guard's SECURITY POLICE jacket; a vest
-that reads only POLICE is worth that."""
-DEFAULT_PERSON_PAIRED: Final = ("ICE", "AGENT", "SWAT", "MARSHAL", "FEDERAL", "DEPUTY")
+vest, and the agency names printed on vests and jackets (HSI is an arm of ICE).
+POLICE alone also matches a private guard's SECURITY POLICE jacket; a vest that
+reads only POLICE is worth that. BORDER PATROL counts when the two words are read
+together on one line. FEDERALAGENT is FEDERAL AGENT as the reader often returns it,
+joined; read as two words it already counts through ``paired``.
+
+ERO, the other arm of ICE, is not here: on the street cameras those three letters
+were read off things that are not police often enough to make many false officer
+sightings, though in press photographs they were read on next to nobody but agents
+(``docs/DECISIONS.md``, 2026-12-22). A site that wants it lists it itself."""
+DEFAULT_PERSON_PAIRED: Final = ("ICE", "AGENT", "SWAT", "MARSHAL", "FEDERAL", "DEPUTY", "SRT")
 """Words that mark an officer only beside another marking read on the person in the
 same frame (POLICE ICE, FEDERAL AGENT, DEPUTY MARSHAL). Alone they are on protest
 shirts (ICE OUT), job titles (REAL ESTATE AGENT) and names (MARSHALL, which MARSHAL
-matches as a prefix)."""
+matches as a prefix). SRT, a special response team, is here and not above because
+three letters alone are what ERO was."""
 DEFAULT_NEGATIONS: Final = ("ABOLISH", "DEFUND", "MELT", "FUCK", "CHINGA", "STOP")
 """Words that, read on the same person in the same frame as a marking, mean a
 slogan on a shirt or a sign (ABOLISH ICE, DEFUND POLICE), not a uniform."""

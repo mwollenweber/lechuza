@@ -2628,8 +2628,8 @@ inside their box). Lettering misses two officers in three even in sharp
 photographs, which is what the looks could add. On officers with no
 marking the reader most often found ICE alone (83, and on 11 civilians,
 which is why it is paired), BORDER PATROL (22), FEDERALAGENT as one word
-(22) and SRT (22), the last three on no civilian. The word lists were not
-changed.
+(22) and SRT (22), the last three on no civilian. The word lists were
+changed after this count; see the next entry.
 
 **Not done, and why.**
 
@@ -2649,3 +2649,50 @@ changed.
   About 1,560 of the photographs are from Wikimedia Commons (public domain
   or CC BY) and about 250 are news photographs. A head is 512 weights, a
   scale and a bias.
+
+## 2026-12-22 Person lettering: ERO removed; BORDER PATROL, FEDERALAGENT and SRT added
+
+The owner reported many false officer sightings on the live cameras that
+rested on the word ERO alone. ERO (Enforcement and Removal Operations, an
+arm of ICE) was one of the words that decide alone since the lists were
+split. On a street the reader returns those three letters as a word from
+lettering that has nothing to do with ICE; what it was on was not looked
+at here.
+
+The labelled photographs of the entry above did not show this, which is
+the point to keep. In them ERO was read on 57 officers and one civilian,
+as clean as any word on the list. They are press photographs of
+operations; a camera on a street sees other lettering.
+
+- **ERO is no longer a default marking**, alone or paired. On the
+  photographs that costs 42 of the 943 officers a marking was read on
+  (most are a vest patch that reads only ERO; seven are "ICE-ERO" or "ERO
+  TRAINING" on a polo). Pairing it instead would have kept four of them
+  and still counted a stray ERO beside a stray ICE. A site that wants the
+  word lists it under `police.personnel.markings` or `paired`.
+- **BORDER PATROL decides alone**, as a marking of two words: both must be
+  read together on one line. 17 more officers, no civilian. Listing BORDER
+  and PATROL as paired words would also catch the two words stacked on two
+  lines (29 officers), but each would then count beside any other paired
+  word, a stray ICE included; not done.
+- **FEDERALAGENT decides alone.** The reader returned FEDERAL AGENT as one
+  word 27 times in 77. FEDERAL matches the start of it and AGENT does not,
+  so the pair never formed. 22 more officers, no civilian.
+- **SRT is paired**, not alone. Alone it would add 22 officers and no
+  civilian in the photographs, which is what ERO looked like there. Paired
+  it adds two: on most of those vests SRT is the only line read.
+- A word that cancels a marking it stands right before (`unless_before`)
+  now also cancels a marking of several words: "NO BORDER PATROL" gives no
+  marking. Before, only one-word markings were looked for there.
+
+Each count above is that word by itself against the lists as they were;
+many of the same vests read two of them, and together the three add 27
+officers. On the photographs, with the lists as they are now: a marking on
+928 of the 3,112 officers (943 before: 42 lost with ERO, 27 gained) and on
+17 of the 1,291 civilians (18). The loss is taken for the false sightings
+it ends on the street, which the photographs cannot count.
+
+Not done: sightings already stored that rest on ERO alone keep their
+police verdict until an admin labels them. The other three-letter words
+that decide alone (FBI, HSI, DEA, ATF, CBP) were not looked at; nothing
+was reported against them.

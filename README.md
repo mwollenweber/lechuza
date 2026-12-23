@@ -475,11 +475,15 @@ detector finds (`police.personnel`, on by default; `enabled: false` keeps
 police detection to vehicles). It cuts the person out of the main stream
 and reads the lettering on them with the same text reader, comparing the
 words with two lists. Words under `police.personnel.markings` (NOPD,
-POLICE, SHERIFF, OPSO, FBI, ERO, HSI, DEA, ATF, CBP and TROOPER by
-default) count alone, so a vest that reads only "POLICE" counts. Words
-under `paired` (ICE, AGENT, SWAT, MARSHAL, FEDERAL and DEPUTY) count only
-beside a second marking read on the person in the same frame, so "POLICE
-ICE" on a vest counts and "ICE OUT" on a shirt does not. A marking read in at least two frames makes the person
+POLICE, SHERIFF, OPSO, FBI, HSI, DEA, ATF, CBP, TROOPER, BORDER PATROL and
+FEDERALAGENT by default) count alone, so a vest that reads only "POLICE"
+counts. BORDER PATROL counts when the two words are read together on one
+line, and FEDERALAGENT is "FEDERAL AGENT" as the reader often returns it,
+joined. Words under `paired` (ICE, AGENT, SWAT, MARSHAL, FEDERAL, DEPUTY
+and SRT) count only beside a second marking read on the person in the same
+frame, so "POLICE ICE" on a vest counts and "ICE OUT" on a shirt does not.
+ERO, an arm of ICE, is on neither list: on street cameras those three
+letters were read off things that are not police. A marking read in at least two frames makes the person
 police when they leave frame. A marking read beside one of the words
 under `unless` (ABOLISH, DEFUND, MELT, STOP and two more) is a slogan and
 counts for nothing, so a shirt that reads "ABOLISH ICE" is not an agent.
