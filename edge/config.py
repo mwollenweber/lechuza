@@ -71,24 +71,16 @@ DEFAULT_PERSON_MARKINGS: Final = (
     "FEDERALAGENT",
 )
 """Words that mark an officer or agent by themselves: POLICE, as on the back of a duty
-vest, and the agency names printed on vests and jackets (HSI is an arm of ICE).
-POLICE alone also matches a private guard's SECURITY POLICE jacket; a vest that
-reads only POLICE is worth that. BORDER PATROL counts when the two words are read
-together on one line. FEDERALAGENT is FEDERAL AGENT as the reader often returns it,
-joined; read as two words it already counts through ``paired``.
-
-ERO, the other arm of ICE, is not here: on the street cameras those three letters
-were read off things that are not police often enough to make many false officer
-sightings, though in press photographs they were read on next to nobody but agents
-(``docs/DECISIONS.md``, 2026-12-22). A site that wants it lists it under ``paired``,
-to count beside a second marking; what rests on it alone the API labels "not police"
-(``api.police_recheck``)."""
+vest, and the agency names printed on vests and jackets (HSI is an arm of ICE). POLICE
+alone also matches a private guard's SECURITY POLICE jacket; a vest that reads only POLICE
+is worth that. BORDER PATROL needs both words together on one line; FEDERALAGENT is FEDERAL
+AGENT as the reader often joins it. ERO, the other arm of ICE, is left out: street cameras
+read it off things that are not police (``docs/DECISIONS.md``, 2026-12-22)."""
 DEFAULT_PERSON_PAIRED: Final = ("ICE", "AGENT", "SWAT", "MARSHAL", "FEDERAL", "DEPUTY", "SRT")
 """Words that mark an officer only beside another marking read on the person in the
 same frame (POLICE ICE, FEDERAL AGENT, DEPUTY MARSHAL). Alone they are on protest
 shirts (ICE OUT), job titles (REAL ESTATE AGENT) and names (MARSHALL, which MARSHAL
-matches as a prefix). SRT, a special response team, is here and not above because
-three letters alone are what ERO was."""
+matches as a prefix). SRT, a response team's patch, is three letters alone, as ERO was."""
 DEFAULT_NEGATIONS: Final = ("ABOLISH", "DEFUND", "MELT", "FUCK", "CHINGA", "STOP")
 """Words that, read on the same person in the same frame as a marking, mean a
 slogan on a shirt or a sign (ABOLISH ICE, DEFUND POLICE), not a uniform."""
@@ -468,9 +460,8 @@ class PersonLooksConfig(BaseModel):
     decide: bool = False
     """True lets a matched look make a person police without any lettering.
     False, the default, records the looks on a person the lettering made
-    police and nothing more, as ``police.appearance`` does for vehicles: about
-    one civilian crop in a hundred of the photographs held out reached the
-    threshold for each look, and a camera sees many more civilians than officers."""
+    police and nothing more, as ``police.appearance`` does for vehicles: about one civilian
+    crop in a hundred held out reached each look's threshold, and a camera sees mostly those."""
     heads_dir: Path | None = None
     """Where the heads from ``scripts/police_head.py`` are; ``None`` is the shipped ones."""
     threshold: float = Field(default=0.9, gt=0, lt=1)
