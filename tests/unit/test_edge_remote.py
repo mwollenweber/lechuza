@@ -20,7 +20,7 @@ from edge.config import AgentConfig, ApiConfig, EdgeConfig, SlackAlertConfig
 from edge.logsetup import RedactingFilter, redact
 from edge.watchdog import HEALTH_FILE, HealthReport, write_health
 from tests.unit.fakes import FakeAdapter, FakeCapture, FakeCaptureFactory
-from tests.unit.test_registry import SIDE
+from tests.unit.test_registry import SIDE, stop_uplink
 
 HOOK = "https://hooks.slack.example/services/T0/B0/not-a-real-hook"
 
@@ -153,6 +153,7 @@ def test_a_cameras_sign_in_comes_with_it_and_a_new_one_restarts_it(worker_env: P
     agent = _remote_agent(worker_env, factory)
     agent.start()
     try:
+        stop_uplink(agent)
         assert not (worker_env / REGISTRY_FILE).exists()
         assert not agent.runners
         signed = {**SIDE, "credentials": {"SIDE_USER": "admin", "SIDE_PASS": "first-pass"}}
@@ -377,28 +378,12 @@ def test_a_cut_off_worker_stops_shared_cameras_before_another_is_given_them(
     assert lost == [False, True]
 
 
-def _stop_uplink(agent: Agent) -> None:
-    """Stop the worker's own uplink, so only the test tells the agent about its registry.
-
-    Nothing answers at the address ``_remote_agent`` gives it. With heartbeats an hour
-    apart, its first failed heartbeat already means the registry will be too old by the
-    next, so it calls ``registry_lost(False)`` itself, from its own thread: at once on a
-    quiet machine, when no camera runs yet, and otherwise whenever it gets the agent's
-    lock, which a camera being stopped holds for ten seconds. On a worker that runs for
-    real, only the uplink reads and loses the registry, one after the other.
-    """
-    uplink = agent.uplink
-    assert uplink is not None
-    uplink.stop()
-    assert not uplink.is_alive()
-
-
 def test_the_cameras_another_worker_may_take_are_the_ones_stopped(worker_env: Path) -> None:
     factory = FakeCaptureFactory([FakeCapture(1, hang_after=True) for _ in range(6)])
     agent = _remote_agent(worker_env, factory)
     agent.start()
     try:
-        _stop_uplink(agent)  # or it takes the shared camera away again behind the test's back
+        stop_uplink(agent)  # or it takes the shared camera away again behind the test's back
         pinned = {**SIDE, "shared": False}
         other = {
             **SIDE,
