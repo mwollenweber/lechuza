@@ -30,6 +30,7 @@ from edge.api_client import EventSpool
 from edge.capture import CapturedFrame, FrameSampler, StreamReader
 from edge.config import FaceConfig, ZonesConfig
 from edge.detect import DetectionWorker
+from edge.turns import CameraTurns
 from vision.alpr import Box
 from vision.crops import crop, draw_box
 from vision.faces import FaceBackend, FaceDetection, FaceDetector, InsightFaceBackend
@@ -165,6 +166,7 @@ class FaceWorker(threading.Thread):
             each finished face was found on; ``None`` when it does not run.
         police_hold_s: Longest a finished face waits for that answer.
         backend_factory: Builds the detector; tests inject a fake.
+        turns: The camera's turns at inference; never waits when omitted.
         clock: Monotonic clock.
     """
 
@@ -181,9 +183,11 @@ class FaceWorker(threading.Thread):
         police: PersonPolice | None = None,
         police_hold_s: float = 60.0,
         backend_factory: FaceBackendFactory = default_face_backend,
+        turns: CameraTurns | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__(name=f"faces:{camera_id}", daemon=True)
+        self._turns = turns if turns is not None else CameraTurns()
         self.camera_id = camera_id
         self.config = config
         self.store = store
@@ -298,7 +302,8 @@ class FaceWorker(threading.Thread):
         for region in self.person_regions(width, height):
             if region.area == 0:
                 continue
-            found = detector.detect(crop(captured.image, region), offset=(region.x1, region.y1))
+            with self._turns.take():
+                found = detector.detect(crop(captured.image, region), offset=(region.x1, region.y1))
             faces.extend(f for f in found if self._zones.allows(f.box, width, height))
         elapsed_ms = (self._clock() - started) * 1000
         if faces:

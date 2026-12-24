@@ -261,3 +261,26 @@ def test_polygons_read_back_as_they_are_shown() -> None:
     assert blank["zones_include"] == ""
     assert blank["detection_min_confidence"] == "0.5"
     assert blank["detection_enabled"] == "1"
+
+
+def test_priority_is_set_on_the_form_and_the_default_is_not_sent(
+    app: FastAPI, client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    client.post("/cameras/new", data=FORM, follow_redirects=False)
+    assert '<option value="normal" selected>' in client.get("/camera/side-alley/config").text
+
+    client.post(SAVE, data={**SETTINGS, "priority": "high"}, follow_redirects=False)
+    config = _registry(client, agent_headers)
+    assert config["priority"] == "high"
+    assert camera_from_registry(config).priority == "high"
+    assert '<option value="high" selected>' in client.get("/camera/side-alley/config").text
+
+    refused = client.post(SAVE, data={**SETTINGS, "priority": "urgent"})
+    assert "priority" in refused.text
+    assert _stored(app)["priority"] == "high"
+
+    # An edge older than the setting refuses a camera that names it, so normal is left out.
+    client.post(SAVE, data={**SETTINGS, "priority": "normal"}, follow_redirects=False)
+    config = _registry(client, agent_headers)
+    assert "priority" not in config
+    assert camera_from_registry(config).priority == "normal"

@@ -200,6 +200,7 @@ def camera_config(camera: CameraConfig, *, source: str, running: bool) -> dict[s
         "source": source,
         "running": running,
         "main_stream": str(camera.main_stream),
+        "priority": camera.priority,
         "analytics": analytics,
         "retention_days": camera.retention_days,
         "detectors": detectors,

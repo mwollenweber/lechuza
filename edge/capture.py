@@ -155,6 +155,14 @@ class FrameSampler:
         self._last_seq = latest.seq
         return latest
 
+    def newest(self, reader: StreamReader | None, taken: CapturedFrame) -> CapturedFrame:
+        """The reader's latest frame in place of ``taken``, for a worker that had to wait."""
+        latest = reader.latest() if reader is not None and reader is self._reader else None
+        if latest is None or latest.seq <= taken.seq:
+            return taken
+        self._last_seq = latest.seq
+        return latest
+
 
 @dataclass(frozen=True)
 class StreamStats:

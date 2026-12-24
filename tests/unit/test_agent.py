@@ -21,6 +21,7 @@ from edge.config import (
     StreamPolicy,
 )
 from edge.metrics import render
+from edge.turns import InferenceTurns
 from tests.unit.fakes import FakeAdapter, FakeCapture, FakeCaptureFactory
 
 
@@ -67,6 +68,49 @@ def test_runner_opens_both_streams_and_writes_thumbnail(tmp_path: Path) -> None:
     assert CameraRunner.thumbnail_path(tmp_path, "front").exists()
     assert runner.last_health is not None
     assert runner.last_health.ok
+
+
+def test_a_stopping_runner_does_not_wait_for_a_turn(tmp_path: Path) -> None:
+    class Objects:
+        """An object backend that finds nothing and counts its frames."""
+
+        calls = 0
+
+        def predict(self, frame: object) -> list[object]:
+            self.calls += 1
+            return []
+
+    cfg = _config(
+        tmp_path,
+        thumbnails="off",
+        main_stream=StreamPolicy.ON_DEMAND,
+        detection={"every_nth_frame": 1},
+        analytics={"alpr": False, "face": False, "police": False},
+    )
+    turns = InferenceTurns(1)
+    assert turns.queue((0, 0)) is None  # the only turn, never given back
+    backend = Objects()
+    factory = FakeCaptureFactory([FakeCapture(3, hang_after=True)])
+    runner = CameraRunner(
+        cfg.cameras[0],
+        cfg.agent,
+        FakeAdapter("front"),
+        capture_factory=factory,
+        object_backend_factory=lambda _config: backend,  # type: ignore[arg-type,return-value]
+        turns=turns,
+    )
+    runner.start()
+    try:
+        _wait_for(lambda: turns.waiting == 1)
+        assert backend.calls == 0
+    finally:
+        for capture in factory.captures:
+            capture.release()
+        runner.stop()
+    assert not runner.is_alive()
+    assert not any(worker.is_alive() for worker in runner.workers())
+    assert turns.waiting == 0
+    assert backend.calls >= 1
 
 
 def test_runner_on_demand_opens_only_sub(tmp_path: Path) -> None:

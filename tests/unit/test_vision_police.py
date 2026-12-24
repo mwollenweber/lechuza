@@ -328,6 +328,15 @@ def test_blue_that_changes_once_is_not_a_strobe() -> None:
     assert summarize_lights(strobe).to_dict()["burst"] == 3
 
 
+def test_a_frame_without_a_light_sample_is_a_gap_in_the_window() -> None:
+    on, off = LightSample(0.3, 0.0), LightSample(0.0, 0.0)
+    assert summarize_lights([on, off, None, on, off]).flashing
+    spread = [on, *[None] * 10, off, *[None] * 10, on, *[None] * 10, off]
+    summary = summarize_lights(spread)
+    assert (summary.samples, summary.swings, summary.flashing) == (4, 3, False)
+    assert summarize_lights([None] * 6).samples == 0
+
+
 def test_changes_spread_over_a_long_pass_are_not_a_strobe() -> None:
     # A car followed up the street for a minute: its roof band turns blue for a
     # frame three times, far apart. Six changes in all, never three close together.

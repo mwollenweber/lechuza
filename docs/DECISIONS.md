@@ -2902,3 +2902,70 @@ worker to take some of the load.
   that comes from the settings document they all share, so every worker
   would be "edge".
 - The "Edge agents" table is gone: its columns are in the workers table.
+
+## 2026-12-23 A camera's priority decides whose inference goes first
+
+The owner saw a police vehicle pass the front gate that was not detected.
+The worker was running two cameras, ten analysis threads, at 9 to 10 of 12
+CPUs. The front gate's vehicle detection took about a second a frame and ran
+0.9 to 1.0 times a second, where its settings ask for 2.5. Every other
+analysis cuts its crops from those boxes. Why that vehicle was missed is not
+known: the edge keeps no record of a vehicle it judged not police. The owner
+asked that the front gate go first and that this be a setting.
+
+- **Turns** (`edge/turns.py`). A fixed number of analyses run at once, over
+  all cameras. A turn that frees up goes to the waiting camera with the
+  highest `priority` (`high`, `normal`, `low`), and within one priority to
+  vehicle and person detection first.
+- **A turn is one model pass over a frame or one crop**, not a whole frame's
+  crops, so a street full of people does not hold a turn for seconds. It is
+  never cut short: a high-priority camera can still wait for one to end.
+- **Nobody starves.** A waiter passed over for five seconds is owed a turn,
+  and every other turn that frees up goes to the one owed the longest; the
+  rest still go by priority. Were everybody owed a turn to go first, a queue
+  longer than five seconds would be served in the order it formed, and on a
+  host that far behind the priority would count for nothing.
+- **A stopping camera does not wait.** Its analyses go on without a turn, as
+  before there were turns: a worker ends after the frame it is on, and a wait
+  for each crop of that frame would hold a restart or the agent's shutdown
+  past their deadlines.
+- **`agent.inference_slots`** sets the number; 0, the default, is half the
+  CPUs less one and at least two (five on 12 CPUs). This limit applies with
+  every camera at `normal` too.
+- **Detection analyses the newest frame when its turn comes**, not the one
+  it queued with.
+- **The detector's boxes are kept as long as it takes.** The analyses that
+  cut crops from them took boxes up to a second old. A detector that waits
+  for its turn gives them further apart, and those analyses would stop in
+  between. Boxes are now kept for twice what the slower of the last two
+  frames took, wait included, and ten seconds at most. Older boxes show
+  where things were, so a crop of something moving can miss it.
+- **A box over a second old is used for lettering only.** Another vehicle or
+  person may be in it by then. Lights and looks are judged over a track's
+  frames, and a blue car, a dark one and another blue one passing through one
+  old box came out as flashing blue lights. Those frames give no light or
+  looks sample, and they count towards the flash window as a gap. Lettering
+  read in one makes an event but tags no face as police, and a face found in
+  one is linked to nobody: it may be a bystander's who took the person's place.
+- **Parked cars are remembered for at least two detections.** The filter
+  forgot a box after three seconds unseen, so with detection five seconds
+  apart no car was ever parked, and each took turns from the camera that was
+  already short of them.
+- **The default is not sent to the edge.** An older edge refuses a camera
+  with a key it does not know, so update the worker before setting `high`
+  or `low`.
+- **`inference_ms`** now includes the wait for a turn;
+  `lechuza_inference_wait_ms` on the metrics endpoint shows the wait alone.
+
+Not done: dating the detector's boxes by when their frame was captured and
+dropping old ones. With detection slower than the one-second limit that
+would leave the crops with no boxes at all.
+
+Measured with the real detection and plate models on an 18-core Mac, one
+front camera against seven busy ones, 12 seconds each: the front camera's
+detection ran 4.4 times a second with no turns, 7.4 with five turns and
+every camera at `normal`, and 10.2 with it at `high`. The others together
+fell from 89 analyses a second to 53 and 42. A synthetic load on another
+machine: it shows the direction, not what the front gate will get.
+
+Priority moves work between cameras on one worker; it adds no capacity.

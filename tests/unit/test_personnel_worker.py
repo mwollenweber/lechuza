@@ -655,3 +655,43 @@ def test_no_officer_alert_once_turned_off(tmp_path: Path) -> None:
     assert worker.stats().alerts == 0
     assert not worker.send_held(force=True)
     assert dispatcher.stats().queued == 0
+
+
+def test_looks_are_not_scored_in_an_old_box_but_lettering_is_read(tmp_path: Path) -> None:
+    now = [100.0]
+    detector = _detector(PersonBackend(frames=9), lambda: now[0])
+    looks = ScriptedLooks()
+    reader = ScriptedReader([["POLICE"]])
+    worker, _ = _worker(tmp_path, reader, detector, lambda: now[0], looks)
+    detector.process(CapturedFrame(_frame(1, SUB), now[0], now[0], 1), due=now[0] - 3.0)
+    for seq in range(2, 8):
+        now[0] += 0.5
+        worker.process(CapturedFrame(_frame(seq), now[0], now[0], seq))
+    assert len(reader.crops) == 6
+    assert len(looks.crops) == 2
+    (event,) = worker.finish()
+    assert event.record["police"]["reason"] == "markings"  # type: ignore[index]
+
+
+@pytest.mark.parametrize("lettered_first", [True, False])
+def test_a_face_in_an_old_box_is_not_taken_for_the_officers(
+    tmp_path: Path, lettered_first: bool
+) -> None:
+    now = [100.0]
+    detector = _detector(PersonBackend(frames=9), lambda: now[0])
+    # An officer and a bystander, one after the other in the same old box.
+    lines = [["POLICE"], ["POLICE"], []] if lettered_first else [[], [], ["POLICE"]]
+    worker, _ = _worker(tmp_path, ScriptedReader(lines), detector, lambda: now[0])
+    detector.process(CapturedFrame(_frame(1, SUB), now[0], now[0], 1), due=now[0] - 5.0)
+    x, y = 150 / SUB[1], 170 / SUB[0]  # the head of whoever is in the box
+    for seq in range(2, 14):
+        now[0] += 0.5
+        worker.process(CapturedFrame(_frame(seq), now[0], now[0], seq))
+    at_first, much_later = worker.police_for(101.0, x, y), worker.police_for(now[0], x, y)
+    assert (at_first.police is not None) == lettered_first
+    assert much_later.police is None
+    (event,) = worker.finish()  # the officer is recorded either way
+    assert event.record["police"]["reason"] == "markings"  # type: ignore[index]
+    ended = worker.police_for(101.0, x, y)
+    assert ended.settled
+    assert (ended.police is not None) == lettered_first

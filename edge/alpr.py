@@ -26,6 +26,7 @@ from edge.capture import CapturedFrame, FrameSampler, StreamReader
 from edge.config import AlprConfig, GovernmentPlatesConfig, ZonesConfig
 from edge.hotlist import HotlistHit, HotlistWatcher
 from edge.parking_store import ParkedCarStore
+from edge.turns import CameraTurns
 from vision.alpr import FastAlprBackend, PlateBackend, PlateRead, PlateRecognizer
 from vision.crops import crop, draw_box
 from vision.govplates import (
@@ -260,10 +261,11 @@ class AlprWorker(threading.Thread):
         backend_factory: Builds the detector and OCR; tests inject a fake.
         legend_factory: Builds the text reader that reads the legend on a
             plate crop (``alpr.government``); ``None`` names no plate's kind.
+        turns: The camera's turns at inference; never waits when omitted.
         clock: Monotonic clock for latency measurement.
     """
 
-    def __init__(
+    def __init__(  # pylint: disable=too-many-locals  # one parameter per shared service
         self,
         camera_id: str,
         config: AlprConfig,
@@ -279,9 +281,11 @@ class AlprWorker(threading.Thread):
         location: str = "",
         backend_factory: BackendFactory = default_backend,
         legend_factory: LegendFactory | None = None,
+        turns: CameraTurns | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__(name=f"alpr:{camera_id}", daemon=True)
+        self._turns = turns if turns is not None else CameraTurns()
         self._legend_factory = legend_factory if config.government.enabled else None
         self._legend_reader: TextBackend | None = None
         self._short_legends: dict[str, tuple[bool, int]] = {}
@@ -508,10 +512,11 @@ class AlprWorker(threading.Thread):
         self._frame_width = width
         reads = []
         matcher = self._hotlists.matcher() if self._hotlists is not None else None
-        recognized = recognizer.recognize(captured.image)
-        for text, reason in recognizer.rejected:
-            self._log_rejected(text, reason, captured.seq)
-        recognized += self._confirm_short(recognizer, captured)
+        with self._turns.take():
+            recognized = recognizer.recognize(captured.image)
+            for text, reason in recognizer.rejected:
+                self._log_rejected(text, reason, captured.seq)
+            recognized += self._confirm_short(recognizer, captured)
         for read in recognized:
             if not self._zones.allows(read.box, width, height):
                 log.debug(

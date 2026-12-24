@@ -82,6 +82,7 @@ from edge.police import (
 )
 from edge.remote import keep as keep_values
 from edge.thumbnail import ThumbnailWriter
+from edge.turns import CameraTurns, InferenceTurns
 from edge.watchdog import HEALTH_FILE, Activity, HealthReport, Watchdog, write_health
 
 REVISION_ENV = "LECHUZA_REVISION"
@@ -334,6 +335,7 @@ class CameraRunner(threading.Thread):
         event_url: Base of the event pages linked from alerts (``ApiConfig.event_url``).
         police_cooldown: The camera's police alert cooldown, which outlives this runner.
         personnel_cooldown: The same for police personnel alerts.
+        turns: The agent's turns at inference; without them no analysis waits.
         clock: Monotonic clock, injectable for tests.
     """
 
@@ -355,6 +357,7 @@ class CameraRunner(threading.Thread):
         event_url: str = "",
         police_cooldown: AlertCooldown | None = None,
         personnel_cooldown: AlertCooldown | None = None,
+        turns: InferenceTurns | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__(name=f"camera:{config.id}", daemon=True)
@@ -362,6 +365,7 @@ class CameraRunner(threading.Thread):
         self.settings = settings
         self.adapter = adapter
         self.event_url = event_url
+        self.turns = CameraTurns(turns, config.priority)
         self.police_cooldown = police_cooldown
         self.personnel_cooldown = personnel_cooldown
         if isinstance(adapter, CaptureSource) and capture_factory is open_ffmpeg_capture:
@@ -396,6 +400,7 @@ class CameraRunner(threading.Thread):
                 config.zones,
                 lambda: self.reader(det_profile),
                 backend_factory=object_backend_factory,
+                turns=self.turns,
                 clock=clock,
             )
         # Before the face worker, which asks it about the person each face is on.
@@ -452,6 +457,7 @@ class CameraRunner(threading.Thread):
             police=self.personnel,
             police_hold_s=config.police.personnel.face_hold_s,
             backend_factory=backend_factory,
+            turns=self.turns,
             clock=clock,
         )
 
@@ -480,6 +486,7 @@ class CameraRunner(threading.Thread):
             event_url=self.event_url,
             cooldown=self.personnel_cooldown,
             backend_factory=backend_factory,
+            turns=self.turns,
             clock=clock,
         )
 
@@ -511,6 +518,7 @@ class CameraRunner(threading.Thread):
             location=config.location.description,
             backend_factory=backend_factory,
             legend_factory=legend_factory,
+            turns=self.turns,
             clock=clock,
         )
 
@@ -539,6 +547,7 @@ class CameraRunner(threading.Thread):
             event_url=self.event_url,
             cooldown=self.police_cooldown,
             backend_factory=backend_factory,
+            turns=self.turns,
             clock=clock,
         )
 
@@ -616,6 +625,9 @@ class CameraRunner(threading.Thread):
                 self.tick()
                 self._stop.wait(1.0)
         finally:
+            # No analysis of a stopping camera waits for a turn: each worker ends
+            # after the frame it is on, which is many turns on a full street.
+            self.turns.stop()
             # Personnel before the faces: a held face is written with its person's
             # final verdict. The detector last: the others read its boxes.
             for stopping in (self.police, self.personnel, self.faces, self.alpr, self.detector):
@@ -798,6 +810,15 @@ class CameraRunner(threading.Thread):
                 self.hung_restarts,
                 "counter",
                 "Readers replaced after wedging",
+                camera,
+            )
+        )
+        out.append(
+            Sample(
+                "lechuza_inference_wait_ms",
+                self.turns.wait_ms,
+                "gauge",
+                "Wait for a turn at inference, per analysis (EWMA)",
                 camera,
             )
         )
@@ -1173,7 +1194,7 @@ class Agent:
         senders: Alert channels; built from ``config.alerts`` when omitted.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0915  # pylint: disable=too-many-statements  # one per shared service
         self,
         config: EdgeConfig,
         *,
@@ -1238,6 +1259,8 @@ class Agent:
         self._object_backend_factory = object_backend_factory
         self._face_backend_factory = face_backend_factory
         self._text_backend_factory = text_backend_factory
+        self.turns = InferenceTurns(config.agent.inference_slots)
+        """Shared by every camera, so a high-priority one goes ahead of the others."""
         self._lock = threading.RLock()
         self._configs: dict[str, CameraConfig] = {c.id: c for c in config.cameras}
         self._from_file: frozenset[str] = frozenset(self._configs)
@@ -1351,6 +1374,7 @@ class Agent:
             event_url=self.config.api.event_url if self.config.api is not None else "",
             police_cooldown=self._police_cooldowns.setdefault(camera.id, AlertCooldown()),
             personnel_cooldown=self._personnel_cooldowns.setdefault(camera.id, AlertCooldown()),
+            turns=self.turns,
         )
 
     def apply_registry(self, registry: list[dict[str, object]], *, remember: bool = True) -> None:
