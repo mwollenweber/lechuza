@@ -2920,12 +2920,26 @@ asked that the front gate go first and that this be a setting.
 - **A turn is one model pass over a frame or one crop**, not a whole frame's
   crops, so a street full of people does not hold a turn for seconds. It is
   never cut short: a high-priority camera can still wait for one to end.
-- **Nobody starves.** After five seconds a waiter goes ahead of the rest.
+- **Nobody starves.** A waiter passed over for five seconds is owed a turn,
+  and every other turn that frees up goes to the one owed the longest; the
+  rest still go by priority. Were everybody owed a turn to go first, a queue
+  longer than five seconds would be served in the order it formed, and on a
+  host that far behind the priority would count for nothing.
+- **A stopping camera does not wait.** Its analyses go on without a turn, as
+  before there were turns: a worker ends after the frame it is on, and a wait
+  for each crop of that frame would hold a restart or the agent's shutdown
+  past their deadlines.
 - **`agent.inference_slots`** sets the number; 0, the default, is half the
   CPUs less one and at least two (five on 12 CPUs). This limit applies with
   every camera at `normal` too.
 - **Detection analyses the newest frame when its turn comes**, not the one
   it queued with.
+- **The detector's boxes are kept as long as it takes.** The analyses that
+  cut crops from them took boxes up to a second old. A detector that waits
+  for its turn gives them further apart, and those analyses would stop in
+  between. Boxes are now kept for twice what the slower of the last two
+  frames took, wait included, and ten seconds at most. Older boxes show
+  where things were, so a crop of something moving can miss it.
 - **The default is not sent to the edge.** An older edge refuses a camera
   with a key it does not know, so update the worker before setting `high`
   or `low`.

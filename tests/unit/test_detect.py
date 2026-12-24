@@ -10,7 +10,7 @@ from numpy.typing import NDArray
 
 from edge.capture import CapturedFrame
 from edge.config import DetectionConfig, ZonesConfig
-from edge.detect import DetectionWorker
+from edge.detect import BOX_AGE_LIMIT_S, DetectionWorker
 from vision.objects import RawObject
 
 
@@ -91,6 +91,36 @@ def test_zones_apply_to_detections() -> None:
     assert worker._load()  # pylint: disable=protected-access
     found = worker.process(CapturedFrame(_frame(), 1.0, 1000.0, 1))
     assert [d.category for d in found] == ["person"]
+
+
+def test_boxes_are_kept_as_long_as_detection_takes() -> None:
+    worker = _worker(ScriptedBackend([[PERSON]]))
+    now = worker.clock_ref  # type: ignore[attr-defined]
+    assert worker._load()  # pylint: disable=protected-access
+
+    def analysed(seq: int, waited: float = 0.0) -> None:
+        worker.process(CapturedFrame(_frame(), float(seq), now[0], seq), due=now[0] - waited)
+
+    def fresh(after: float) -> bool:
+        now[0] += after
+        return worker.latest_persons() is not None
+
+    analysed(1)
+    assert fresh(1.0)
+    assert not fresh(0.1)
+    # A frame that waited three seconds for its turn: the next may be as far off.
+    analysed(2, waited=3.0)
+    assert fresh(5.9)
+    assert not fresh(0.2)
+    # One quick frame does not shorten it; the slower of the last two counts.
+    analysed(3)
+    assert fresh(5.9)
+    analysed(4)
+    assert not fresh(1.1)
+    # However slow, boxes are not handed out for ever.
+    analysed(5, waited=60.0)
+    assert fresh(BOX_AGE_LIMIT_S)
+    assert not fresh(0.1)
 
 
 def test_backend_failure_is_reported() -> None:

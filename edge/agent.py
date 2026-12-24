@@ -625,6 +625,9 @@ class CameraRunner(threading.Thread):
                 self.tick()
                 self._stop.wait(1.0)
         finally:
+            # No analysis of a stopping camera waits for a turn: each worker ends
+            # after the frame it is on, which is many turns on a full street.
+            self.turns.stop()
             # Personnel before the faces: a held face is written with its person's
             # final verdict. The detector last: the others read its boxes.
             for stopping in (self.police, self.personnel, self.faces, self.alpr, self.detector):

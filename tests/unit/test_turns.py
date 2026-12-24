@@ -89,6 +89,88 @@ def test_a_waiter_passed_over_too_long_goes_first() -> None:
     assert low.wait_ms > 0
 
 
+def test_a_queue_that_is_all_overdue_still_goes_by_priority_every_other_turn() -> None:
+    now = [0.0]
+    turns = InferenceTurns(1, max_wait_s=5, clock=lambda: now[0])
+    low, high = CameraTurns(turns, "low"), CameraTurns(turns, "high")
+
+    ran: list[str] = []
+
+    def work(name: str, camera: CameraTurns) -> None:
+        with camera.take():
+            ran.append(name)
+
+    lows = [threading.Thread(target=work, args=(f"low {n}", low)) for n in range(3)]
+    highs = [threading.Thread(target=work, args=(f"high {n}", high)) for n in range(2)]
+    with CameraTurns(turns).take():
+        for count, thread in enumerate(lows, 1):
+            thread.start()
+            _until(turns, count)
+        now[0] = 5.0
+        for count, thread in enumerate(highs, 4):
+            thread.start()
+            _until(turns, count)
+    for thread in lows + highs:
+        thread.join(5)
+    # Were everybody overdue to go first, both high ones would run last.
+    assert ran == ["low 0", "high 0", "low 1", "high 1", "low 2"]
+
+
+def test_a_stopping_camera_stops_waiting_and_gives_back_no_turn_it_never_had() -> None:
+    turns = InferenceTurns(1)
+    camera, other = CameraTurns(turns), CameraTurns(turns)
+    ran = threading.Event()
+
+    def work() -> None:
+        with camera.take():
+            ran.set()
+
+    waiter = threading.Thread(target=work)
+    with other.take():
+        waiter.start()
+        _until(turns, 1)
+        camera.stop()
+        # It goes on while the only turn is still held, and so does what it takes next.
+        assert ran.wait(5)
+        waiter.join(5)
+        assert turns.waiting == 0
+        with camera.take():
+            pass
+
+    # There is still one turn, not two: the next to ask while it is held waits.
+    done = threading.Event()
+
+    def second() -> None:
+        with other.take():
+            done.set()
+
+    thread = threading.Thread(target=second)
+    with other.take():
+        thread.start()
+        _until(turns, 1)
+        assert not done.is_set()
+    thread.join(5)
+    assert done.is_set()
+
+
+def test_a_waiter_handed_a_turn_as_it_leaves_keeps_it() -> None:
+    turns = InferenceTurns(1)
+    assert turns.queue((1, 1)) is None
+    handed = turns.queue((1, 1))
+    assert handed is not None
+    turns.release()
+    turns.leave(handed)
+    assert turns.wait(handed)[0]
+
+    left = turns.queue((1, 1))
+    assert left is not None
+    turns.leave(left)
+    assert not turns.wait(left)[0]
+    assert turns.waiting == 0
+    turns.release()
+    assert turns.queue((1, 1)) is None
+
+
 def test_no_more_than_the_slots_run_at_once_and_an_error_gives_the_turn_back() -> None:
     turns = InferenceTurns(2)
     lock = threading.Lock()

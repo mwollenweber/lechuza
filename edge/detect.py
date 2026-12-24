@@ -12,8 +12,10 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Final
 
 from edge.capture import CapturedFrame, FrameSampler, StreamReader
 from edge.config import DetectionConfig, ZonesConfig
@@ -26,6 +28,8 @@ log = logging.getLogger(__name__)
 
 ObjectBackendFactory = Callable[[DetectionConfig], ObjectBackend]
 CATEGORIES: tuple[Category, ...] = ("vehicle", "person")
+BOX_AGE_LIMIT_S: Final = 10.0
+"""Longest the last frame's boxes are handed out, however slowly detection runs."""
 
 
 def default_object_backend(config: DetectionConfig) -> ObjectBackend:
@@ -92,6 +96,9 @@ class DetectionWorker(threading.Thread):
         self._static = StaticFilter(parked_after_s=config.parked_after_s)
         self._parked_now = 0
         self._latest: tuple[float, int, int, list[ObjectDetection]] | None = None
+        self._took_s: deque[float] = deque([0.0, 0.0], maxlen=2)
+        """Seconds each of the last two frames took from sampled to analysed: its
+        wait for a turn and the model pass."""
         self._inference_ms = 0.0
         self._failed = False
 
@@ -111,16 +118,26 @@ class DetectionWorker(threading.Thread):
         ``parked_after_s`` it leaves this list, so the workers that cut
         crops from these boxes stop spending inference on it.
 
+        A detector that waits for its turn (``edge.turns``) or runs on a busy
+        host gives boxes further apart than ``max_age_s``. They are then kept
+        until the next are due, twice what the slower of the last two frames
+        took, and :data:`BOX_AGE_LIMIT_S` at most: older boxes show where
+        things were, but with none the analyses that cut their crops from
+        them would stop between one detection and the next.
+
         Args:
             category: ``vehicle`` or ``person``.
-            max_age_s: Ignore results older than this.
+            max_age_s: Ignore results older than this, or than the detector's
+                own pace allows when that is longer.
 
         Returns:
             ``(width, height, objects)`` or ``None`` when nothing recent exists.
         """
         with self._lock:
             latest = self._latest
-        if latest is None or self._clock() - latest[0] > max_age_s:
+            took = max(self._took_s)
+        limit = max(max_age_s, min(2 * took, BOX_AGE_LIMIT_S))
+        if latest is None or self._clock() - latest[0] > limit:
             return None
         _, width, height, found = latest
         return width, height, [d for d in found if d.category == category]
@@ -172,9 +189,10 @@ class DetectionWorker(threading.Thread):
             if latest is None:
                 self._stop.wait(0.02)
                 continue
+            due = self._clock()
             with self._turns.take(first=True):
                 # The frame may have aged while waiting; where things are now matters more.
-                self.process(self._sampler.newest(self._reader(), latest))
+                self.process(self._sampler.newest(self._reader(), latest), due=due)
             self._announce_departures()
 
     def _load(self) -> bool:
@@ -197,11 +215,16 @@ class DetectionWorker(threading.Thread):
         )
         return True
 
-    def process(self, captured: CapturedFrame) -> list[ObjectDetection]:
+    def process(
+        self, captured: CapturedFrame, *, due: float | None = None
+    ) -> list[ObjectDetection]:
         """Detect in one frame, apply zones, and update presence.
 
         Args:
             captured: The sampled frame.
+            due: When a frame was sampled for this analysis, if it then waited
+                for a turn; the boxes are kept that much longer (see
+                :meth:`latest_objects`).
 
         Returns:
             Detections that passed the zones.
@@ -218,8 +241,13 @@ class DetectionWorker(threading.Thread):
         now = self._clock()
         # A car that has sat still for parked_after_s is parked: it is not
         # "vehicle present" for thumbnails or announcements.
-        active = self._static.active([d.box for d in in_zone], now)
-        found = [d for d, is_active in zip(in_zone, active, strict=True) if is_active]
+        found = [
+            d
+            for d, is_active in zip(
+                in_zone, self._static.active([d.box for d in in_zone], now), strict=True
+            )
+            if is_active
+        ]
         self._parked_now = len(in_zone) - len(found)
         log.debug(
             "detection frame analysed",
@@ -232,6 +260,7 @@ class DetectionWorker(threading.Thread):
         )
         with self._lock:
             self._latest = (now, width, height, found)
+            self._took_s.append(now - (started if due is None else due))
             self._frames += 1
             self._inference_ms = (
                 elapsed_ms if self._frames == 1 else 0.9 * self._inference_ms + 0.1 * elapsed_ms
