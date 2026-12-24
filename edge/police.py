@@ -566,12 +566,20 @@ class PoliceWorker(threading.Thread):
             )
         return regions
 
-    def observe(self, image: Frame, vehicle: ObjectDetection) -> Observation:
+    def observe(  # pylint: disable=too-many-locals
+        self, image: Frame, vehicle: ObjectDetection, *, current: bool = True
+    ) -> Observation:
         """Read the lettering, measure the lights and score the looks of one vehicle.
 
         The crop is padded for context, but only lines whose centre lies on
         the vehicle itself count: a sign or a parked unit beside it is not
         its lettering.
+
+        With an old box (``current`` false) only the lettering is read. It
+        names a police unit whichever vehicle is in the box by now. Lights
+        and looks are judged over a track's frames, and different vehicles
+        passing through one old box would look like one that flashes; a
+        ride-hail sign would clear another vehicle's lights.
         """
         padding = self.config.vehicle_padding
         height, width = image.shape[:2]
@@ -583,7 +591,7 @@ class PoliceWorker(threading.Thread):
         # The roof band is measured on the box itself: the padding above it is
         # sky or background, and its share of the band changes as the box moves.
         # A vehicle too small to read gives no sample: its band is a few pixels.
-        light = self.light(crop(image, vehicle.box)) if large_enough else None
+        light = self.light(crop(image, vehicle.box)) if large_enough and current else None
         reads: list[TextRead] = []
         appearance: float | None = None
         reader = self._reader_backend
@@ -591,7 +599,7 @@ class PoliceWorker(threading.Thread):
             reads = self._read(reader, cut, on_vehicle)
             with self._lock:
                 self._crops += 1
-            if self._appearance is not None:
+            if self._appearance is not None and current:
                 appearance = self._appearance.score(cut)
                 with self._lock:
                     self._appearance_scored += 1
@@ -603,7 +611,8 @@ class PoliceWorker(threading.Thread):
             light=light,
             appearance=appearance,
             subject=on_vehicle,
-            signs=find_markings(reads, self.config.lights.unless),
+            signs=find_markings(reads, self.config.lights.unless) if current else [],
+            current=current,
         )
 
     def _read(self, reader: TextBackend, cut: Frame, on_vehicle: Box) -> list[TextRead]:
@@ -630,9 +639,10 @@ class PoliceWorker(threading.Thread):
         height, width = captured.image.shape[:2]
         started = self._clock()
         seen: list[Observation] = []
+        current = self._vehicles is not None and self._vehicles.boxes_current()
         for vehicle in self.vehicle_regions(width, height):
             with self._turns.take():
-                seen.append(self.observe(captured.image, vehicle))
+                seen.append(self.observe(captured.image, vehicle, current=current))
         elapsed_ms = (self._clock() - started) * 1000
         reads = sum(len(obs.reads) for obs in seen)
         markings = [m for obs in seen for m in obs.markings]

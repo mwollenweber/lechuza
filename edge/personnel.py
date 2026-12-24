@@ -436,12 +436,16 @@ class PersonnelWorker(threading.Thread):
             )
         return regions
 
-    def observe(self, image: Frame, person: ObjectDetection) -> PersonObservation:
+    def observe(  # pylint: disable=too-many-locals
+        self, image: Frame, person: ObjectDetection, *, current: bool = True
+    ) -> PersonObservation:
         """Read the lettering and score the looks of one person.
 
         The crop is padded for context, but only lines whose centre lies on
         the person count, and a frame in which a negating word is read with
-        them gives no marking (``personnel.unless``).
+        them gives no marking (``personnel.unless``). With an old box
+        (``current`` false) only the lettering is read: somebody else may be
+        in it by now, and looks are judged over a track's frames.
         """
         settings = self.settings
         cut = crop(image, person.box, settings.person_padding)
@@ -453,7 +457,7 @@ class PersonnelWorker(threading.Thread):
             reads = self._read(reader, cut, person.box, image.shape[1], image.shape[0])
             with self._lock:
                 self._crops += 1
-            if self._looks is not None:
+            if self._looks is not None and current:
                 # The looks are of the person, not of the padding around them.
                 looks = self._looks.score(crop(image, person.box))
                 with self._lock:
@@ -478,6 +482,7 @@ class PersonnelWorker(threading.Thread):
             looks=looks,
             # The picture is ranked by the person, not by the padding around them.
             subject=Box(b.x1 - region.x1, b.y1 - region.y1, b.x2 - region.x1, b.y2 - region.y1),
+            current=current,
         )
 
     def _read(
@@ -499,9 +504,10 @@ class PersonnelWorker(threading.Thread):
         height, width = captured.image.shape[:2]
         started = self._clock()
         seen: list[PersonObservation] = []
+        current = self._persons is not None and self._persons.boxes_current()
         for person in self.person_regions(width, height):
             with self._turns.take():
-                seen.append(self.observe(captured.image, person))
+                seen.append(self.observe(captured.image, person, current=current))
         elapsed_ms = (self._clock() - started) * 1000
         reads = sum(len(obs.reads) for obs in seen)
         markings = [m for obs in seen for m in obs.markings]
@@ -550,6 +556,19 @@ class PersonnelWorker(threading.Thread):
             looks_decide=looks.decide,
         )
 
+    def _for_face(
+        self, track: TrackedPerson, verdict: PersonVerdict, person_event: str | None = None
+    ) -> dict[str, object] | None:
+        """The ``police`` block for the face of ``track``'s person; see :func:`face_block`.
+
+        Lettering read in an old box makes an event, but it may be on
+        somebody who took the person's place, so it names no face.
+        """
+        sure = track.sure_marked_frames >= self.settings.min_marking_frames
+        if verdict.reason == "markings" and not sure:
+            return None
+        return face_block(verdict, person_event)
+
     def police_for(self, at: float, x: float, y: float, *, final: bool = False) -> FaceLink:
         """What is known about the person whose box held the point ``(x, y)`` at time ``at``.
 
@@ -587,7 +606,7 @@ class PersonnelWorker(threading.Thread):
             _, track, ended = min(candidates, key=lambda c: c[0])
             if ended is not None:
                 return FaceLink(settled=True, police=ended.police)
-            return FaceLink(settled=final, police=face_block(self.verdict(track), None))
+            return FaceLink(settled=final, police=self._for_face(track, self.verdict(track)))
 
     def _forget(self, now: float) -> None:
         self._ended = [e for e in self._ended if now - e.at <= LINK_MEMORY_S]
@@ -631,9 +650,9 @@ class PersonnelWorker(threading.Thread):
             except OSError:
                 log.exception("personnel event write failed", extra={"camera": self.camera_id})
                 # The verdict stands for the person's face even though the event is lost.
-                self._remember(track, face_block(verdict, None))
+                self._remember(track, self._for_face(track, verdict))
                 continue
-            self._remember(track, face_block(verdict, event.event_id))
+            self._remember(track, self._for_face(track, verdict, event.event_id))
             events.append(event)
             with self._lock:
                 self._events += 1

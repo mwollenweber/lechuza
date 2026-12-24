@@ -2940,6 +2940,17 @@ asked that the front gate go first and that this be a setting.
   between. Boxes are now kept for twice what the slower of the last two
   frames took, wait included, and ten seconds at most. Older boxes show
   where things were, so a crop of something moving can miss it.
+- **A box over a second old is used for lettering only.** Another vehicle or
+  person may be in it by then. Lights and looks are judged over a track's
+  frames, and a blue car, a dark one and another blue one passing through one
+  old box came out as flashing blue lights. Those frames give no light or
+  looks sample, and they count towards the flash window as a gap. Lettering
+  read in one makes an event but tags no face as police, and a face found in
+  one is linked to nobody: it may be a bystander's who took the person's place.
+- **Parked cars are remembered for at least two detections.** The filter
+  forgot a box after three seconds unseen, so with detection five seconds
+  apart no car was ever parked, and each took turns from the camera that was
+  already short of them.
 - **The default is not sent to the edge.** An older edge refuses a camera
   with a key it does not know, so update the worker before setting `high`
   or `low`.

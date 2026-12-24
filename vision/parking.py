@@ -174,7 +174,8 @@ class StaticFilter:
 
     Args:
         parked_after_s: A box seen in the same place for this long is parked.
-        forget_after_s: Forget a box not refreshed for this long.
+        forget_after_s: Forget a box not refreshed for this long, or for longer
+            when frames are analysed further apart (``pace_s``).
         iou_threshold: Overlap that counts as the same place.
     """
 
@@ -195,9 +196,18 @@ class StaticFilter:
         best = max(scored, key=lambda pair: pair[0], default=None)
         return best[1] if best is not None and best[0] >= self.iou_threshold else None
 
-    def active(self, boxes: list[Box], now: float) -> list[bool]:
-        """For each box, whether it should count as a moving object."""
-        self._known = [k for k in self._known if now - k.last_seen <= self.forget_after_s]
+    def active(self, boxes: list[Box], now: float, *, pace_s: float = 0.0) -> list[bool]:
+        """For each box, whether it should count as a moving object.
+
+        Args:
+            boxes: Everything detected in one frame.
+            now: Monotonic time of the frame.
+            pace_s: Seconds a frame takes to analyse at present. A box is
+                kept for at least two of them, so one missed detection does
+                not make a parked car new, however slow the detector is.
+        """
+        keep_s = max(self.forget_after_s, 2 * pace_s)
+        self._known = [k for k in self._known if now - k.last_seen <= keep_s]
         result: list[bool] = []
         for box in boxes:
             match = self._best_match(box)

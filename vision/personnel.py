@@ -270,11 +270,18 @@ class TrackedPerson(TrackedVehicle):
 
     looks: dict[str, deque[float]] = field(default_factory=_looks, repr=False)
     path: deque[tuple[float, float, float, float, float]] = field(default_factory=_path, repr=False)
-    """``(captured_at, x1, y1, x2, y2)`` per observation, the box as fractions of the frame."""
+    """``(captured_at, x1, y1, x2, y2)`` per observation in a current box, the box as
+    fractions of the frame. Somebody else's face may be in an old box."""
+    sure_marked_frames: int = 0
+    """The :attr:`marked_frames` seen in a current box: the lettering is this person's."""
 
     def record(self, seen: Observation, frame: Frame, captured_at: float, seq: int) -> None:
         """Add one observation; see :meth:`vision.police.TrackedVehicle.record`."""
         super().record(seen, frame, captured_at, seq)
+        if not seen.current:
+            return  # no place and no looks: whoever is in the box now may be another person
+        if seen.markings:
+            self.sure_marked_frames += 1
         height, width = frame.shape[:2]
         box = seen.detection.box
         self.path.append(

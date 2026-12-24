@@ -123,6 +123,35 @@ def test_boxes_are_kept_as_long_as_detection_takes() -> None:
     assert not fresh(0.1)
 
 
+def test_only_new_boxes_are_current() -> None:
+    worker = _worker(ScriptedBackend([[PERSON]]))
+    now = worker.clock_ref  # type: ignore[attr-defined]
+    assert worker._load()  # pylint: disable=protected-access
+    assert not worker.boxes_current()
+    worker.process(CapturedFrame(_frame(), 1.0, now[0], 1), due=now[0] - 3.0)
+    now[0] += 1.0
+    assert worker.boxes_current()
+    now[0] += 0.1
+    assert not worker.boxes_current()
+    assert worker.latest_persons() is not None
+
+
+@pytest.mark.parametrize("gap", [1.0, 5.0, 12.0])
+def test_a_still_object_is_parked_however_far_apart_detections_are(gap: float) -> None:
+    worker = _worker(ScriptedBackend([[PERSON]] * 20))
+    now = worker.clock_ref  # type: ignore[attr-defined]
+    assert worker._load()  # pylint: disable=protected-access
+    for seq in range(1, int(48 / gap) + 2):
+        worker.process(CapturedFrame(_frame(), float(seq), now[0], seq), due=now[0] - gap)
+        now[0] += gap
+    assert worker.stats().parked_now == 1
+    # The stream stopped for ten minutes; detection itself is quick. That is a new object.
+    now[0] += 600
+    worker.process(CapturedFrame(_frame(), 0.0, now[0], 98))
+    worker.process(CapturedFrame(_frame(), 0.0, now[0], 99))
+    assert worker.stats().parked_now == 0
+
+
 def test_backend_failure_is_reported() -> None:
     def broken(_config: DetectionConfig) -> ScriptedBackend:
         msg = "no model"

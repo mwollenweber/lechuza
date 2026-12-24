@@ -28,6 +28,8 @@ log = logging.getLogger(__name__)
 
 ObjectBackendFactory = Callable[[DetectionConfig], ObjectBackend]
 CATEGORIES: tuple[Category, ...] = ("vehicle", "person")
+BOX_CURRENT_S: Final = 1.0
+"""Seconds the last frame's boxes show where things are; older ones show where they were."""
 BOX_AGE_LIMIT_S: Final = 10.0
 """Longest the last frame's boxes are handed out, however slowly detection runs."""
 
@@ -109,8 +111,20 @@ class DetectionWorker(threading.Thread):
         with self._lock:
             return self._last_seen.get(category)
 
+    def boxes_current(self) -> bool:
+        """Whether the last frame's boxes are new enough to hold what they were drawn round.
+
+        :meth:`latest_objects` hands out older ones too. Whatever is in such
+        a box now may be another vehicle or person, so a caller that adds up
+        what it sees over several frames must not take them for one. Ask
+        before taking the boxes: new ones may arrive in between, never older.
+        """
+        with self._lock:
+            latest = self._latest
+        return latest is not None and self._clock() - latest[0] <= BOX_CURRENT_S
+
     def latest_objects(
-        self, category: Category, max_age_s: float = 1.0
+        self, category: Category, max_age_s: float = BOX_CURRENT_S
     ) -> tuple[int, int, list[ObjectDetection]] | None:
         """Objects of one category seen in the last analysed frame, with that frame's size.
 
@@ -123,7 +137,8 @@ class DetectionWorker(threading.Thread):
         until the next are due, twice what the slower of the last two frames
         took, and :data:`BOX_AGE_LIMIT_S` at most: older boxes show where
         things were, but with none the analyses that cut their crops from
-        them would stop between one detection and the next.
+        them would stop between one detection and the next. See
+        :meth:`boxes_current` for telling them apart.
 
         Args:
             category: ``vehicle`` or ``person``.
@@ -143,7 +158,7 @@ class DetectionWorker(threading.Thread):
         return width, height, [d for d in found if d.category == category]
 
     def latest_persons(
-        self, max_age_s: float = 1.0
+        self, max_age_s: float = BOX_CURRENT_S
     ) -> tuple[int, int, list[ObjectDetection]] | None:
         """People seen in the last analysed frame; see :meth:`latest_objects`."""
         return self.latest_objects("person", max_age_s)
@@ -215,7 +230,7 @@ class DetectionWorker(threading.Thread):
         )
         return True
 
-    def process(
+    def process(  # pylint: disable=too-many-locals
         self, captured: CapturedFrame, *, due: float | None = None
     ) -> list[ObjectDetection]:
         """Detect in one frame, apply zones, and update presence.
@@ -239,12 +254,18 @@ class DetectionWorker(threading.Thread):
         ]
         elapsed_ms = (self._clock() - started) * 1000
         now = self._clock()
+        took_s = now - (started if due is None else due)
+        # Only this thread writes _took_s, so it is read without the lock.
+        slower_s = max(took_s, *self._took_s)
         # A car that has sat still for parked_after_s is parked: it is not
-        # "vehicle present" for thumbnails or announcements.
+        # "vehicle present" for thumbnails or announcements. Frames further
+        # apart than the filter remembers would make it new in each of them.
         found = [
             d
             for d, is_active in zip(
-                in_zone, self._static.active([d.box for d in in_zone], now), strict=True
+                in_zone,
+                self._static.active([d.box for d in in_zone], now, pace_s=slower_s),
+                strict=True,
             )
             if is_active
         ]
@@ -260,7 +281,7 @@ class DetectionWorker(threading.Thread):
         )
         with self._lock:
             self._latest = (now, width, height, found)
-            self._took_s.append(now - (started if due is None else due))
+            self._took_s.append(took_s)
             self._frames += 1
             self._inference_ms = (
                 elapsed_ms if self._frames == 1 else 0.9 * self._inference_ms + 0.1 * elapsed_ms

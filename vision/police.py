@@ -301,11 +301,13 @@ class Lights:
         }
 
 
-def _changes(blues: Sequence[float], off_level: float, min_fraction: float) -> list[int]:
+def _changes(blues: Sequence[float | None], off_level: float, min_fraction: float) -> list[int]:
     """The samples at which blue went from on to off or back; see :func:`summarize_lights`."""
     changed: list[int] = []
     state = None
     for index, blue in enumerate(blues):
+        if blue is None:
+            continue  # not measured, but the frame still counts towards the window
         if blue <= off_level:
             now = False
         elif blue >= min_fraction:
@@ -335,7 +337,7 @@ def _is_beacon(blue: float, red: float, min_bar_fraction: float, min_red_fractio
 
 
 def summarize_lights(  # pylint: disable=too-many-locals
-    samples: Sequence[LightSample],
+    samples: Sequence[LightSample | None],
     *,
     min_fraction: float = 0.004,
     flash_ratio: float = 0.6,
@@ -369,7 +371,10 @@ def summarize_lights(  # pylint: disable=too-many-locals
     and no part of ``lit`` or ``flashing``.
 
     Args:
-        samples: One per analysed frame of the vehicle.
+        samples: One per analysed frame of the vehicle; ``None`` for a frame in
+            which its lights were not measured. Such a frame is no sample but
+            takes its place in ``window``, so changes either side of a long
+            gap are not taken for a strobe.
         min_fraction: Blue fraction of the band that counts as a light.
         flash_ratio: How far below the peak, as a fraction of it, blue must
             drop to count as off.
@@ -381,19 +386,20 @@ def summarize_lights(  # pylint: disable=too-many-locals
         min_red_fraction: Peak red fraction at which a smaller flashing
             blue is a light bar's too, when that red is flashing.
     """
-    if not samples:
+    measured = sum(s is not None for s in samples)
+    if not measured:
         return Lights(0.0, 0.0, 0, lit=False, flashing=False)
-    enough = len(samples) >= min_samples
+    enough = measured >= min_samples
 
-    def measure(blues: Sequence[float]) -> tuple[float, list[int], int]:
-        peak = max(blues)
+    def measure(blues: Sequence[float | None]) -> tuple[float, list[int], int]:
+        peak = max(b for b in blues if b is not None)
         changed = _changes(blues, (1.0 - flash_ratio) * peak, min_fraction)
         return peak, changed, _burst(changed, window)
 
-    peak, changed, burst = measure([s.blue for s in samples])
-    any_peak, _, any_burst = measure([s.any_blue for s in samples])
+    peak, changed, burst = measure([s.blue if s else None for s in samples])
+    any_peak, _, any_burst = measure([s.any_blue if s else None for s in samples])
     lit = peak >= min_fraction
-    red_peak, red_changed, red_burst = measure([s.red for s in samples])
+    red_peak, red_changed, red_burst = measure([s.red if s else None for s in samples])
     flashing = lit and enough and burst >= min_swings
     # Red lit beside the blue, and itself strobing: steady red is paint, and one
     # pedestrian or pole passing in front of it is two changes, not a strobe.
@@ -402,7 +408,7 @@ def summarize_lights(  # pylint: disable=too-many-locals
     return Lights(
         blue_peak=peak,
         red_peak=red_peak,
-        samples=len(samples),
+        samples=measured,
         lit=lit,
         flashing=flashing,
         beacon=flashing and _is_beacon(peak, red, min_bar_fraction, min_red_fraction),
@@ -559,6 +565,9 @@ class Observation:
     crop is the detection's box and nothing more."""
     signs: Sequence[Marking] = ()
     """Words of ``police.lights.unless`` (UBER, LYFT) read on the vehicle in this frame."""
+    current: bool = True
+    """Whether the box was drawn just now. False for an old one, which may hold another
+    vehicle by now: its lights are not measured, and the track notes the gap."""
 
 
 @dataclass(frozen=True)
@@ -628,7 +637,8 @@ class TrackedVehicle:
     """One per word of ``police.lights.unless`` read, kept as :attr:`markings` are, so
     a sign read after :data:`MAX_READS_KEPT` lines still counts."""
     reads: list[TextRead] = field(default_factory=list, repr=False)
-    lights: deque[LightSample] = field(default_factory=_samples, repr=False)
+    lights: deque[LightSample | None] = field(default_factory=_samples, repr=False)
+    """``None`` for a frame seen through an old box (:attr:`Observation.current`)."""
     appearance: deque[float] = field(default_factory=_samples, repr=False)
     _best: BestCrop | None = field(default=None, repr=False)
     _shots: list[Shot] = field(default_factory=list, repr=False)
@@ -678,7 +688,7 @@ class TrackedVehicle:
             if read.text not in known and len(self.reads) < MAX_READS_KEPT:
                 self.reads.append(read)
                 known.add(read.text)
-        if seen.light is not None:
+        if seen.light is not None or not seen.current:
             self.lights.append(seen.light)
         if seen.appearance is not None:
             self.appearance.append(seen.appearance)
