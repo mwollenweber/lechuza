@@ -27,6 +27,7 @@ agent:
     error_limit: 30         # ERROR log records within window_s
     window_s: 600
     exit_grace_s: 30        # clean shutdown deadline before a hard exit
+  inference_slots: 0        # analyses run at once, all cameras together; 0 = half the CPUs less one, at least 2
   metrics_bind: 127.0.0.1   # set to 0.0.0.0 to reach :9100/metrics from the LAN
   metrics_port: 9100
   log_level: INFO
@@ -79,6 +80,7 @@ cameras:
       lat: null                        # optional decimal degrees
       lon: null
     retention_days: 30                 # events and files are deleted after this
+    priority: high             # high | normal | low: whose inference goes first when the host is busy
     adapter: dahua
     host: 192.168.86.52
     rtsp_port: 554

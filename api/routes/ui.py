@@ -773,7 +773,7 @@ def _with_place(raw: dict[str, str], place: Place) -> dict[str, str]:
 
 
 def _settings_values(request: Request, cam: Camera) -> dict[str, str]:
-    """A camera's zones and detection settings for the settings form; an admin's page only."""
+    """A camera's settings for the priority, zones and detection form; an admin's page only."""
     user = users.current_user(request)
     if user is None or user.role != "admin":
         return {}
@@ -787,7 +787,7 @@ async def camera_settings_save(
     session: Session = Depends(get_session),  # noqa: B008
     _admin: User = Depends(users.require_admin),  # noqa: B008
 ) -> Response:
-    """Save the zones and detection settings of a UI-onboarded camera. Admins only.
+    """Save the priority, zones and detection settings of a UI-onboarded camera. Admins only.
 
     The router already keeps every write to admins; the dependency here
     says so for this route by itself, whatever the router comes to allow.
@@ -796,7 +796,9 @@ async def camera_settings_save(
     raw = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
     try:
         form = CameraSettingsForm.from_form(raw)
-        queries.update_camera_settings(session, camera_id, form.zones(), form.detection())
+        queries.update_camera_settings(
+            session, camera_id, form.zones(), form.detection(), form.priority
+        )
     except (ValidationError, ValueError) as exc:
         return _page(
             request,

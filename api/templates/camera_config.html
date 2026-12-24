@@ -60,9 +60,20 @@
   {% if is_admin %}<div class="row"><button class="ok" type="submit">Save</button></div>{% endif %}
   <p class="stat">Changes reach the edge with its next heartbeat, and a running camera restarts with them; a new name or location alone does not restart it.</p>
 </form>
-{# Zones and detection settings are an admin's: nobody else is shown them, and the route refuses anyone else. #}
+{# Priority, zones and detection settings are an admin's: nobody else is shown them, and the route refuses anyone else. #}
 {% if is_admin %}
 <form class="card onboard" method="post" action="/camera/{{ camera_obj.id }}/settings" id="settings">
+  <fieldset>
+    <legend>Priority</legend>
+    <label>When its edge worker is busy
+      <select name="priority">
+        <option value="high" {{ 'selected' if settings_form.priority == 'high' else '' }}>high: analyse this camera first</option>
+        <option value="normal" {{ 'selected' if settings_form.priority not in ('high', 'low') else '' }}>normal</option>
+        <option value="low" {{ 'selected' if settings_form.priority == 'low' else '' }}>low: analyse it after the others</option>
+      </select>
+      <small>Matters only between cameras on the same worker. The worker must run a version that knows this setting: an older one refuses a camera set to high or low.</small>
+    </label>
+  </fieldset>
   <fieldset>
     <legend>Zones</legend>
     <label>Include zone <input type="text" name="zones_include" value="{{ settings_form.zones_include }}" placeholder="0.1,0.2 0.9,0.2 0.9,0.9 0.1,0.9"><small>One polygon; anything centred outside it is ignored. Empty means the whole frame.</small></label>
@@ -87,7 +98,7 @@
       <label>Parked after, seconds <input type="text" name="detection_parked_after_s" value="{{ settings_form.detection_parked_after_s }}"><small>standing still</small></label>
     </div>
   </fieldset>
-  <div class="row"><button class="ok" type="submit">Save zones and detection</button></div>
+  <div class="row"><button class="ok" type="submit">Save priority, zones and detection</button></div>
   <p class="stat">These reach the edge with its next heartbeat, and a running camera restarts with them.</p>
 </form>
 {% endif %}

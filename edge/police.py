@@ -36,6 +36,7 @@ from edge.api_client import EventSpool
 from edge.capture import CapturedFrame, FrameSampler, StreamReader
 from edge.config import PoliceConfig, ZonesConfig
 from edge.detect import DetectionWorker
+from edge.turns import CameraTurns
 from vision.alpr import Box
 from vision.appearance import (
     MODELS,
@@ -328,6 +329,7 @@ class PoliceWorker(threading.Thread):
         backend_factory: Builds the text reader; tests inject a fake.
         appearance_factory: Builds the appearance scorer, or ``None`` when
             ``police.appearance`` is off; tests inject a fake.
+        turns: The camera's turns at inference; never waits when omitted.
         clock: Monotonic clock.
     """
 
@@ -348,9 +350,11 @@ class PoliceWorker(threading.Thread):
         cooldown: AlertCooldown | None = None,
         backend_factory: TextBackendFactory = default_text_backend,
         appearance_factory: AppearanceBackendFactory = default_appearance_backend,
+        turns: CameraTurns | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__(name=f"police:{camera_id}", daemon=True)
+        self._turns = turns if turns is not None else CameraTurns()
         self.camera_id = camera_id
         self.config = config
         self.store = store
@@ -625,7 +629,10 @@ class PoliceWorker(threading.Thread):
             return []
         height, width = captured.image.shape[:2]
         started = self._clock()
-        seen = [self.observe(captured.image, v) for v in self.vehicle_regions(width, height)]
+        seen: list[Observation] = []
+        for vehicle in self.vehicle_regions(width, height):
+            with self._turns.take():
+                seen.append(self.observe(captured.image, vehicle))
         elapsed_ms = (self._clock() - started) * 1000
         reads = sum(len(obs.reads) for obs in seen)
         markings = [m for obs in seen for m in obs.markings]

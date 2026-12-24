@@ -1,3 +1,4 @@
+# pylint: disable=too-many-lines  # ~1005 lines; move the alert channels out when next touched
 """Edge agent configuration loaded from YAML.
 
 The file carries only non-secret settings. Credentials and RTSP URLs are
@@ -14,6 +15,7 @@ from typing import Annotated, Final, Literal, Self
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
+from edge.turns import Priority
 from vision.appearance import DEFAULT_MODEL as DEFAULT_APPEARANCE_MODEL
 from vision.appearance import MODELS as APPEARANCE_MODELS
 from vision.govplates import LEGEND_WIDTH, PlateKind
@@ -585,6 +587,9 @@ class _CameraBase(BaseModel):
     location: LocationConfig = LocationConfig()
     retention_days: int = Field(default=30, ge=1)
     """Events and their files are deleted this many days after they happen."""
+    priority: Priority = "normal"
+    """Whose inference goes first when the host cannot keep up with every camera; see
+    ``edge.turns``. Between cameras of one priority the turns are shared."""
     main_stream: StreamPolicy = StreamPolicy.ALWAYS
     analytics: AnalyticsConfig = AnalyticsConfig()
     zones: ZonesConfig = ZonesConfig()
@@ -816,6 +821,9 @@ class AgentConfig(BaseModel):
     hangs past them. The watchdog allows a Nest stream this much more silence."""
     watchdog: WatchdogConfig = Field(default_factory=WatchdogConfig)
     """When the agent gives up and exits so Docker restarts it."""
+    inference_slots: int = Field(default=0, ge=0, le=256)
+    """Analyses run at once across every camera; the rest wait their turn, highest
+    camera ``priority`` first. 0 takes half the CPUs less one, at least two."""
     metrics_bind: str = "127.0.0.1"
     metrics_enabled: bool = True
     metrics_port: int = Field(default=9100, ge=0, le=65535)

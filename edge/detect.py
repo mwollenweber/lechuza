@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 from edge.capture import CapturedFrame, FrameSampler, StreamReader
 from edge.config import DetectionConfig, ZonesConfig
+from edge.turns import CameraTurns
 from vision.objects import Category, ObjectBackend, ObjectDetection, ObjectDetector, RfDetrBackend
 from vision.parking import StaticFilter
 from vision.zones import Zone, ZoneFilter
@@ -54,6 +55,7 @@ class DetectionWorker(threading.Thread):
         zones: Camera zones applied to every detection.
         reader: Returns the reader to sample from, or ``None`` while it is not up.
         backend_factory: Builds the detector; tests inject a fake.
+        turns: The camera's turns at inference; never waits when omitted.
         clock: Monotonic clock.
     """
 
@@ -65,9 +67,11 @@ class DetectionWorker(threading.Thread):
         reader: Callable[[], StreamReader | None],
         *,
         backend_factory: ObjectBackendFactory = default_object_backend,
+        turns: CameraTurns | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__(name=f"detect:{camera_id}", daemon=True)
+        self._turns = turns if turns is not None else CameraTurns()
         self.camera_id = camera_id
         self.config = config
         self._zones = ZoneFilter(
@@ -168,7 +172,9 @@ class DetectionWorker(threading.Thread):
             if latest is None:
                 self._stop.wait(0.02)
                 continue
-            self.process(latest)
+            with self._turns.take(first=True):
+                # The frame may have aged while waiting; where things are now matters more.
+                self.process(self._sampler.newest(self._reader(), latest))
             self._announce_departures()
 
     def _load(self) -> bool:

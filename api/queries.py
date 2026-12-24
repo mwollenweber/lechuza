@@ -801,9 +801,13 @@ def _check_detection(
 
 
 def update_camera_settings(
-    session: Session, camera_id: str, zones: dict[str, object], detection: dict[str, object]
+    session: Session,
+    camera_id: str,
+    zones: dict[str, object],
+    detection: dict[str, object],
+    priority: str = "normal",
 ) -> Camera:
-    """Set the zones and detection settings of a camera onboarded in the UI.
+    """Set the priority, zones and detection settings of a camera onboarded in the UI.
 
     The camera's other extra settings are kept, as are the keys of its
     ``detection`` entry that ``detection`` does not name.
@@ -813,6 +817,7 @@ def update_camera_settings(
         camera_id: The camera.
         zones: The edge config's ``zones`` entry; empty removes it.
         detection: Keys of the edge config's ``detection`` entry to set.
+        priority: ``high``, ``normal`` or ``low``; whose inference goes first on the edge.
 
     Returns:
         The camera, changed.
@@ -839,7 +844,11 @@ def update_camera_settings(
         adapter=camera.adapter or "dahua",
     )
     # A new mapping: a JSON column does not see a change made in place.
-    settings = {k: v for k, v in dict(camera.settings or {}).items() if k != "zones"}
+    stored = dict(camera.settings or {})
+    settings = {k: v for k, v in stored.items() if k not in ("zones", "priority")}
+    if priority != "normal":
+        # The default is left out: an edge older than the setting refuses a camera that has it.
+        settings["priority"] = priority
     if zones:
         settings["zones"] = zones
     settings["detection"] = merged

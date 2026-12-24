@@ -33,6 +33,7 @@ from edge.capture import CapturedFrame, FrameSampler, StreamReader
 from edge.config import PoliceConfig, ZonesConfig
 from edge.detect import DetectionWorker
 from edge.police import AlertCooldown, TextBackendFactory, default_text_backend
+from edge.turns import CameraTurns
 from vision.alpr import Box
 from vision.appearance import MODELS, ClipImageEmbedder
 from vision.crops import crop, draw_box
@@ -237,6 +238,7 @@ class PersonnelWorker(threading.Thread):
         backend_factory: Builds the text reader; tests inject a fake.
         looks_factory: Builds the looks scorer, or ``None`` when
             ``personnel.looks`` is off; tests inject a fake.
+        turns: The camera's turns at inference; never waits when omitted.
         clock: Monotonic clock.
     """
 
@@ -257,9 +259,11 @@ class PersonnelWorker(threading.Thread):
         cooldown: AlertCooldown | None = None,
         backend_factory: TextBackendFactory = default_text_backend,
         looks_factory: LooksBackendFactory = default_looks_backend,
+        turns: CameraTurns | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__(name=f"personnel:{camera_id}", daemon=True)
+        self._turns = turns if turns is not None else CameraTurns()
         self.camera_id = camera_id
         self.config = config
         self.settings = config.personnel
@@ -494,7 +498,10 @@ class PersonnelWorker(threading.Thread):
             return []
         height, width = captured.image.shape[:2]
         started = self._clock()
-        seen = [self.observe(captured.image, p) for p in self.person_regions(width, height)]
+        seen: list[PersonObservation] = []
+        for person in self.person_regions(width, height):
+            with self._turns.take():
+                seen.append(self.observe(captured.image, person))
         elapsed_ms = (self._clock() - started) * 1000
         reads = sum(len(obs.reads) for obs in seen)
         markings = [m for obs in seen for m in obs.markings]

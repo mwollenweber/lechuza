@@ -161,6 +161,7 @@ class CameraSettingsIn(_Report):
     source: str = Field(default="", max_length=16)
     running: bool = False
     main_stream: str = Field(default="", max_length=32)
+    priority: str = Field(default="", max_length=16)
     analytics: list[str] = Field(default_factory=list, max_length=8)
     retention_days: int | None = None
     detectors: dict[str, DetectorSettingsIn] = Field(default_factory=dict, max_length=12)
@@ -885,9 +886,9 @@ def show_polygon(points: object) -> str:
 
 
 class CameraSettingsForm(BaseModel):
-    """Zones and detection settings of a camera onboarded in the UI.
+    """Priority, zones and detection settings of a camera onboarded in the UI.
 
-    They are kept in the camera's ``settings`` under ``zones`` and
+    They are kept in the camera's ``settings`` under ``priority``, ``zones`` and
     ``detection``, as an entry of the edge config file holds them, and reach
     the edge with the rest of the camera (``Camera.edge_config``). The limits
     are those of ``ZonesConfig`` and ``DetectionConfig`` in ``edge/config.py``
@@ -896,6 +897,7 @@ class CameraSettingsForm(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
+    priority: Literal["high", "normal", "low"] = "normal"
     zones_include: list[list[float]] | None = None
     zones_exclude: list[list[list[float]]] = Field(default_factory=list)
     detection_enabled: bool = True
@@ -924,7 +926,9 @@ class CameraSettingsForm(BaseModel):
             value = detection.get(key, default)
             return f"{value if _is_number(value) else default:g}"
 
+        priority = stored.get("priority")
         return {
+            "priority": priority if priority in ("high", "low") else "normal",
             "zones_include": show_polygon(zones.get("include")),
             "zones_exclude": "\n".join(line for line in lines if line),
             "detection_enabled": "" if detection.get("enabled", True) is False else "1",
@@ -943,7 +947,9 @@ class CameraSettingsForm(BaseModel):
             ValueError: If a zone is not a polygon of fractions, or there are too many.
         """
         cleaned: dict[str, object] = {
-            k: v.strip() for k, v in raw.items() if k.startswith("detection_") and v.strip()
+            k: v.strip()
+            for k, v in raw.items()
+            if (k.startswith("detection_") or k == "priority") and v.strip()
         }
         # A browser sends nothing for an unticked box.
         cleaned["detection_enabled"] = raw.get("detection_enabled", "") in ("1", "on", "true")

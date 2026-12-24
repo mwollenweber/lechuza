@@ -222,9 +222,9 @@
   </table>
   {% if cfg.cameras %}
   <div class="scroll"><table>
-    <tr><th>camera</th><th>adapter</th><th>from</th><th>running</th><th>analytics</th><th>analysis: stream, every nth frame</th><th>fingerprint</th></tr>
+    <tr><th>camera</th><th>adapter</th><th>from</th><th>running</th><th>priority</th><th>analytics</th><th>analysis: stream, every nth frame</th><th>fingerprint</th></tr>
     {% for c in cfg.cameras %}
-    <tr><td class="mono">{{ c.id }}</td><td>{{ c.adapter }}</td><td>{{ c.source }}</td><td>{{ 'yes' if c.running else 'no' }}</td><td>{{ c.analytics | join(', ') or 'none' }}</td>
+    <tr><td class="mono">{{ c.id }}</td><td>{{ c.adapter }}</td><td>{{ c.source }}</td><td>{{ 'yes' if c.running else 'no' }}</td><td>{{ c.priority or '–' }}</td><td>{{ c.analytics | join(', ') or 'none' }}</td>
       <td>{% for kind, d in c.detectors.items() if d.on %}{{ kind }} {{ d.stream }}/{{ d.every_nth_frame }}{% if d.model %} <span class="stat">{{ d.model }}</span>{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}</td>
       <td class="mono">{{ c.fingerprint }}</td></tr>
     {% endfor %}

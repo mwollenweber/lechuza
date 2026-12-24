@@ -2902,3 +2902,45 @@ worker to take some of the load.
   that comes from the settings document they all share, so every worker
   would be "edge".
 - The "Edge agents" table is gone: its columns are in the workers table.
+
+## 2026-12-23 A camera's priority decides whose inference goes first
+
+The owner saw a police vehicle pass the front gate that was not detected.
+The worker was running two cameras, ten analysis threads, at 9 to 10 of 12
+CPUs. The front gate's vehicle detection took about a second a frame and ran
+0.9 to 1.0 times a second, where its settings ask for 2.5. Every other
+analysis cuts its crops from those boxes. Why that vehicle was missed is not
+known: the edge keeps no record of a vehicle it judged not police. The owner
+asked that the front gate go first and that this be a setting.
+
+- **Turns** (`edge/turns.py`). A fixed number of analyses run at once, over
+  all cameras. A turn that frees up goes to the waiting camera with the
+  highest `priority` (`high`, `normal`, `low`), and within one priority to
+  vehicle and person detection first.
+- **A turn is one model pass over a frame or one crop**, not a whole frame's
+  crops, so a street full of people does not hold a turn for seconds. It is
+  never cut short: a high-priority camera can still wait for one to end.
+- **Nobody starves.** After five seconds a waiter goes ahead of the rest.
+- **`agent.inference_slots`** sets the number; 0, the default, is half the
+  CPUs less one and at least two (five on 12 CPUs). This limit applies with
+  every camera at `normal` too.
+- **Detection analyses the newest frame when its turn comes**, not the one
+  it queued with.
+- **The default is not sent to the edge.** An older edge refuses a camera
+  with a key it does not know, so update the worker before setting `high`
+  or `low`.
+- **`inference_ms`** now includes the wait for a turn;
+  `lechuza_inference_wait_ms` on the metrics endpoint shows the wait alone.
+
+Not done: dating the detector's boxes by when their frame was captured and
+dropping old ones. With detection slower than the one-second limit that
+would leave the crops with no boxes at all.
+
+Measured with the real detection and plate models on an 18-core Mac, one
+front camera against seven busy ones, 12 seconds each: the front camera's
+detection ran 4.4 times a second with no turns, 7.4 with five turns and
+every camera at `normal`, and 10.2 with it at `high`. The others together
+fell from 89 analyses a second to 53 and 42. A synthetic load on another
+machine: it shows the direction, not what the front gate will get.
+
+Priority moves work between cameras on one worker; it adds no capacity.
