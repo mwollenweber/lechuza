@@ -35,7 +35,14 @@ from edge.adapters.generic import GenericCamera
 from edge.adapters.nest import ApiSdm, NestCamera
 from edge.adapters.ring import ApiRing, RingCamera
 from edge.adapters.youtube import YouTubeCamera
-from edge.alerts import AlertDispatcher, AlertSender, EmailSender, SlackSender, WebhookSender
+from edge.alerts import (
+    AlertDispatcher,
+    AlertSender,
+    EmailSender,
+    FaceHitAlerts,
+    SlackSender,
+    WebhookSender,
+)
 from edge.alpr import (
     AlprWorker,
     BackendFactory,
@@ -247,6 +254,7 @@ def build_uplink(
     health: Callable[[], dict[str, object] | None] | None = None,
     on_config: Callable[[str], None] | None = None,
     on_registry_lost: Callable[[bool], None] | None = None,
+    on_face_hits: Callable[[list[dict[str, object]]], list[str]] | None = None,
 ) -> Uplink | None:
     """Create the uplink thread when an API is configured.
 
@@ -261,6 +269,8 @@ def build_uplink(
         health: Returns the health report each heartbeat carries.
         on_config: Called after each heartbeat with the settings version.
         on_registry_lost: Called when the registry no longer holds (see ``Uplink``).
+        on_face_hits: Called after each heartbeat with the face hot list
+            alerts the API owes; returns the ids of those it queued.
 
     Returns:
         The uplink thread, not started, or None when no API is configured.
@@ -280,6 +290,7 @@ def build_uplink(
         on_registry=on_registry,
         on_config=on_config,
         on_plates=on_plates,
+        on_face_hits=on_face_hits,
         health=health,
         heartbeat_s=api.heartbeat_s,
         on_registry_lost=on_registry_lost,
@@ -1240,12 +1251,17 @@ class Agent:
             health=self.health.report,
             on_config=self._settings_version,
             on_registry_lost=self.registry_lost,
+            on_face_hits=self.queue_face_hits,
         )
         if self.uplink is None:
             log.warning("no api configured; events stay on this host")
         self.alerts = AlertDispatcher(
             senders if senders is not None else build_senders(config.alerts)
         )
+        self._face_hits = FaceHitAlerts(
+            self.alerts, config.api.event_url if config.api is not None else ""
+        )
+        """Sends the face hot list hits the API's worker finds, on these same channels."""
         self._police_cooldowns: dict[str, AlertCooldown] = {}
         """Each camera's police alert cooldown, kept across its runners."""
         self._personnel_cooldowns: dict[str, AlertCooldown] = {}
@@ -1406,6 +1422,14 @@ class Agent:
             self._registry_read = True
         if remember:
             self._remember_registry(registry)
+
+    def queue_face_hits(self, hits: list[dict[str, object]]) -> list[str]:
+        """Queue an alert for each face hot list hit the API hands back at a heartbeat.
+
+        Returns:
+            The event ids handled, for the uplink to acknowledge (``FaceHitAlerts``).
+        """
+        return self._face_hits(hits)
 
     def registry_lost(self, revoked: bool) -> None:
         """Stop the cameras the API may now give another worker.

@@ -6,7 +6,9 @@ similarity in pgvector, and writes a ``face_match``. If nothing clears the
 threshold the embedding is discarded, unless the camera has
 ``face_cluster_unknowns`` on, in which case a new auto identity is created
 with that embedding and a retention. ``face.enroll`` jobs embed uploaded
-photos into an enrolled identity.
+photos into an enrolled identity. A sighting matched to a person on a
+face hot list is owed an alert, which the worker records for the camera's
+edge to send (``api.facealerts``); the worker itself sends nothing.
 
 Before any of that the crop goes through the quality filter. A picture
 that is too small or too blurred (``vision.facequality``) is not embedded;
@@ -42,7 +44,7 @@ from numpy.typing import NDArray
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from api import facefilter, police, police_recheck, queries
+from api import facealerts, facefilter, police, police_recheck, queries
 from api.db import make_engine, make_session_factory
 from api.models import Camera, Embedding, Event, FaceMatch, Identity
 from api.settings import Settings
@@ -224,6 +226,8 @@ class FaceJobs:
                 self._refresh(identity, vector, key, now, similarity)
                 # A face the edge judged police tags the person it is matched to.
                 police.sync_identity(session, identity.id)
+                # Someone on a face hot list: the camera's edge is owed an alert to send.
+                owed = event is not None and facealerts.record(session, event, identity, now)
                 session.commit()
                 log.info(
                     "face matched",
@@ -231,6 +235,7 @@ class FaceJobs:
                         "event_id": str(event_id),
                         "identity_id": str(identity.id),
                         "similarity": round(similarity, 3),
+                        "hot_list_alert": owed,
                     },
                 )
                 return MatchResult("matched", identity.id, similarity)

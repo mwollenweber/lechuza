@@ -1,6 +1,6 @@
 # Project status
 
-Written 2026-11-05 and last updated 2026-12-27 so work can resume later.
+Written 2026-11-05 and last updated 2026-12-28 so work can resume later.
 Everything below is committed; `git log` has the detail. "Where the code
 is" lists PRs one by one only up to 2026-11-09; later ones are summed up
 at its end.
@@ -239,7 +239,9 @@ at its end.
   and nothing else, a `user` also the police sightings kept off the
   public pages and the plate hot list hits, and an admin everything,
   with a face hot list (migration 0031, `identity.hotlist`) whose hits
-  only admins see (`api/audience.py`, `docs/DECISIONS.md` 2026-12-27). Failed sign-ins are limited per
+  only admins see (`api/audience.py`, `docs/DECISIONS.md` 2026-12-27).
+  Since 2026-12-28 a worker match to someone on a face hot list sends an
+  alert through the camera's edge (migration 0032, `api/facealerts.py`). Failed sign-ins are limited per
   username and per address (`api/throttle.py`). `/login`, `/account`,
   `/users`, and `python -m api.users` for shell management. The `admin` account was
   created from `LECHUZA_ADMIN_PASSWORD` on 2026-11-06.

@@ -76,7 +76,21 @@ pages without signing in, and who is asking decides what they list
 
 A person in the gallery can be put on a **face hot list** from their page
 (`identity.hotlist`). Every sighting attached to them is then listed under
-`/hits` for admins only. No alert is sent for a face hit.
+`/hits` for admins only.
+
+When the face worker matches a new sighting to someone on a list, an alert
+goes out on the same channels as plate hot list hits and police alerts.
+The worker has no channels of its own: it records that an alert is owed
+(`api/facealerts.py`), and the edge that runs the camera collects it at its
+next heartbeat (`GET /v1/agent/face-hits`), sends it, and acknowledges it.
+So the alert arrives within about a heartbeat (60 s by default) of the
+match. It names the list, the person, the camera and the time, links the
+sighting, and carries no picture. One alert is sent per person every ten
+minutes however often they are seen, none for a sighting more than an hour
+old, and none for a face an admin attached by hand. The alert names a
+person the pages show to admins only, so it goes wherever that edge's
+alert channels lead: keep those channels to people who may know. An edge
+older than this change sends none until it is updated.
 
 Anything hidden (the timelines' hidden view, hidden people on
 `/identities`) needs an account, and a hidden sighting, picture or person

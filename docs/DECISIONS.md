@@ -3046,8 +3046,6 @@ Not done:
 - A sighting's full frame is still shown with it. A police sighting's frame
   can have a bystander's face or another car's plate in it; cropping or
   blurring those is not in this change.
-- No alert is sent for a face hot list hit. Alerts are sent by the edge
-  for plates; a face is matched later, by the worker.
 - Detection is unchanged. On a person the edge reads POLICE, SHERIFF, FBI,
   HSI, DEA, ATF, CBP, BORDER PATROL and the rest of
   `DEFAULT_PERSON_MARKINGS`, and ICE only beside another marking. On a
@@ -3058,3 +3056,46 @@ Not done:
 - Faces that match no one are still stored. Dropping them at ingest and
   purging the ones on file would cut what is held about passers-by to
   what the hot lists and the police gallery need.
+
+## 2026-12-28 Face hot list alerts are owed by the worker and sent by the edge
+
+The owner asked for alerts on face hot list hits. A plate hit is found on
+the edge, which holds the alert channels and alerts at once. A face is
+matched minutes later by the worker in the cloud, which has no channels.
+
+- **The edge sends it.** The worker records that an alert is owed
+  (`face_alert`, migration 0032, `api.facealerts.record`). The edge that
+  runs the sighting's camera asks at each heartbeat
+  (`GET /v1/agent/face-hits`), queues a `FaceAlert` on its dispatcher and
+  acknowledges it (`POST /v1/agent/face-hits/ack`). Every alert leaves by
+  the channels already configured, with the same retries, and no webhook
+  address or SMTP password moves to the worker. The other way round, the
+  worker would need the alert channels and their secrets, would make
+  outbound calls the cloud side does not make today, and would send
+  nothing for an edge that keeps its channels in a config file.
+- **Owed only for a fresh match.** A sighting the worker itself matched,
+  not older than an hour, whose person has had no alert in the last ten
+  minutes on any camera. A face attached by hand, a person listed after
+  they were seen, and identities merged later owe nothing. An alert not
+  collected within the hour is never sent.
+- **Offered until acknowledged.** A lost acknowledgement means the alert is
+  offered again; the edge remembers what it queued while it runs, so it is
+  not sent twice. An edge that restarts in between sends it twice. That
+  was preferred to marking it sent when handed over, which loses the alert
+  if the answer never arrives.
+- **A camera any agent may run** (`camera.agent_id` empty) has its alerts
+  offered to every agent; the first to acknowledge takes it.
+- **The alert names the person.** Face hot list hits are for admins only
+  on the pages. The alert is sent to the edge that runs the camera and
+  leaves by that edge's channels, so whoever runs that edge and reads
+  those channels learns the name and the list. That holds today, when the
+  admin runs every edge, and has to be decided again before an edge is
+  handed to anyone else. The edge's log records the list and the sighting,
+  not the person.
+- **No picture.** The crop was uploaded with the sighting and the edge does
+  not look it up again; the link opens the sighting, for an admin.
+
+Not done: an alert carries no count of the sightings the cooldown held
+back, and an old API or an old edge sends none (the edge stops asking an
+API that answers 404).
+

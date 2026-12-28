@@ -48,7 +48,10 @@ def test_a_visitor_lands_on_the_explanation(
     assert page.status_code == 200
     text = page.text
     assert "<title>About · lechuza</title>" in text
-    assert "A camera in New Orleans logs every face and license plate" in text
+    assert "A camera in New Orleans logs where police and other law enforcement are seen." in text
+    assert "The camera logs every face and license plate it can read, so that" in text
+    assert "is not shown to visitors." in text
+    assert "age or gender" not in text  # the page no longer speaks of age
     assert "Latest events" not in text  # the navigation page is for accounts
     # The same counts as the stats page, over the same 30 days.
     assert _tile(text, "sightings logged") == 7
@@ -269,8 +272,11 @@ def test_about_without_cameras_or_sightings_makes_no_claims_about_them(
     page = anon.get("/")
     assert page.status_code == 200
     assert "lechuza is a working surveillance system" in page.text
-    assert "A camera on a street can log every face and license plate it can read." in page.text
+    assert "A camera on a street can log where police and other law enforcement are seen." in (
+        page.text
+    )
     assert "in New Orleans log" not in page.text
+    assert "it can read, so that" not in page.text
     assert "This site has" not in page.text
     assert "lechuza works with security cameras that stream video over RTSP" in page.text
     assert "and with Google Nest and Ring cameras" in page.text
@@ -286,13 +292,13 @@ def test_about_names_only_what_the_running_cameras_read(
     faces_only = [{**CAMERAS[0], "analytics_alpr": False}]
     client.post("/v1/agent/heartbeat", json={"cameras": faces_only}, headers=agent_headers)
     page = anon.get("/about").text
-    assert "A camera in New Orleans logs every face it can read." in page
+    assert "The camera logs every face it can read, so that" in page
     assert "None of the cameras here reads plates at the moment." in page
     assert "Here it records the plate" not in page
     plates_only = [{**CAMERAS[0], "analytics_face": False}]
     client.post("/v1/agent/heartbeat", json={"cameras": plates_only}, headers=agent_headers)
     page = anon.get("/about").text
-    assert "A camera in New Orleans logs every license plate it can read." in page
+    assert "The camera logs every license plate it can read, so that" in page
     assert "None of the cameras here checks faces at the moment." in page
     assert "listed as unknown" not in page
     assert "Here it checks whether each person" not in page

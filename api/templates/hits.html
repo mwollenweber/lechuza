@@ -24,6 +24,7 @@
 {# Face hot lists name people, so their hits are the admins' alone (api/routes/ui.py). #}
 {% if is_admin %}
 <h2>Face hot list hits · {{ face_hits | length }}</h2>
+<p class="stat" style="margin:0">When a camera matches someone on a list, the edge that runs it sends an alert on its channels, at most one per person every ten minutes.</p>
 {% if not face_hits %}<div class="empty">No sightings of anyone on a face hot list. Put a person on one from their identity page.</div>{% else %}
 <section class="card">
 <table>

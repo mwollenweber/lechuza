@@ -1,6 +1,6 @@
 """Tests for the edge API client, spool and uplink against a mocked API."""
 
-# pylint: disable=redefined-outer-name,too-many-return-statements
+# pylint: disable=redefined-outer-name,too-many-return-statements,too-many-branches
 
 from __future__ import annotations
 
@@ -45,6 +45,11 @@ class FakeApi:
         self.plates: dict[str, object] = {"hotlists": [], "ignore": []}
         self.registry: list[dict[str, object]] = []
         self.heartbeat_status = 200
+        self.face_hits: list[dict[str, object]] | None = None
+        """The face hot list alerts owed; ``None`` for an API that predates them (a 404)."""
+        self.face_hit_polls = 0
+        self.acked: list[list[str]] = []
+        self.ack_status = 200
         self.fail = False
         self.refuse_files: set[str] = set()
         """File names ``/uploads`` answers 422 to, as an API that does not know them does."""
@@ -64,6 +69,16 @@ class FakeApi:
             return httpx.Response(200, json=self.plates)
         if path == "/v1/agent/cameras":
             return httpx.Response(200, json={"cameras": self.registry})
+        if path == "/v1/agent/face-hits" and self.face_hits is not None:
+            self.face_hit_polls += 1
+            return httpx.Response(200, json={"hits": self.face_hits})
+        if path == "/v1/agent/face-hits/ack" and self.face_hits is not None:
+            if self.ack_status != 200:
+                return httpx.Response(self.ack_status)
+            ids = json.loads(request.content)["event_ids"]
+            self.acked.append(ids)
+            self.face_hits = [h for h in self.face_hits if h["event_id"] not in ids]
+            return httpx.Response(200, json={"acknowledged": len(ids)})
         if path == "/v1/agent/uploads":
             body = json.loads(request.content)
             files = body["files"]
@@ -389,3 +404,114 @@ def test_an_api_that_refuses_the_health_report_gets_heartbeats_without_it(
     uplink._heartbeat()  # pylint: disable=protected-access
     assert len(built) == 2
     assert len(sent) == 3
+
+
+def _beats(uplink: Uplink, fake: FakeApi, count: int) -> None:
+    """Run the uplink until the API has had ``count`` heartbeats, then stop it."""
+    uplink.start()
+    deadline = time.monotonic() + 5
+    while len(fake.heartbeats) < count and time.monotonic() < deadline:
+        time.sleep(0.02)
+    uplink.stop()
+
+
+def test_uplink_queues_face_hot_list_hits_and_acknowledges_them(
+    tmp_path: Path, api: tuple[FakeApi, ApiClient]
+) -> None:
+    fake, client = api
+    fake.face_hits = [{"event_id": "e1", "hotlist": "zeta"}, {"event_id": "e2", "hotlist": "zeta"}]
+    queued: list[list[str]] = []
+
+    def queue(hits: list[dict[str, object]]) -> list[str]:
+        queued.append([str(h["event_id"]) for h in hits])
+        return queued[-1]
+
+    uplink = Uplink(
+        client, EventSpool(tmp_path), {"name": "t"}, list, on_face_hits=queue, heartbeat_s=0.05
+    )
+    _beats(uplink, fake, 3)
+    # Handed over once, acknowledged, and not offered again; an empty list is not passed on.
+    assert queued == [["e1", "e2"]]
+    assert fake.acked == [["e1", "e2"]]
+    assert fake.face_hit_polls >= 2
+
+
+def test_face_hits_not_acknowledged_are_offered_again_at_the_next_heartbeat(
+    tmp_path: Path, api: tuple[FakeApi, ApiClient]
+) -> None:
+    fake, client = api
+    fake.face_hits = [{"event_id": "e1", "hotlist": "zeta"}]
+    fake.ack_status = 503
+    offered: list[list[str]] = []
+
+    def queue(hits: list[dict[str, object]]) -> list[str]:
+        offered.append([str(h["event_id"]) for h in hits])
+        if len(offered) == 2:
+            fake.ack_status = 200  # the API is back for the second acknowledgement
+        return offered[-1]
+
+    uplink = Uplink(
+        client, EventSpool(tmp_path), {"name": "t"}, list, on_face_hits=queue, heartbeat_s=0.05
+    )
+    _beats(uplink, fake, 4)
+    assert offered == [["e1"], ["e1"]]
+    assert fake.acked == [["e1"]]
+
+
+def test_an_api_without_face_hot_list_alerts_is_asked_once(
+    tmp_path: Path, api: tuple[FakeApi, ApiClient], caplog: pytest.LogCaptureFixture
+) -> None:
+    fake, client = api
+    requests: list[str] = []
+    answer = fake.handler
+
+    def counting(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        return answer(request)
+
+    client = ApiClient("http://api", client=httpx.Client(transport=httpx.MockTransport(counting)))
+    called: list[object] = []
+    uplink = Uplink(
+        client,
+        EventSpool(tmp_path),
+        {"name": "t"},
+        list,
+        on_face_hits=lambda hits: called.append(hits) or [],
+        heartbeat_s=0.05,
+    )
+    with caplog.at_level("INFO", logger="edge.api_client"):
+        _beats(uplink, fake, 3)
+    assert requests.count("/v1/agent/face-hits") == 1
+    assert not called
+    assert "the API has no face hot list alerts" in caplog.text
+
+
+def test_a_bad_face_hit_does_not_stop_the_uplink(
+    tmp_path: Path, api: tuple[FakeApi, ApiClient]
+) -> None:
+    fake, client = api
+    fake.face_hits = [{"event_id": "e1"}]
+
+    def broken(hits: list[dict[str, object]]) -> list[str]:
+        msg = f"boom on {len(hits)}"
+        raise RuntimeError(msg)
+
+    uplink = Uplink(
+        client, EventSpool(tmp_path), {"name": "t"}, list, on_face_hits=broken, heartbeat_s=0.05
+    )
+    _beats(uplink, fake, 3)
+    assert len(fake.heartbeats) >= 3
+    assert not fake.acked
+
+
+def test_a_face_hits_response_without_a_list_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LECHUZA_AGENT_KEY", "k")
+    for body in ({}, {"hits": None}, []):
+        client = ApiClient(
+            "http://api",
+            client=httpx.Client(
+                transport=httpx.MockTransport(lambda r, b=body: httpx.Response(200, json=b))
+            ),
+        )
+        with pytest.raises(ApiError, match="no hits list"):
+            client.face_hits()

@@ -354,6 +354,26 @@ class PoliceMatch(Base):
     event: Mapped[Event] = relationship(back_populates="police")
 
 
+class FaceAlert(Base):
+    """An alert owed for a face hot list hit: the worker matched a face to a listed person.
+
+    The worker writes the row (``api.facealerts.record``). The edge that runs
+    the sighting's camera reads it at its next heartbeat, sends it through
+    its own alert channels and says so, which sets ``sent_at``
+    (``api.facealerts.pending``, ``acknowledge``). The list and the person
+    are read when it is sent, not kept here.
+    """
+
+    __tablename__ = "face_alert"
+
+    event_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("event.id", ondelete="CASCADE"), primary_key=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    """When an edge said it had queued the alert; ``None`` while it is owed."""
+
+
 class Label(Base):
     """An operator's verdict on an event's plate read."""
 

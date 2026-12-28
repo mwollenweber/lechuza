@@ -17,6 +17,9 @@ from edge.alerts import (
     Alert,
     AlertDispatcher,
     EmailSender,
+    FaceAlert,
+    FaceHitAlerts,
+    Notification,
     PoliceAlert,
     SlackSender,
     WebhookSender,
@@ -301,3 +304,133 @@ def test_an_officer_alert_names_the_person_and_what_gave_them_away(tmp_path: Pat
     assert looks.subject() == "police officer: tactical gear, no lettering"
     assert "Score" in looks.details()[0]
     assert "tactical; person" in looks.details()[0]
+
+
+HIT: dict[str, object] = {
+    "event_id": "0193e7a0-0000-7000-8000-000000000001",
+    "hotlist": "zeta",
+    "person": "Pat Roe",
+    "camera_id": "front",
+    "camera_name": "Front gate",
+    "location": "Eleonore St at Camp St",
+    "seen_at": "2026-12-28T15:00:00+00:00",
+    "similarity": 0.8123,
+}
+"""A face hot list hit as the API hands it back (``/v1/agent/face-hits``)."""
+
+
+class Kept:
+    """A channel that keeps what it is given."""
+
+    name = "kept"
+
+    def __init__(self) -> None:
+        self.alerts: list[Notification] = []
+
+    def send(self, alert: Notification) -> None:
+        self.alerts.append(alert)
+
+
+def _delivered(dispatcher: AlertDispatcher, count: int) -> None:
+    deadline = time.monotonic() + 5
+    while dispatcher.stats().delivered < count and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
+def test_a_face_hot_list_alert_names_the_list_the_person_the_camera_and_the_link(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alert = FaceAlert(
+        hotlist="zeta",
+        person="Pat Roe",
+        camera_id="front",
+        camera_name="Front gate",
+        location="Eleonore St at Camp St",
+        seen_at="2026-12-28T15:00:00+00:00",
+        event_id="e3",
+        similarity=0.8123,
+        url="https://lechuza.test/event/e3",
+    )
+    assert alert.event_type == "hotlist.face"
+    assert alert.image is None
+    assert alert.subject() == "face hot list hit: Pat Roe"
+    assert alert.summary() == (
+        "Face hot list 'zeta': Pat Roe seen at Front gate (Eleonore St at Camp St) "
+        "on 2026-12-28T15:00:00+00:00"
+    )
+    assert alert.details() == ["Face similarity 0.81", "https://lechuza.test/event/e3"]
+    assert alert_fields(alert)["person"] == "Pat Roe"
+    # Without a public address or a similarity it still says which sighting.
+    bare = FaceAlert("zeta", "Pat Roe", "front", "", "", "2026-12-28T15:00:00+00:00", "e3")
+    assert bare.details() == ["Event e3"]
+    assert "seen at front on" in bare.summary()
+
+    received: list[tuple[str, dict[str, object]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        received.append((request.headers.get("x-lechuza-event", ""), json.loads(request.content)))
+        return httpx.Response(200, text="ok")
+
+    monkeypatch.setenv("HOOK_URL", "https://example.test/hook")
+    monkeypatch.setenv("SLACK_URL", "https://hooks.slack.test/abc")
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    WebhookSender("HOOK_URL", client=http).send(alert)
+    SlackSender("SLACK_URL", client=http).send(alert)
+    kind, body = received[0]
+    assert kind == "hotlist.face"
+    assert body == {
+        "type": "hotlist.face",
+        "hotlist": "zeta",
+        "person": "Pat Roe",
+        "camera": {"id": "front", "name": "Front gate", "location": "Eleonore St at Camp St"},
+        "seen_at": "2026-12-28T15:00:00+00:00",
+        "event_id": "e3",
+        "url": "https://lechuza.test/event/e3",
+        "similarity": 0.8123,
+    }
+    slack = str(received[1][1]["text"])
+    assert "Face hot list 'zeta': Pat Roe seen at Front gate" in slack
+    assert "https://lechuza.test/event/e3" in slack
+
+
+def test_face_hits_from_the_api_are_queued_once_each_and_always_reported_handled(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    kept = Kept()
+    dispatcher = AlertDispatcher([kept])
+    dispatcher.start()
+    queue = FaceHitAlerts(dispatcher, "https://lechuza.test/")
+    other = {**HIT, "event_id": "0193e7a0-0000-7000-8000-000000000002", "similarity": None}
+    with caplog.at_level(logging.WARNING, logger="edge.alerts"):
+        assert queue([HIT, other, {"hotlist": "zeta"}]) == [HIT["event_id"], other["event_id"]]
+        # Offered again because the acknowledgement was lost: handled, not sent twice.
+        assert queue([HIT]) == [HIT["event_id"]]
+    _delivered(dispatcher, 2)
+    dispatcher.stop()
+    assert len(kept.alerts) == 2
+    first, second = kept.alerts[0], kept.alerts[1]
+    assert isinstance(first, FaceAlert)
+    assert isinstance(second, FaceAlert)
+    assert (first.hotlist, first.person, first.camera_name) == ("zeta", "Pat Roe", "Front gate")
+    assert first.url == f"https://lechuza.test/event/{HIT['event_id']}"
+    assert first.similarity == pytest.approx(0.8123)
+    assert second.similarity is None
+    # The log says a hit happened and on which list, never who.
+    logged = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert logged == ["FACE HOT LIST HIT on zeta", "FACE HOT LIST HIT on zeta"]
+    assert "Pat" not in caplog.text
+
+
+def test_face_hits_remember_only_so_many_events() -> None:
+    kept = Kept()
+    dispatcher = AlertDispatcher([kept])
+    dispatcher.start()
+    queue = FaceHitAlerts(dispatcher, remember=2)
+    for event in ("a", "b", "c"):
+        queue([{**HIT, "event_id": event}])
+    queue([{**HIT, "event_id": "c"}])  # remembered: not sent again
+    queue([{**HIT, "event_id": "a"}])  # forgotten: sent again, without a link
+    _delivered(dispatcher, 4)
+    dispatcher.stop()
+    assert [a.event_id for a in kept.alerts] == ["a", "b", "c", "a"]
+    assert all(isinstance(a, FaceAlert) and a.url == "" for a in kept.alerts)

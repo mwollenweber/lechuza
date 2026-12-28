@@ -17,12 +17,12 @@
 {% set label = 'gets a label such as “Unknown 7F3A”, and later sightings of that face are filed under the same label.' %}
 <article class="about">
   {% set logged = {'both': 'every face and license plate', 'faces': 'every face', 'plates': 'every license plate'}[reads] if reads != 'nothing' else '' %}
-  <h2 class="headline">{% if live == 1 and logged %}A camera in New Orleans logs {{ logged }} it can read.{% elif live and logged %}Cameras in New Orleans log {{ logged }} they can read.{% else %}A camera on a street can log every face and license plate it can read.{% endif %}</h2>
+  <h2 class="headline">{% if live == 1 and logged %}A camera in New Orleans logs where police and other law enforcement are seen.{% elif live and logged %}Cameras in New Orleans log where police and other law enforcement are seen.{% else %}A camera on a street can log where police and other law enforcement are seen.{% endif %}</h2>
   <p class="lead">
-    lechuza is a working surveillance system pointed at the police. The Perdido Institute runs it to log where
-    police and other law enforcement are seen in New Orleans. Its pages show visitors those sightings and no others.
-    The cameras still read every face and license plate that passes, which is what a camera and freely
-    downloadable recognition software collect about anyone who walks or drives by.
+    lechuza is a working surveillance system pointed at law enforcement. The Perdido Institute runs it to log where
+    police and other law enforcement are seen in New Orleans. Visitors are shown those sightings and no others.
+    {% if live and logged %}{{ 'The camera logs' if live == 1 else 'The cameras log' }} {{ logged }} {{ 'it' if live == 1 else 'they' }} can read, so that law enforcement can be found among them.
+    Everything else {{ 'it logs' if live == 1 else 'they log' }} is stored as this page describes and is not shown to visitors.{% endif %}
   </p>
 
   {% if s and s.sightings %}
@@ -33,7 +33,7 @@
     <div class="card"><div class="n">{{ s.repeat_faces }}</div><div class="k">faces back on another day</div></div>
     <div class="card"><div class="n">{{ s.repeat_plates }}</div><div class="k">plates back on another day</div></div>
   </section>
-  <p class="note">Counted over the last {{ window }} days, from {{ s.start.isoformat() }} to {{ s.end.isoformat() }}. <a href="/stats">See every number and chart</a>.</p>
+  <p class="note">Everything the cameras read over the last {{ window }} days, from {{ s.start.isoformat() }} to {{ s.end.isoformat() }}. Visitors are shown the police sightings among them. <a href="/stats">See every number and chart</a>.</p>
   {% endif %}
 
   <section class="card">
@@ -101,7 +101,6 @@
       {% elif grouping == 'kept' %}<li>An unnamed face that was given a label earlier {{ forgotten }} A face an administrator has named, or merged by hand, is kept.</li>
       {% elif grouping != 'unknown' %}<li>The measurements of a face that matches no one on file are not kept. A face an administrator has named is kept.</li>{% endif %}
       <li>This site never receives video. Only the pictures of each sighting are uploaded to it.</li>
-      <li>The software does not estimate anyone's age or gender.</li>
       <li>Visitors are not shown a camera's address. On <a href="/map">the map</a>, a visitor sees a square about a kilometre across that the camera is somewhere inside, not the camera's place.</li>
       <li>Opening the map loads its software from cdnjs.cloudflare.com and its background from {{ map_host }}. Both learn your internet address, and {{ map_host }} learns which part of the map you look at. Neither is told which plate or person you asked about.</li>
       <li>An administrator can hide a plate or a person from every public page.</li>
