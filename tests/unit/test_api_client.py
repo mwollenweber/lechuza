@@ -458,32 +458,30 @@ def test_face_hits_not_acknowledged_are_offered_again_at_the_next_heartbeat(
     assert fake.acked == [["e1"]]
 
 
-def test_an_api_without_face_hot_list_alerts_is_asked_once(
+def test_face_hits_start_once_an_api_that_predates_them_is_updated(
     tmp_path: Path, api: tuple[FakeApi, ApiClient], caplog: pytest.LogCaptureFixture
 ) -> None:
     fake, client = api
-    requests: list[str] = []
-    answer = fake.handler
+    queued: list[str] = []
 
-    def counting(request: httpx.Request) -> httpx.Response:
-        requests.append(request.url.path)
-        return answer(request)
+    def queue(hits: list[dict[str, object]]) -> list[str]:
+        ids = [str(h["event_id"]) for h in hits]
+        queued.extend(ids)
+        return ids
 
-    client = ApiClient("http://api", client=httpx.Client(transport=httpx.MockTransport(counting)))
-    called: list[object] = []
-    uplink = Uplink(
-        client,
-        EventSpool(tmp_path),
-        {"name": "t"},
-        list,
-        on_face_hits=lambda hits: called.append(hits) or [],
-        heartbeat_s=0.05,
-    )
+    uplink = Uplink(client, EventSpool(tmp_path), {"name": "t"}, list, on_face_hits=queue)
     with caplog.at_level("INFO", logger="edge.api_client"):
-        _beats(uplink, fake, 3)
-    assert requests.count("/v1/agent/face-hits") == 1
-    assert not called
-    assert "the API has no face hot list alerts" in caplog.text
+        for _ in range(3):
+            uplink._heartbeat()  # pylint: disable=protected-access
+    assert not queued
+    # Said once, not at every heartbeat.
+    assert caplog.text.count("the API has no face hot list alerts yet") == 1
+
+    # The API is updated while the edge runs: no restart is needed.
+    fake.face_hits = [{"event_id": "e1", "hotlist": "zeta"}]
+    uplink._heartbeat()  # pylint: disable=protected-access
+    assert queued == ["e1"]
+    assert fake.acked == [["e1"]]
 
 
 def test_a_bad_face_hit_does_not_stop_the_uplink(

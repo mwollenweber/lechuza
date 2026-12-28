@@ -29,7 +29,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import ColumnElement, or_, select, update
+from sqlalchemy import ColumnElement, and_, or_, select, update
 from sqlalchemy.orm import Session
 
 from api.models import Camera, Event, FaceAlert, FaceMatch, Identity
@@ -106,8 +106,18 @@ def record(session: Session, event: Event, identity: Identity, now: datetime) ->
 
 
 def _runs(agent_id: str) -> ColumnElement[bool]:
-    """True for a camera this agent runs, or one any agent may run."""
-    return or_(Camera.agent_id == agent_id, Camera.agent_id.is_(None))
+    """True for a camera this agent runs.
+
+    That is its own (``Camera.agent_id``), or one any agent may run that is
+    given to it for now (``Camera.runner_id``, ``api.queries.cameras_for``).
+    One any agent may run that nobody has now counts for every agent, so an
+    alert on it is not left unsent.
+    """
+    shared = and_(
+        Camera.agent_id.is_(None),
+        or_(Camera.runner_id == agent_id, Camera.runner_id.is_(None)),
+    )
+    return or_(Camera.agent_id == agent_id, shared)
 
 
 def pending(session: Session, agent_id: str, now: datetime) -> list[FaceHit]:

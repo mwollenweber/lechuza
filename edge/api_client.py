@@ -490,7 +490,8 @@ class Uplink(threading.Thread):
         self._on_plates = on_plates
         self._on_face_hits = on_face_hits
         self._face_hits_unknown = False
-        """The API answered 404: it predates face hot list alerts, so it is not asked again."""
+        """The API last answered 404: it predates face hot list alerts. Said once in the log;
+        it is still asked at each heartbeat, so the alerts start once it is updated."""
         self._health = health
         self._health_refused_at: float | None = None
         """When an API that predates health reports last refused one."""
@@ -667,7 +668,7 @@ class Uplink(threading.Thread):
                 log.warning("plate rules fetch failed", extra={"error": str(exc)})
             except Exception:  # pylint: disable=broad-exception-caught
                 log.exception("applying plate rules failed")
-        if self._on_face_hits is not None and not self._face_hits_unknown:
+        if self._on_face_hits is not None:
             self._poll_face_hits(self._on_face_hits)
 
     def _poll_face_hits(self, queue: Callable[[list[dict[str, object]]], list[str]]) -> None:
@@ -682,14 +683,16 @@ class Uplink(threading.Thread):
         except ApiRejectedError as exc:
             if exc.status == 404:
                 # An API from before face hot list alerts: nothing to fetch until it is updated.
+                if not self._face_hits_unknown:
+                    log.info("the API has no face hot list alerts yet; asking at each heartbeat")
                 self._face_hits_unknown = True
-                log.info("the API has no face hot list alerts; not asking again")
             else:
                 log.warning("face hot list hits fetch failed", extra={"error": str(exc)})
             return
         except ApiError as exc:
             log.warning("face hot list hits fetch failed", extra={"error": str(exc)})
             return
+        self._face_hits_unknown = False
         if not hits:
             return
         try:

@@ -17,7 +17,7 @@ from sqlalchemy import create_engine, text
 from api import facealerts
 from api.auth import hash_key
 from api.db import make_engine, make_session_factory
-from api.models import Agent, FaceAlert
+from api.models import Agent, Camera, FaceAlert
 from api.settings import Settings
 from api.storage import event_key
 from tests.api.conftest import BUCKET
@@ -225,6 +225,48 @@ def test_an_alert_goes_to_the_agent_that_runs_the_camera(
     assert client.get("/v1/agent/face-hits").status_code == 401
     assert client.post("/v1/agent/face-hits/ack", json={"event_ids": []}).status_code == 401
     assert client.get("/v1/agent/face-hits", headers={"X-Agent-Key": "nope"}).status_code == 403
+
+
+def test_an_alert_on_a_shared_camera_goes_to_the_agent_running_it_now(
+    client: httpx.Client,
+    agent_headers: dict[str, str],
+    worker: FaceJobs,
+    listed: str,
+    settings: Settings,
+) -> None:
+    sessions = make_session_factory(make_engine(settings.database_url))
+
+    def run_by(runner: str | None) -> None:
+        with sessions() as session:
+            camera = session.get(Camera, "front-gate")
+            assert camera is not None
+            camera.agent_id, camera.runner_id = None, runner
+            session.commit()
+
+    with sessions() as session:
+        camera = session.get(Camera, "front-gate")
+        assert camera is not None
+        first = camera.agent_id
+        session.add(Agent(id="other", name="other", api_key_hash=hash_key("another-agents-key")))
+        session.commit()
+    assert first is not None
+    event_id, key = _sighting(client, agent_headers, 10)
+    assert worker.match(uuid.UUID(event_id), key).status == "matched"
+
+    # Any agent may run the camera, but only the one that does is told or can mark it sent.
+    run_by(first)
+    assert [h["event_id"] for h in _owed(client, agent_headers)] == [event_id]
+    assert not _owed(client, OTHER_AGENT)
+    assert _ack(client, OTHER_AGENT, event_id) == 0
+    # The other agent takes the camera over, and the alert still owed with it.
+    run_by("other")
+    assert not _owed(client, agent_headers)
+    assert [h["event_id"] for h in _owed(client, OTHER_AGENT)] == [event_id]
+    # Nobody runs it: whoever asks first sends it, rather than nobody.
+    run_by(None)
+    assert [h["event_id"] for h in _owed(client, agent_headers)] == [event_id]
+    assert _ack(client, OTHER_AGENT, event_id) == 1
+    assert not _owed(client, agent_headers)
 
 
 def test_deleting_the_sighting_takes_its_alert_with_it(

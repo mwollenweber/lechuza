@@ -3084,7 +3084,9 @@ matched minutes later by the worker in the cloud, which has no channels.
   was preferred to marking it sent when handed over, which loses the alert
   if the answer never arrives.
 - **A camera any agent may run** (`camera.agent_id` empty) has its alerts
-  offered to every agent; the first to acknowledge takes it.
+  offered to the agent running it now (`camera.runner_id`), and to every
+  agent only while none is. An agent that takes the camera over takes the
+  alerts still owed with it.
 - **The alert names the person.** Face hot list hits are for admins only
   on the pages. The alert is sent to the edge that runs the camera and
   leaves by that edge's channels, so whoever runs that edge and reads
@@ -3096,6 +3098,7 @@ matched minutes later by the worker in the cloud, which has no channels.
   not look it up again; the link opens the sighting, for an admin.
 
 Not done: an alert carries no count of the sightings the cooldown held
-back, and an old API or an old edge sends none (the edge stops asking an
-API that answers 404).
+back, and an old API or an old edge sends none. An edge keeps asking an API
+that answers 404, so the alerts start at the first heartbeat after the API
+is updated, whichever of the two was updated first.
 
