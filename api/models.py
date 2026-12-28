@@ -404,6 +404,9 @@ class Identity(Base):
     """``enrolled`` from photos with consent, ``auto`` grouped from sightings."""
     hidden: Mapped[bool] = mapped_column(Boolean, default=False)
     """Every sighting of this person, now and later, is kept off the timelines."""
+    hotlist: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    """The face hot list this person is on; empty for none. Their face sightings are
+    listed for admins as hot list hits (``api.queries.face_hits``) and for nobody else."""
     notes: Mapped[str] = mapped_column(Text, default="")
     consent_note: Mapped[str] = mapped_column(String(256), default="")
     enroll_note: Mapped[str] = mapped_column(String(256), default="")

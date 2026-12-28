@@ -3,9 +3,13 @@
 
 Anyone may view these pages; every change (any method other than GET)
 needs a signed-in admin, enforced by the router's dependency (see
-``api.users``). Hot lists and whatever has been hidden are for signed-in
-accounts: a visitor who is not signed in gets a 404 for a hidden sighting,
-picture or person, by direct link too.
+``api.users``). What a page lists depends on who asks (``api.audience``):
+a visitor is shown the police and other law enforcement at work and
+nothing else, an account also the police sightings kept off the public
+pages and the license plate hot list hits, and an admin everything.
+Whatever a viewer is not shown is a 404 for them, by direct link too: a
+sighting, its pictures, a person. Hot lists and whatever has been hidden
+are for signed-in accounts.
 """
 
 from __future__ import annotations
@@ -31,7 +35,9 @@ from starlette.datastructures import UploadFile
 
 from api import about as about_facts
 from api import analytics, edgeconf, facefilter, images, queries, tags, terms, users
+from api import audience as viewers
 from api import search as finder
+from api.audience import Audience
 from api.auth import get_session
 from api.edgeconf import EdgeSecretsError
 from api.geocode import MAX_ADDRESS, Geocoder, Place
@@ -117,6 +123,11 @@ _IMAGES = {
     # Made by the API from the annotated frame (api.images.shrink).
     images.THUMB: "annotated_s3_key",
 }
+
+
+def _audience(request: Request) -> Audience:
+    """Who this request's page is for: a visitor, an account or an admin."""
+    return viewers.of(users.current_user(request))
 
 
 def _page(request: Request, session: Session, name: str, **context: object) -> HTMLResponse:
@@ -224,10 +235,14 @@ def landing(request: Request, session: Session = Depends(get_session)) -> HTMLRe
     user = users.current_user(request)
     if user is None:
         return _about(request, session)
-    # As on the timelines, a police sighting labeled a false positive is the admin's alone.
-    recent = queries.events(session, limit=5, not_police=user.role == "admin")
+    # As on the timelines: an account that is not an admin gets the police and the hot
+    # list hits, and a police sighting labeled a false positive is the admin's alone.
+    recent = queries.events(session, limit=5, audience=viewers.of(user))
     hits = queries.hits(session, limit=5)
-    return _page(request, session, "index.html", title="Home", recent=recent, hits=hits)
+    face_hits = queries.face_hits(session, limit=5) if user.role == "admin" else []
+    return _page(
+        request, session, "index.html", title="Home", recent=recent, hits=hits, face_hits=face_hits
+    )
 
 
 @router.get("/about", response_class=HTMLResponse)
@@ -360,7 +375,6 @@ def _timeline(  # pylint: disable=too-many-arguments
         listed = [c.id for c in queries.cameras(session) if c.id in asked]
         picked = tuple(listed[: queries.MAX_TIMELINE_CAMERAS])
     start = _after(session, after)
-    user = users.current_user(request)
     rows = queries.timeline(
         session,
         camera_id=camera_id,
@@ -368,8 +382,8 @@ def _timeline(  # pylint: disable=too-many-arguments
         show=show,
         before=start,
         limit=_page_size(request) + 1,
-        # A police sighting labeled a false positive stays on the admin's timeline only.
-        not_police=user is not None and user.role == "admin",
+        # Everything for an admin; the police, and for an account the hot list hits, for the rest.
+        audience=_audience(request),
         who=who or None,
         camera_ids=picked,
     )
@@ -457,14 +471,22 @@ def search(
     """A page of the sightings matching a plate (partial, wildcard or one off), name or tag.
 
     A visitor's search covers only the last ``VISITOR_SEARCH_DAYS`` days; an
-    account's covers everything.
+    account's covers everything. Either finds only what its viewer is shown
+    (``api.audience``): for anyone but an admin a plate that is not a police
+    plate, or on a hot list for an account, matches nothing.
     """
     q = q.strip()[:32]
     start = _after(session, after)
     size = _page_size(request)
     signed_in = users.current_user(request) is not None
     since = None if signed_in else datetime.now(tz=UTC) - timedelta(days=VISITOR_SEARCH_DAYS)
-    rows = finder.matching(session, q, limit=size + 1, before=start, since=since) if q else []
+    rows = (
+        finder.matching(
+            session, q, limit=size + 1, before=start, since=since, audience=_audience(request)
+        )
+        if q
+        else []
+    )
     return _page(
         request,
         session,
@@ -481,12 +503,17 @@ def search(
 
 @router.get("/plate/{raw}", response_class=HTMLResponse)
 def plate(request: Request, raw: str, session: Session = Depends(get_session)) -> HTMLResponse:  # noqa: B008
-    """Every sighting of one plate across cameras."""
+    """The sightings of one plate across cameras that this viewer is shown.
+
+    For anyone but an admin, a plate with none looks like one never seen:
+    the page does not say whether the cameras read it.
+    """
     normalized = normalize_plate(raw)
     if not _PLATE.match(normalized):
         raise HTTPException(400)
-    signed_in = users.current_user(request) is not None
-    rows = queries.sightings(session, normalized, include_hidden=signed_in)
+    audience = _audience(request)
+    signed_in = audience is not Audience.VISITOR
+    rows = queries.sightings(session, normalized, audience=audience)
     # The plate as the camera read it; the tab title and the heading name the
     # same thing, and the folded form the sightings are grouped by comes second.
     text = rows[0].plate.text if rows and rows[0].plate else normalized
@@ -497,9 +524,11 @@ def plate(request: Request, raw: str, session: Session = Depends(get_session)) -
         title=f"Plate {text}",
         normalized=normalized,
         sightings=rows,
-        rules=queries.rules_for(session, normalized) if signed_in else [],
-        # A hidden plate looks to visitors like one never seen: no sightings, no tags.
-        tags=tags.tags_for_plate(session, normalized) if signed_in or rows else [],
+        # Rules and tags say the plate is known here: an admin's, or with sightings to show.
+        rules=queries.rules_for(session, normalized)
+        if audience is Audience.ADMIN or (signed_in and rows)
+        else [],
+        tags=tags.tags_for_plate(session, normalized) if audience is Audience.ADMIN or rows else [],
         text=text,
         error="",
     )
@@ -553,12 +582,16 @@ def plate_rule_remove(
     return RedirectResponse(back, status_code=303)
 
 
-@router.get("/plates", response_class=HTMLResponse, dependencies=[Depends(users.require_user)])
+@router.get("/plates", response_class=HTMLResponse, dependencies=[Depends(users.require_admin)])
 def plates_page(
     request: Request,
     session: Session = Depends(get_session),  # noqa: B008
 ) -> HTMLResponse:
-    """Every plate rule: hidden plates, hot list entries, and errors."""
+    """Every plate rule: hidden plates, hot list entries, and errors (admins only).
+
+    The rules name plates that are not police plates, which only an admin
+    may look up.
+    """
     return _page(
         request, session, "plates.html", title="Plate rules", rules=queries.all_rules(session)
     )
@@ -614,7 +647,7 @@ def camera_plates(
     camera_id: str,
     session: Session = Depends(get_session),  # noqa: B008
 ) -> HTMLResponse:
-    """Every plate one camera has seen."""
+    """The plates one camera has seen, among the sightings this viewer is shown."""
     cam = _camera_or_404(session, camera_id)
     return _page(
         request,
@@ -623,7 +656,7 @@ def camera_plates(
         title=f"{cam.name or cam.id}: plates",
         camera_obj=cam,
         section="plates",
-        plates=queries.plates_for_camera(session, camera_id),
+        plates=queries.plates_for_camera(session, camera_id, audience=_audience(request)),
     )
 
 
@@ -1369,8 +1402,9 @@ def tags_remove(
 
 @router.get("/tags", response_class=HTMLResponse)
 def tags_page(request: Request, session: Session = Depends(get_session)) -> HTMLResponse:  # noqa: B008
-    """Every tag in use, with how many pictures, identities and plates carry it."""
-    return _page(request, session, "tags.html", title="Tags", counts=tags.tag_counts(session))
+    """The tags on what this viewer is shown, with how many pictures, identities and plates."""
+    counts = tags.tag_counts(session, audience=_audience(request))
+    return _page(request, session, "tags.html", title="Tags", counts=counts)
 
 
 @router.get("/tag/{name}", response_class=HTMLResponse)
@@ -1379,7 +1413,7 @@ def tag_page(
     name: str,
     session: Session = Depends(get_session),  # noqa: B008
 ) -> HTMLResponse:
-    """Everything carrying one tag."""
+    """What carries one tag, among what this viewer is shown."""
     name = tags.tag_name(name)
     return _page(
         request,
@@ -1387,7 +1421,7 @@ def tag_page(
         "tag.html",
         title=f"Tag: {name}",
         tag=name,
-        found=tags.tagged(session, name, include_hidden=users.current_user(request) is not None),
+        found=tags.tagged(session, name, audience=_audience(request)),
     )
 
 
@@ -1396,10 +1430,12 @@ def identities_page(
     request: Request,
     session: Session = Depends(get_session),  # noqa: B008
 ) -> HTMLResponse:
-    """Everyone the gallery knows; a face that matched nobody is an unknown identity."""
-    rows = queries.gallery(session, unknown_limit=60)
-    if not users.current_user(request):
-        rows = [r for r in rows if r.summary is None or not r.summary.identity.hidden]
+    """The gallery: everyone in it for an admin, the people tagged police for anyone else.
+
+    An admin's list has the faces that matched nobody too, each an unknown
+    identity. A visitor's leaves out hidden people.
+    """
+    rows = queries.gallery(session, unknown_limit=60, audience=_audience(request))
     return _page(
         request,
         session,
@@ -1451,20 +1487,28 @@ def identity_page(
     identity_id: uuid.UUID,
     session: Session = Depends(get_session),  # noqa: B008
 ) -> HTMLResponse:
-    """An identity's profile and timeline, editable."""
+    """An identity's profile and timeline, editable by an admin.
+
+    Anyone else may open only a person tagged police, and is listed only
+    the sightings of them they are shown (``queries.identity_shown``,
+    ``queries.identity_sightings``); the profile is the admin's alone.
+    """
     identity = session.get(Identity, identity_id)
-    signed_in = users.current_user(request) is not None
-    if identity is None or (identity.hidden and not signed_in):
+    audience = _audience(request)
+    if identity is None or not queries.identity_shown(session, identity, audience):
         raise HTTPException(404)
+    admin = audience is Audience.ADMIN
+    others = queries.identities(session) if admin else []
     return _page(
         request,
         session,
         "identity.html",
         title=identity.label,
         identity=identity,
-        sightings=queries.identity_sightings(session, identity_id, include_hidden=signed_in),
-        others=[i.identity for i in queries.identities(session) if i.identity.id != identity_id],
-        faces=queries.unknown_faces(session, limit=60),
+        sightings=queries.identity_sightings(session, identity_id, audience=audience),
+        # Who else the person might be, for the merge form: an admin's alone.
+        others=[i.identity for i in others if i.identity.id != identity_id],
+        faces=queries.unknown_faces(session, limit=60) if admin else [],
     )
 
 
@@ -1704,13 +1748,13 @@ def _admin(user: User | None) -> bool:
     return user is not None and user.role == "admin"
 
 
-def _evidence(session: Session, event: Event, *, signed_in: bool) -> Event | None:
+def _evidence(session: Session, event: Event, audience: Audience) -> Event | None:
     """The officer sighting behind a face's police verdict, if it is stored and may be shown."""
     police = event.police
     if police is None or police.person_event_id is None:
         return None
     evidence = session.get(Event, police.person_event_id)
-    if evidence is None or (not signed_in and queries.event_hidden(session, evidence.id)):
+    if evidence is None or not queries.event_shown(session, evidence.id, audience):
         return None
     return evidence
 
@@ -1732,15 +1776,20 @@ def event_page(
     event_id: uuid.UUID,
     session: Session = Depends(get_session),  # noqa: B008
 ) -> HTMLResponse:
-    """One sighting in full, with every management action for it."""
+    """One sighting in full, with every management action for it.
+
+    A 404 for a viewer who is not shown the sighting (``queries.event_shown``).
+    """
     event = session.get(Event, event_id)
     user = users.current_user(request)
+    audience = viewers.of(user)
     signed_in = user is not None
-    if event is None or (not signed_in and queries.event_hidden(session, event_id)):
+    if event is None or not queries.event_shown(session, event_id, audience):
         raise HTTPException(404)
     if not _admin(user) and facefilter.is_child_event(session, event_id):
         raise HTTPException(404)  # a child's face: admins only, to review the age check
-    identities = [i.identity for i in queries.identities(session)] if event.kind == "person" else []
+    # Who the face might be, for the attach form: an admin's alone.
+    pick = event.kind == "person" and _admin(user)
     rules = queries.rules_for(session, event.plate.normalized) if event.plate and signed_in else []
     return _page(
         request,
@@ -1748,10 +1797,10 @@ def event_page(
         "event.html",
         title=_sighting_title(event),
         event=event,
-        identities=identities,
-        faces=queries.unknown_faces(session, limit=60) if event.kind == "person" else [],
+        identities=[i.identity for i in queries.identities(session)] if pick else [],
+        faces=queries.unknown_faces(session, limit=60) if pick else [],
         rules=rules,
-        evidence=_evidence(session, event, signed_in=signed_in),
+        evidence=_evidence(session, event, audience),
     )
 
 
@@ -1817,8 +1866,16 @@ def embedding_delete(
 
 @router.get("/hits", response_class=HTMLResponse, dependencies=[Depends(users.require_user)])
 def hits_page(request: Request, session: Session = Depends(get_session)) -> HTMLResponse:  # noqa: B008
-    """Hot list matches."""
-    return _page(request, session, "hits.html", title="Hot list hits", hits=queries.hits(session))
+    """Hot list matches: license plates for any account, faces for admins only."""
+    admin = _audience(request) is Audience.ADMIN
+    return _page(
+        request,
+        session,
+        "hits.html",
+        title="Hot list hits",
+        hits=queries.hits(session),
+        face_hits=queries.face_hits(session) if admin else [],
+    )
 
 
 @router.post("/label", dependencies=[Depends(_keeps_counts)])
@@ -1862,7 +1919,8 @@ def image(
         raise HTTPException(404)
     user = users.current_user(request)
     signed_in = user is not None
-    if not signed_in and queries.event_hidden(session, event_id):
+    # A picture is its sighting's: whoever is not shown the sighting gets neither.
+    if not queries.event_shown(session, event_id, viewers.of(user)):
         raise HTTPException(404)
     if not _admin(user) and facefilter.is_child_event(session, event_id):
         raise HTTPException(404)

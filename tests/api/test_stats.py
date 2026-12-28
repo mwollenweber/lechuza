@@ -108,11 +108,16 @@ def test_stats_counts_unique_faces_and_plates(
     assert _number(text, "sightings logged") == 8
     assert _number(text, "plates seen on 2+ days") == 1
     assert _number(text, "faces seen on 2+ days") == 1
-    assert 'href="/plate/ABC123"' in text
-    assert "HIDE1" not in text
-    assert "OLD999" not in text
-    assert 'href="/plate/XYZ789"' not in text  # seen once: counted, not listed as tracked
-    assert f'href="/identity/{pat}">Pat</a>' in text
+    # The counts name nobody. Which plates and faces came back most is an admin's to read.
+    assert "Most-tracked" not in text
+    assert "ABC123" not in text
+    assert f"/identity/{pat}" not in text
+    tracked = client.get("/stats?days=7").text
+    assert 'href="/plate/ABC123"' in tracked
+    assert "HIDE1" not in tracked
+    assert "OLD999" not in tracked
+    assert 'href="/plate/XYZ789"' not in tracked  # seen once: counted, not listed as tracked
+    assert f'href="/identity/{pat}">Pat</a>' in tracked
     # 4 sightings of ABC123, two of Pat, one each of the rest.
     assert '<tr><td>once</td><td class="num">1</td><td class="num">1</td></tr>' in text
     assert '<tr><td>2 to 4 times</td><td class="num">1</td><td class="num">1</td></tr>' in text
@@ -235,7 +240,6 @@ def test_stats_days_with_data_ignore_a_hidden_sighting(
 def test_stats_count_days_in_the_display_timezone(
     app: FastAPI,
     client: httpx.Client,
-    anon: httpx.Client,
     agent_headers: dict[str, str],
     display_zone: Callable[[str], None],
 ) -> None:
@@ -249,7 +253,8 @@ def test_stats_count_days_in_the_display_timezone(
         seen(client, agent_headers, 0, plate="ABC123", at=at)
 
     display_zone("America/Chicago")
-    text = anon.get("/stats?days=7").text
+    # An admin's page: it lists when the plate was first and last seen, which a visitor's does not.
+    text = client.get("/stats?days=7").text
     assert _number(text, "plates seen on 2+ days") == 0
     for at in pair:
         assert at.astimezone(central).strftime("%H:%M") in text
@@ -259,7 +264,7 @@ def test_stats_count_days_in_the_display_timezone(
     # API starts, so counts kept from before the change are in the old one.
     display_zone("UTC")
     app.state.stats.clear()
-    text = anon.get("/stats?days=7").text
+    text = client.get("/stats?days=7").text
     assert _number(text, "plates seen on 2+ days") == 1
     assert "23:40" in text
     assert "days and times in UTC" in text

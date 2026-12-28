@@ -15,6 +15,7 @@ from api.admission import RateLimiter
 from api.images import THUMB_WIDTH, VISITOR_CACHE_S, ImageBudget, ThumbCache
 from api.storage import event_key
 from tests.api.conftest import BUCKET
+from tests.api.helpers import police_plate
 from tests.api.test_agent_api import CAMERAS, EVENT
 
 
@@ -32,8 +33,12 @@ FRAME = _frame()
 def _sighting(
     client: httpx.Client, headers: dict[str, str], names: tuple[str, ...] = ("annotated.jpg",)
 ) -> str:
-    """A plate sighting with the named frames in the bucket."""
+    """A police plate's sighting with the named frames in the bucket.
+
+    A police plate, since a visitor is sent the pictures of police sightings only.
+    """
     client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=headers)
+    police_plate(client)
     event_id = str(uuid.uuid7())
     started = datetime.fromisoformat(str(EVENT["started_at"]))
     keys = {n: event_key("front-gate", started, event_id, n) for n in ("plate.jpg", *names)}

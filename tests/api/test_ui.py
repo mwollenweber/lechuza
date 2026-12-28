@@ -17,6 +17,7 @@ from api.admission import RateLimiter
 from api.settings import Settings
 from api.storage import event_key
 from tests.api.test_agent_api import CAMERAS, EVENT
+from tests.api.test_police import POLICE
 
 
 def _post_event(client: httpx.Client, headers: dict[str, str], **overrides: object) -> str:
@@ -256,7 +257,8 @@ def test_a_signed_in_account_chooses_the_page_size(
     # Recent, since a visitor's search reaches back only 30 days.
     at = datetime.now(tz=UTC).replace(microsecond=0) - timedelta(days=1)
     when = {"started_at": at.isoformat(), "ended_at": (at + timedelta(seconds=3)).isoformat()}
-    ids = [_post_event(anon, agent_headers, **when) for _ in range(3)]
+    # Marked police cars: an account that is not an admin is shown the police, not every plate.
+    ids = [_post_event(anon, agent_headers, **when, police=POLICE) for _ in range(3)]
     views = ("/timeline", "/camera/front-gate", "/search?q=995")
     first = viewer.get("/timeline").text
     assert _cards(first) == ids[2:]

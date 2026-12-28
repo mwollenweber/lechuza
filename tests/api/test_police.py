@@ -182,10 +182,9 @@ def test_not_police_verdict_and_lights_only_event(
     assert labeled.status_code == 303
     detail = client.get(f"/event/{event}").text
     assert ">not police</span>" in detail
-    # A visitor with the link reads the same verdict, not the plate wording.
-    page = anon.get(f"/event/{event}").text
-    assert ">not police</span>" in page
-    assert ">wrong</span>" not in page
+    assert ">wrong</span>" not in detail  # the verdict's own wording, not the plate reader's
+    # Labeled a false positive, it is no police sighting: a visitor's link to it is a 404.
+    assert anon.get(f"/event/{event}").status_code == 404
 
     def no_faces(*_args: object, **_kwargs: object) -> list[object]:
         raise AssertionError("the police timeline has no face cards to pick for")
@@ -239,8 +238,9 @@ def test_a_not_police_sighting_leaves_everyone_elses_timeline(
     assert f'id="{event}"' in anon.get("/timeline?kind=police").text
     client.post("/label", data={"event_id": event, "verdict": "not_police"}, follow_redirects=False)
     assert f'id="{event}"' not in anon.get("/timeline?kind=police").text
-    # Its own page still opens from a link, and says what it was labeled.
-    assert ">not police</span>" in anon.get(f"/event/{event}").text
+    # Nor does its own page open from a link: only the police are shown to a visitor.
+    assert anon.get(f"/event/{event}").status_code == 404
+    assert ">not police</span>" in client.get(f"/event/{event}").text
 
 
 def test_a_long_line_of_lettering_is_cut_not_refused(
@@ -752,11 +752,12 @@ def test_the_police_view_tells_police_plates_from_lettering_and_lights(
         page = http.get(url).text
         return {event for event in sightings if f'id="{event}"' in page}
 
-    for http in (client, anon):
+    # A visitor is not shown the car with an officer's prestige plate: it is somebody's own.
+    for http, private in ((client, {member}), (anon, set())):
         for path in ("/timeline", "/camera/front-gate"):
-            assert listed(http, f"{path}?kind=police") == set(sightings)
+            assert listed(http, f"{path}?kind=police") == set(sightings) - {member} | private
             assert listed(http, f"{path}?kind=police&who=vehicles") == {lettered, lit}
-            assert listed(http, f"{path}?kind=police&who=plates") == {trooper, member, tagged}
+            assert listed(http, f"{path}?kind=police&who=plates") == {trooper, tagged} | private
             assert listed(http, f"{path}?kind=police&who=people") == set()
 
     page = html.unescape(anon.get("/timeline?kind=police&who=plates").text)

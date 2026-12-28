@@ -2969,3 +2969,92 @@ fell from 89 analyses a second to 53 and 42. A synthetic load on another
 machine: it shows the direction, not what the front gate will get.
 
 Priority moves work between cameras on one worker; it adds no capacity.
+
+## 2026-12-27 The pages track law enforcement: who is shown what
+
+The owner's direction: lechuza is to track police, ICE and other law
+enforcement first. The public view shows only them. ALPR stays on in the
+background so that a law enforcement plate identified later can be searched
+for among the sightings already stored. Faces of passers-by are no longer
+shown: only police faces and hot list hits.
+
+One condition decides what a viewer is shown, `api.audience.shown_to`, and
+every page that lists or opens a sighting applies it: the timelines, the
+search, a plate's page, a camera's plates, a person's page, the gallery,
+the tag pages, a sighting's own page and each of its pictures. A new page
+has to ask for it to show anything to anyone but an admin.
+
+- **A visitor is shown the police at work.** A vehicle the edge read police
+  lettering on or saw flashing blue lights on, a State Police or public
+  plate the edge counts as police, a plate an admin tagged `police`, an
+  officer in uniform, and the face found on one once an admin confirmed it
+  (as before). Everything else is a 404 by direct link.
+- **An officer's own vehicle and an officer out of uniform are police
+  sightings for accounts only.** The owner asked that the prestige plates
+  (FOP, law enforcement officer, retired law officer, fallen officer, K9
+  supporter) and a face matched to a person tagged `police` with no uniform
+  in the sighting all be treated as police. They are, for every signed-in
+  account: on the police view, the map and the search. They are not on any
+  page a visitor can open. Those plates are on private cars, some a
+  retiree's, a fallen officer's family's or a supporter's
+  (`vision.govplates`), and a face out of uniform is a person off duty, so
+  a public log of either shows where one person lives and when they come
+  and go. That is not tracking police work, and it was left out of the
+  public view on purpose; it is the one place this change does less than
+  was asked. `api.police.PERSONAL_PLATE_REASONS` names the plate reasons,
+  and a test holds it to `vision.govplates.OFFICER_PLATES`.
+- **A prestige plate tagged `police` by hand stays off the public pages**
+  when the edge counts its series as police: the verdict rests on the
+  legend (`mark_government_plate` runs first), and the legend says the car
+  is someone's own. A plate whose series the edge only tags, never counts
+  as police, becomes a `plate` verdict when an admin tags it and is shown
+  like any other tagged plate: the admin said this particular car is police.
+- **A `user` account is also shown the plate hot list hits**, as before.
+  It is no longer shown any other plate or face, so adding accounts for
+  people who host a camera does not hand each of them a plate reader's
+  search. `/plates` (the rules, which name plates that are not police
+  plates) is an admin's page now.
+- **Every plate and face is still collected and kept as before.** The owner
+  chose to keep storing faces that match no one rather than drop them at
+  ingest. Retention is unchanged: the camera's days for a sighting, the
+  worker's for an unnamed face. Nothing was purged by this change. The
+  about page says so to visitors.
+- **A face hot list is a field on the person** (`identity.hotlist`,
+  migration 0031), any person, with hits for admins only. A hit is a face
+  sighting attached to someone on a list, read when the page is opened:
+  no hit rows, so taking the person off the list takes their sightings off
+  the page, and a sighting attached by hand counts like one the worker
+  matched. Nobody else is shown the list's name, even on the page of a
+  person they may open.
+- **The profile of a person is an admin's.** Job, phone, email, consent
+  note and notes were for any account; they are now left out for a `user`
+  as they are for a visitor.
+- **A sighting labeled Not police opens for admins only.** It used to stay
+  reachable by its link. It is not a police sighting, so it is a 404 for
+  everyone else like any other vehicle.
+- **`/stats` and `/about` keep the counts of faces and plates.** They say
+  how much the cameras collect and name nobody. The tables of the plates
+  and faces seen most often do name them and are listed for admins only;
+  the about page no longer names the most-seen plate and face. The police
+  counts leave out the prestige plates, so they match what a visitor's
+  police timeline lists.
+- **The map shows anyone but an admin the police**, a visitor's without the
+  sightings kept off the public pages.
+
+Not done:
+
+- A sighting's full frame is still shown with it. A police sighting's frame
+  can have a bystander's face or another car's plate in it; cropping or
+  blurring those is not in this change.
+- No alert is sent for a face hot list hit. Alerts are sent by the edge
+  for plates; a face is matched later, by the worker.
+- Detection is unchanged. On a person the edge reads POLICE, SHERIFF, FBI,
+  HSI, DEA, ATF, CBP, BORDER PATROL and the rest of
+  `DEFAULT_PERSON_MARKINGS`, and ICE only beside another marking. On a
+  vehicle it reads the local markings alone (`DEFAULT_MARKINGS`: NOPD,
+  POLICE, SHERIFF, OPSO, LSP, STATE POLICE, STATE TROOPER), so an unmarked
+  federal vehicle is a police sighting only once an admin tags its plate.
+  A sighting is not yet filed under the agency it names.
+- Faces that match no one are still stored. Dropping them at ingest and
+  purging the ones on file would cut what is held about passers-by to
+  what the hot lists and the police gallery need.

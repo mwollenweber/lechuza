@@ -95,7 +95,8 @@
   </div>
 </section>
 
-{% for title, rows, what in [('Most-tracked license plates', s.top_plates, 'plate'), ('Most-tracked faces', s.top_faces, 'face')] %}
+{# These two tables name plates and people, so they are the admins' alone; the counts above name nobody. #}
+{% for title, rows, what in ([('Most-tracked license plates', s.top_plates, 'plate'), ('Most-tracked faces', s.top_faces, 'face')] if is_admin else []) %}
 <section class="card">
   <h2>{{ title }} <span class="stat">· by days seen, then sightings</span></h2>
   {% if not rows %}<div class="empty">No {{ what }} was seen more than once in this range.</div>{% else %}

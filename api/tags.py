@@ -6,10 +6,11 @@ import re
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import func, not_, select
+from sqlalchemy import ColumnElement, Select, exists, func, not_, select, true
 from sqlalchemy.orm import Session
 
 from api import police
+from api.audience import Audience, police_person, shown_to
 from api.models import Event, Identity, PlateRead, Tag
 from api.queries import _hidden, _hidden_plates
 from vision.plates import normalize_plate
@@ -103,9 +104,53 @@ class TagCount:
     plates: int
 
 
-def tag_counts(session: Session) -> list[TagCount]:
-    """Every tag in use with its counts, by name."""
-    rows = session.execute(
+def _shown_plates(audience: Audience) -> Select[str]:
+    """The plates with a sighting ``audience`` is shown; every plate read for an admin."""
+    shown = shown_to(audience)
+    stmt = select(PlateRead.normalized).join(Event, Event.id == PlateRead.event_id)
+    if shown is not None:
+        stmt = stmt.where(shown)
+    if audience is Audience.VISITOR:
+        stmt = stmt.where(not_(_hidden()))
+    return stmt
+
+
+def _carried_for(audience: Audience) -> ColumnElement[bool]:
+    """True for a tag on something ``audience`` is shown; every tag for an admin.
+
+    A picture counts when its sighting is shown, a person when tagged
+    ``police``, and a plate when one of its sightings is shown. A visitor is
+    shown nothing hidden.
+    """
+    shown = shown_to(audience)
+    if shown is None:
+        return true()
+    picture = exists(select(1).where(Event.id == Tag.event_id, shown).correlate(Tag))
+    person = exists(select(1).where(Identity.id == Tag.identity_id, police_person()).correlate(Tag))
+    if audience is Audience.VISITOR:
+        picture = exists(
+            select(1)
+            .select_from(Event)
+            .outerjoin(PlateRead)
+            .where(Event.id == Tag.event_id, shown, not_(_hidden()))
+            .correlate(Tag)
+        )
+        person = exists(
+            select(1)
+            .where(Identity.id == Tag.identity_id, Identity.hidden.is_(False), police_person())
+            .correlate(Tag)
+        )
+    return picture | person | Tag.plate.in_(_shown_plates(audience))
+
+
+def tag_counts(session: Session, *, audience: Audience = Audience.ADMIN) -> list[TagCount]:
+    """Every tag in use with its counts, by name.
+
+    Anyone but an admin gets the tags on what they are shown, counted over
+    that alone: a tag an admin wrote on someone's plate or face is not
+    listed to them, and neither is how many carry it.
+    """
+    stmt = (
         select(
             Tag.name,
             func.count(Tag.event_id),
@@ -114,7 +159,10 @@ def tag_counts(session: Session) -> list[TagCount]:
         )
         .group_by(Tag.name)
         .order_by(Tag.name)
-    ).all()
+    )
+    if audience is not Audience.ADMIN:
+        stmt = stmt.where(_carried_for(audience))
+    rows = session.execute(stmt).all()
     return [TagCount(name, int(e), int(i), int(p)) for name, e, i, p in rows]
 
 
@@ -127,10 +175,13 @@ class Tagged:
     pictures: list[Event]
 
 
-def tagged(session: Session, name: str, *, include_hidden: bool = True) -> Tagged:
+def tagged(session: Session, name: str, *, audience: Audience = Audience.ADMIN) -> Tagged:
     """The identities, plates and pictures carrying a tag, newest pictures first.
 
-    Without ``include_hidden``, hidden people, plates and pictures are left out.
+    Anyone but an admin gets only what they are shown (``_carried_for``):
+    the pictures of sightings they may open, the people tagged ``police``
+    and the plates with a sighting they may open. A visitor gets nothing
+    hidden.
     """
     name = tag_name(name)
     people_stmt = select(Identity).join(Tag, Tag.identity_id == Identity.id).where(Tag.name == name)
@@ -143,7 +194,12 @@ def tagged(session: Session, name: str, *, include_hidden: bool = True) -> Tagge
         .where(Tag.name == name)
         .order_by(Event.started_at.desc())
     )
-    if not include_hidden:
+    shown = shown_to(audience)
+    if shown is not None:
+        people_stmt = people_stmt.where(police_person())
+        plates_stmt = plates_stmt.where(Tag.plate.in_(_shown_plates(audience)))
+        pictures_stmt = pictures_stmt.where(shown)
+    if audience is Audience.VISITOR:
         people_stmt = people_stmt.where(Identity.hidden.is_(False))
         plates_stmt = plates_stmt.where(Tag.plate.not_in(_hidden_plates()))
         pictures_stmt = pictures_stmt.outerjoin(PlateRead).where(not_(_hidden()))

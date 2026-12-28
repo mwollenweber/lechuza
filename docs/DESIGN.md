@@ -184,6 +184,10 @@ integration with a Cognito user pool in AWS. Inside the app there are three
 roles (2026-11-06, owner's direction): visitors who have not signed in may
 view every page; signed-in `user` accounts may view (more to come); `admin`
 accounts may change anything, and every non-GET UI request needs one.
+Since 2026-12-27 what a page lists depends on the role: a visitor is shown
+police and other law enforcement only, a `user` also the police sightings
+kept off the public pages and the plate hot list hits, and an `admin`
+everything (`api/audience.py`; `docs/DECISIONS.md`, 2026-12-27).
 Accounts live in `app_user` with Argon2id hashes and server-side sessions;
 the first admin comes from `LECHUZA_ADMIN_PASSWORD`. Edge agents authenticate with
 a per-agent API key, stored hashed, scoped to the cameras assigned to that

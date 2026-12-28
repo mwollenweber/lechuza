@@ -16,8 +16,14 @@ of the local evening and would split one evening's traffic in two.
 
 Police sightings are counted apart (``Police``), as the police timeline
 shows them to a visitor: a vehicle or an officer the edge judged police,
-and a face once an admin confirmed it. Many have no plate and no face, so
-they are in no other number on the page.
+and a face once an admin confirmed it, without the vehicles that carry an
+officer's prestige plate (``api.police.PERSONAL_PLATE_REASONS``). Many have
+no plate and no face, so they are in no other number on the page.
+
+The counts of faces and plates are of everything the cameras read, and are
+for everyone: they say how much is collected and name nobody. The plates
+and faces seen most often (``Stats.top_plates``, ``Stats.top_faces``) do
+name them, and the page lists those for admins only.
 """
 
 from __future__ import annotations
@@ -399,6 +405,8 @@ def _police(  # pylint: disable=too-many-locals
         .join(verdict, verdict.event_id == Event.id)
         .outerjoin(PlateRead, PlateRead.event_id == Event.id)
         .where(Event.started_at >= opens, Event.started_at < closes, _police_shown())
+        # An officer's own vehicle is not on a visitor's police timeline, so not counted here.
+        .where(verdict.reason.not_in(police_rules.PERSONAL_PLATE_REASONS))
     ).all()
     days: Counter[date] = Counter()
     hours: Counter[int] = Counter()

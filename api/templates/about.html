@@ -19,8 +19,10 @@
   {% set logged = {'both': 'every face and license plate', 'faces': 'every face', 'plates': 'every license plate'}[reads] if reads != 'nothing' else '' %}
   <h2 class="headline">{% if live == 1 and logged %}A camera in New Orleans logs {{ logged }} it can read.{% elif live and logged %}Cameras in New Orleans log {{ logged }} they can read.{% else %}A camera on a street can log every face and license plate it can read.{% endif %}</h2>
   <p class="lead">
-    lechuza is a working surveillance system that anyone can look through. The Perdido Institute runs it
-    to show what a camera and freely downloadable recognition software collect about people who walk or drive past.
+    lechuza is a working surveillance system pointed at the police. The Perdido Institute runs it to log where
+    police and other law enforcement are seen in New Orleans. Its pages show visitors those sightings and no others.
+    The cameras still read every face and license plate that passes, which is what a camera and freely
+    downloadable recognition software collect about anyone who walks or drives by.
   </p>
 
   {% if s and s.sightings %}
@@ -33,6 +35,16 @@
   </section>
   <p class="note">Counted over the last {{ window }} days, from {{ s.start.isoformat() }} to {{ s.end.isoformat() }}. <a href="/stats">See every number and chart</a>.</p>
   {% endif %}
+
+  <section class="card">
+    <h3>Visitors are shown police and other law enforcement, and nobody else.</h3>
+    <ul>
+      <li>A vehicle is shown when the software read police lettering on it or saw flashing blue lights on it, or when its license plate is a police or government plate that this site counts as police, or one an administrator tagged as police.</li>
+      <li>A person is shown when the software read police lettering on them or saw them dressed as police. Their face is shown only after an administrator confirmed the sighting.</li>
+      <li>An officer's own vehicle, known by a license plate sold to officers for their private cars, is not shown to visitors. Neither is a person on file as police who was seen out of uniform.</li>
+      <li>Every other plate and face is still read and stored, for as long as the last section of this page says. Visitors cannot list, search or open them. This site's administrators can, to find the earlier sightings of a vehicle or a person later identified as law enforcement.</li>
+    </ul>
+  </section>
 
   <section class="card">
     <h3>The software recognizes a car or a face it has seen before.</h3>
@@ -58,14 +70,8 @@
       One sighting says where a person was once. The same plate or face on several days says when that person usually passes.
       {% if s and s.sightings %}In the last {{ window }} days, {{ s.repeat_plates }} plate{{ '' if s.repeat_plates == 1 else 's' }} and {{ s.repeat_faces }} face{{ '' if s.repeat_faces == 1 else 's' }} came back on more than one day.{% endif %}
     </p>
-    {% set plate = s.top_plates | first if s else none %}{% set face = s.top_faces | first if s else none %}
-    {% if (plate and plate.days > 1) or (face and face.days > 1) %}
-    <ul>
-      {% if plate and plate.days > 1 %}<li>The plate seen on the most days is <a class="mono" href="{{ plate.href }}">{{ plate.label }}</a>: {{ plate.sightings }} sightings on {{ plate.days }} day{{ '' if plate.days == 1 else 's' }}.</li>{% endif %}
-      {% if face and face.days > 1 %}<li>The face seen on the most days is <a href="{{ face.href }}">{{ face.label }}</a>: {{ face.sightings }} sightings on {{ face.days }} day{{ '' if face.days == 1 else 's' }}.</li>{% endif %}
-    </ul>
-    {% endif %}
-    <p style="margin-top:10px">Type a plate, or part of one, in the search box at the top of any page to list each time it passed.</p>
+    {# Which plate or face came back most is not named here: this page is for everyone. #}
+    <p style="margin-top:10px">The search box at the top of any page looks through the police sightings only. Type a police plate, or part of one, to list each time it passed.</p>
   </section>
 
   <section class="card">
@@ -104,10 +110,9 @@
   </section>
 
   <section class="tiles">
-    <a class="tile" href="/timeline"><h3>Timeline</h3><p>Every sighting, newest first.</p></a>
-    <a class="tile" href="/timeline?kind=plate"><h3>Plates</h3><p>Each vehicle and the plate the software read.</p></a>
-    <a class="tile" href="/timeline?kind=person&show=all"><h3>Faces</h3><p>Each face and whether it matched one seen before.</p></a>
-    <a class="tile" href="/stats"><h3>Stats</h3><p>Counts per day and the plates and faces seen most often.</p></a>
+    <a class="tile" href="/timeline"><h3>Timeline</h3><p>Police and other law enforcement sightings, newest first.</p></a>
+    <a class="tile" href="/map"><h3>Map</h3><p>Where the police were seen, over a period you choose.</p></a>
+    <a class="tile" href="/stats"><h3>Stats</h3><p>How many faces and plates the cameras read each day, and the police sightings.</p></a>
   </section>
 </article>
 {% endblock %}

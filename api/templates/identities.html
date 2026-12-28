@@ -3,6 +3,7 @@
 {% from "_pick.html" import same_person %}
 {% block main %}
 <h2>Identities <span class="stat">· {{ rows | length }}</span></h2>
+{% if not is_admin %}<p class="stat" style="margin:0">The people on file as police. Everyone else in the gallery is for this site's administrators.</p>{% endif %}
 {% if is_admin %}
 <section class="card">
   <form method="post" action="/identities/new" enctype="multipart/form-data" class="onboard" style="max-width:none">
@@ -39,7 +40,7 @@
   <tr>
     {% if is_admin %}<td><input type="checkbox" name="pick" value="identity:{{ s.identity.id }}" form="merge" title="select to merge"></td>{% endif %}
     <td class="thumb">{% if s.sample_event_id %}<a href="/identity/{{ s.identity.id }}"><img src="/img/{{ s.sample_event_id }}/plate.jpg" alt="face" loading="lazy" style="width:70px;max-height:70px"></a>{% endif %}</td>
-    <td><a href="/identity/{{ s.identity.id }}">{{ s.identity.label }}</a>{% if not s.identity.name %} <span class="stat">(unnamed)</span>{% endif %}{% if s.identity.nicknames %} <span class="stat">“{{ s.identity.nicknames }}”</span>{% endif %}{% if signed_in and s.identity.job %} <span class="stat">· {{ s.identity.job }}</span>{% endif %} {{ chips(s.identity.tags) }}</td>
+    <td><a href="/identity/{{ s.identity.id }}">{{ s.identity.label }}</a>{% if not s.identity.name %} <span class="stat">(unnamed)</span>{% endif %}{% if s.identity.nicknames %} <span class="stat">“{{ s.identity.nicknames }}”</span>{% endif %}{% if is_admin and s.identity.job %} <span class="stat">· {{ s.identity.job }}</span>{% endif %}{% if is_admin and s.identity.hotlist %} <span class="badge hit" title="on this face hot list">hot list: {{ s.identity.hotlist }}</span>{% endif %} {{ chips(s.identity.tags) }}</td>
     <td><span class="badge {{ 'correct' if s.identity.kind == 'enrolled' else 'parked' }}">{{ s.identity.kind }}</span>{% if s.identity.hidden %} <span class="badge wrong" title="kept off the timelines">hidden</span>{% endif %}</td>
     <td>{{ s.sightings }}</td>
     <td>{{ s.last_seen | local }}</td>

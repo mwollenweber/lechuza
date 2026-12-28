@@ -57,15 +57,21 @@ def test_a_visitor_lands_on_the_explanation(
     assert _tile(text, "plates back on another day") == 1
     assert _tile(text, "faces back on another day") == 1
     assert "1 plate and 1 face came back on more than one day" in text
-    # The most-seen plate and face, as live examples; never a hidden one.
-    assert '<a class="mono" href="/plate/ABC123">ABC123</a>: 3 sightings on 3 days' in text
-    assert f'<a href="/identity/{pat}">Pat</a>: 2 sightings on 2 days' in text
+    # The counts name nobody: no plate and no person is an example on a page for everyone.
+    assert "ABC123" not in text
+    assert f"/identity/{pat}" not in text
     assert "HIDE1" not in text
+    # It says what a visitor is shown, and that the rest is still collected.
+    assert "Visitors are shown police and other law enforcement, and nobody else." in text
+    assert "Every other plate and face is still read and stored" in text
     # What is kept: the camera's own retention, and no address.
     assert "A sighting recorded now is deleted, with its pictures, after 7 days." in text
     assert "Eleonore at Camp" not in text
-    for href in ("/timeline", "/timeline?kind=plate", "/stats", "/about"):
+    for href in ("/timeline", "/map", "/stats", "/about"):
         assert f'href="{href}"' in text, href
+    # No tile leads a visitor to every plate or every face.
+    for href in ("/timeline?kind=plate", "/timeline?kind=person"):
+        assert f'href="{href}' not in text, href
     # Each claim about someone else's system links its source.
     assert 'href="https://www.flocksafety.com/blog/' in text
     assert 'href="https://www.axios.com/local/new-orleans/2025/05/19/' in text
@@ -183,8 +189,9 @@ def test_about_counts_once_for_many_visitors_and_again_after_a_change(
     counted = []
     count = about.figures
     monkeypatch.setattr(about, "figures", lambda session: counted.append(1) or count(session))
+    repeats = "1 plate and 0 faces came back on more than one day"
     for path in ("/", "/about", "/"):
-        assert "ABC123" in anon.get(path).text
+        assert repeats in anon.get(path).text
     assert len(counted) == 1
     # A verdict or a tag changes nothing the counts are made from, so they are kept.
     for path, form in (
@@ -192,11 +199,11 @@ def test_about_counts_once_for_many_visitors_and_again_after_a_change(
         ("/tags/add", {"kind": "plate", "target": "ABC123", "names": "delivery"}),
     ):
         assert client.post(path, data=form, follow_redirects=False).status_code == 303
-    assert "ABC123" in anon.get("/").text
+    assert repeats in anon.get("/").text
     assert len(counted) == 1
-    # Hiding a plate takes it off the page at once, not when the counts are next due.
+    # Hiding a plate takes it out of the counts at once, not when they are next due.
     client.post("/plate/ABC123/rule", data={"kind": "ignore"}, follow_redirects=False)
-    assert "ABC123" not in anon.get("/").text
+    assert "came back on more than one day" not in anon.get("/").text
     assert len(counted) == 2
     # A visitor's attempt changes nothing, so it does not cost a recount.
     refused = anon.post("/plate/XYZ789/rule", data={"kind": "ignore"}, follow_redirects=False)

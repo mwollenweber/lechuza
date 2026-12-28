@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 
 from api.storage import event_key
+from tests.api.helpers import police_plate
 from tests.api.test_agent_api import CAMERAS, EVENT
 
 AT = datetime(2026, 11, 5, 14, 0, 0, tzinfo=UTC)
@@ -47,6 +48,7 @@ def test_times_are_shown_in_the_cameras_timezone(
     client: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
 ) -> None:
     client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    police_plate(client)  # a visitor is shown police sightings only
     event_id = _plate(client, agent_headers)
     # The frame is stamped 08:00 by the camera; the card says the same, and in which zone.
     local = "2026-11-05 08:00:00 CST"
@@ -90,13 +92,14 @@ def test_search_groups_sightings_by_local_day(
 
 
 def test_a_face_card_names_face_models_and_never_prints_none(
-    client: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
+    client: httpx.Client, agent_headers: dict[str, str]
 ) -> None:
     client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
     face = _face(client, agent_headers)
     bare = _face(client, agent_headers, model_versions={}, thresholds={})
     plate = _plate(client, agent_headers)
-    page = anon.get("/timeline").text
+    # An admin's timeline: plain faces and plates are shown to nobody else.
+    page = client.get("/timeline").text
 
     card = _card(page, face)
     assert "buffalo_l/scrfd_10g (det_10g.onnx) · score ≥ 0.5, face ≥ 40.0 px" in card
@@ -110,16 +113,18 @@ def test_a_face_card_names_face_models_and_never_prints_none(
     assert "None" not in _card(page, plate)
 
     # The sighting's own page leaves out what was not recorded, too.
-    bare_page = anon.get(f"/event/{bare}").text
+    bare_page = client.get(f"/event/{bare}").text
     assert "None" not in bare_page
     assert "thresholds" not in bare_page
-    assert "buffalo_l/scrfd_10g (det_10g.onnx) · thresholds" in anon.get(f"/event/{face}").text
+    assert "buffalo_l/scrfd_10g (det_10g.onnx) · thresholds" in client.get(f"/event/{face}").text
 
 
 def test_a_plate_is_named_as_read_and_the_folded_form_is_explained(
     client: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
 ) -> None:
     client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    for tagged in ("995GX8", "ZFP462", "ZFP467"):
+        police_plate(client, tagged)  # a visitor is shown police plates only
     folded = _plate(client, agent_headers)  # read 995GXB, filed as 995GX8
     same = _plate(
         client, agent_headers, plate={**EVENT["plate"], "text": "ZFP462", "normalized": "ZFP462"}
@@ -152,7 +157,7 @@ def test_pages_describe_themselves_to_search_engines_and_link_previews(
 ) -> None:
     for path, title in (("/timeline", "Timeline"), ("/stats", "Stats"), ("/login", "Sign in")):
         page = anon.get(path).text
-        assert '<meta name="description" content="A public demonstration of what a camera' in page
+        assert '<meta name="description" content="A public log of where cameras' in page
         assert f'<meta property="og:title" content="{title} · lechuza">' in page
-        assert '<meta property="og:description" content="A public demonstration' in page
+        assert '<meta property="og:description" content="A public log of where cameras' in page
         assert '<meta name="twitter:card" content="summary">' in page

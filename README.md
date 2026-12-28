@@ -51,10 +51,36 @@ those running, and a worker that stops has its cameras taken over
 from a file (`edge.example.yaml`), for development and for trying a camera
 without an API.
 
-Anyone can view the pages without signing in, except hot lists (`/hits`,
-`/plates`, hot list badges) and anything hidden (the timelines' hidden view,
-hidden people on `/identities`), which need an account; a hidden sighting,
-picture or person is a 404 for visitors by direct link too. Failed sign-ins
+lechuza tracks the police and other law enforcement. Anyone can open the
+pages without signing in, and who is asking decides what they list
+(`api/audience.py`):
+
+- **A visitor** is shown the police at work and nothing else: vehicles with
+  police lettering or flashing blue lights, State Police and public plates
+  the edge counts as police, plates an admin tagged `police`, officers in
+  uniform, and an officer's face once an admin confirmed the sighting. Every
+  other plate and face is a 404 by direct link, pictures included, and the
+  search, the plate pages and the map find none of them.
+- **An account** (`user` role) is also shown the police sightings kept off
+  the public pages, and the license plate hot list hits (`/hits`). Those
+  police sightings are a vehicle with an officer's prestige plate (FOP, law
+  enforcement officer, retired law officer, fallen officer, K9 supporter:
+  private cars) and a face attached to a person tagged `police` who was
+  seen out of uniform. Both say where one person's own car, or one person
+  off duty, was seen, so no visitor is shown them.
+- **An admin** is shown everything. The cameras still read every plate and
+  face, so that a vehicle or a person later identified as law enforcement
+  can be looked up among the sightings already made; only an admin can
+  list, search, map or open them, read the plate rules (`/plates`), or see
+  the plates and faces that came back most on `/stats`.
+
+A person in the gallery can be put on a **face hot list** from their page
+(`identity.hotlist`). Every sighting attached to them is then listed under
+`/hits` for admins only. No alert is sent for a face hit.
+
+Anything hidden (the timelines' hidden view, hidden people on
+`/identities`) needs an account, and a hidden sighting, picture or person
+is a 404 for visitors by direct link too. Failed sign-ins
 are limited to 10 per username and 30 per address in 15 minutes. Every change
 (labels, plate rules, cameras, identities, deletes) needs an admin. Set
 `LECHUZA_ADMIN_PASSWORD` in `.env` before the first start and sign in as
@@ -73,10 +99,11 @@ beside the map. The map opens on New Orleans and frames the cameras once
 there are some to draw; set `LECHUZA_MAP_CENTER` to another
 `latitude,longitude` to open it elsewhere.
 
-Anyone may open the map. A signed-in account may map plates, faces or the
-police, and sees each camera at its coordinates. A visitor's map shows the
-police only: the server answers a visitor's request for a plate or a
-person with the police sightings. A visitor is not told where a camera is: the server sends
+Anyone may open the map. An admin may map plates, faces or the police.
+Anyone else's map shows the police only: the server answers their request
+for a plate or a person with the police sightings, a visitor's without the
+ones kept off the public pages. A signed-in account sees each camera at its
+coordinates. A visitor is not told where a camera is: the server sends
 them each camera at the nearest point of a grid 0.01 degrees apart, and
 the page draws the square of about a kilometre the camera is somewhere
 inside. Cameras in one square share a pin. A visitor's map looks back 30
@@ -443,7 +470,8 @@ shown with its evidence on the timeline's "police" view and found by searching f
 recognised: the card shows the detector's label (car, truck) as context.
 Admins mark a card Police or Not police, so the view's accuracy figure
 measures the detector. A card marked Not police stays on the admin's
-timelines only; visitors and view-only accounts no longer see it there.
+timelines only; visitors and view-only accounts no longer see it there, and
+its own page is a 404 for them.
 
 A plate can be labeled too: tag a plate `police` on its page and every
 sighting of it, stored or still to come, is a police vehicle sighting
@@ -561,7 +589,7 @@ that person is stored as the face sighting it would have been anyway, now
 carrying the verdict and linking to the officer event as its evidence.
 Admins see the verdict at once. Nothing else changes until an admin
 labels the face, or the officer event, Police: then the face is tagged
-`police`, `human` and the words read, visitors see its badge, and the person the
+`police`, `human` and the words read, visitors are shown it, and the person the
 face worker matches it to is tagged `police` for as long as one confirmed
 sighting of theirs is kept. The verdict is on the clothing, not the face. To carry it, a face
 event waits until its person leaves frame, at most

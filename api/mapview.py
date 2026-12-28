@@ -18,7 +18,12 @@ Three subjects can be asked for:
 - ``face``: face sightings. One person's by ``identity``, or those of the
   people whose name or nicknames contain the query.
 - ``police``: sightings with a police verdict, without those labeled a
-  false positive.
+  false positive. For a signed-in account also the faces of people tagged
+  ``police`` whatever they wore; for a visitor not the vehicles with an
+  officer's prestige plate (``api.police.sighting``).
+
+Plates and faces are an admin's to map (``api.routes.sightmap``); anyone
+else is shown the police.
 
 Hidden plates and faces, detections labeled "not a plate" and faces
 excluded for quality are left out, as on the timeline's ``all`` view.
@@ -43,7 +48,7 @@ from sqlalchemy.orm import Session, aliased
 
 from api import localtime, police
 from api.facefilter import face_excluded
-from api.models import Camera, Event, FaceMatch, Identity, PlateRead, PoliceMatch
+from api.models import Camera, Event, FaceMatch, Identity, PlateRead
 from api.queries import _frame_reads, _hidden, _not_a_plate
 from api.search import SearchTerms
 from vision.plates import normalize_plate
@@ -51,8 +56,8 @@ from vision.plates import normalize_plate
 SUBJECTS = ("plate", "face", "police")
 """What the map can show an account; any other ``subject`` is read as the first."""
 
-VISITOR_SUBJECTS = ("police",)
-"""What the map shows a visitor who is not signed in: the police, and no plate or person."""
+POLICE_SUBJECTS = ("police",)
+"""What the map shows anyone but an admin: the police, and no plate or person looked up."""
 
 PRESETS = (1, 7, 30, 90)
 """The periods offered as buttons, in days back from now."""
@@ -162,12 +167,19 @@ def period(
 
 
 def _subject(
-    subject: str, query: str, identity_id: uuid.UUID | None, *, admin: bool, exact: bool
+    subject: str,
+    query: str,
+    identity_id: uuid.UUID | None,
+    *,
+    admin: bool,
+    exact: bool,
+    off_duty: bool = True,
 ) -> list[ColumnElement[bool]]:
     """The conditions that pick one subject's sightings."""
     if subject == "police":
         found = [
-            exists(select(1).select_from(PoliceMatch).where(PoliceMatch.event_id == Event.id)),
+            # With ``off_duty``, an officer's own vehicle and an officer out of uniform too.
+            police.sighting(off_duty=off_duty, unconfirmed=True),
             not_(police.labeled_not_police(faces=True)),
         ]
         if not admin:
@@ -287,6 +299,7 @@ def sightings(  # pylint: disable=too-many-arguments,too-many-locals
     admin: bool = False,
     exact: bool = False,
     approximate: bool = False,
+    off_duty: bool = True,
 ) -> dict[str, object]:
     """Where the subject was seen in ``span``, as GeoJSON with one point for each camera.
 
@@ -301,6 +314,9 @@ def sightings(  # pylint: disable=too-many-arguments,too-many-locals
         approximate: The viewer is a visitor, who is not told where a
             camera is: each is placed at its point of the visitors' grid
             (``grid_point``) and its location is left empty.
+        off_duty: For ``police``, count the sightings kept off the public
+            pages too (``api.police.sighting``): an officer's own vehicle
+            and an officer out of uniform. Never for a visitor.
 
     Returns:
         A ``FeatureCollection``. Every camera that has coordinates is a
@@ -316,7 +332,7 @@ def sightings(  # pylint: disable=too-many-arguments,too-many-locals
         are the cameras' own.
     """
     conditions = [
-        *_subject(subject, query, identity_id, admin=admin, exact=exact),
+        *_subject(subject, query, identity_id, admin=admin, exact=exact, off_duty=off_duty),
         Event.started_at >= span.start,
         Event.started_at < span.end,
     ]
