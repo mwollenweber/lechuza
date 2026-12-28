@@ -397,9 +397,6 @@ def test_the_agent_sends_the_face_hot_list_hits_the_api_hands_back(
 
     kept = Kept()
     agent = Agent(cfg, adapter_factory=lambda c: FakeAdapter(c.id), senders=[kept])
-    # The uplink asks the API after each heartbeat and gives what it gets to the agent.
-    assert agent.uplink is not None
-    assert agent.uplink._on_face_hits == agent.queue_face_hits  # pylint: disable=protected-access
     hit: dict[str, object] = {
         "event_id": "e9",
         "hotlist": "zeta",
@@ -407,11 +404,16 @@ def test_the_agent_sends_the_face_hot_list_hits_the_api_hands_back(
         "camera_id": "front",
         "seen_at": "2026-12-28T15:00:00+00:00",
     }
-    assert agent.queue_face_hits([hit]) == ["e9"]
-    assert agent.queue_face_hits([hit]) == ["e9"]
+    # The uplink asks the API after each heartbeat and gives what it gets to the agent.
+    assert agent.uplink is not None
+    handed = agent.uplink._on_face_hits  # pylint: disable=protected-access
+    assert handed is not None
+    assert handed([hit]) == ["e9"]
+    assert agent.queue_face_hits([hit]) == ["e9"]  # offered again: handled, not sent twice
     agent.alerts.start()
     agent.alerts.stop()  # delivers what is queued
-    (alert,) = kept.alerts
+    assert len(kept.alerts) == 1
+    alert = kept.alerts[0]
     assert isinstance(alert, FaceAlert)
     assert alert.summary().startswith("Face hot list 'zeta': Pat Roe seen at front on")
     assert alert.url == "https://lechuza.test/event/e9"
