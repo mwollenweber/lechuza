@@ -76,7 +76,9 @@ pages without signing in, and who is asking decides what they list
 
 A person in the gallery can be put on a **face hot list** from their page
 (`identity.hotlist`). Every sighting attached to them is then listed under
-`/hits` for admins only.
+`/hits` for admins only. An unnamed person on a list is not forgotten after
+`UNKNOWN_RETENTION_DAYS` like other unnamed faces: the worker keeps them
+until they are taken off the list, and `/about` says so.
 
 When the face worker matches a new sighting to someone on a list, an alert
 goes out on the same channels as plate hot list hits and police alerts.

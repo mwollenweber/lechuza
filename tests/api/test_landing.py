@@ -101,12 +101,18 @@ def test_about_states_how_long_an_unnamed_face_is_kept_only_when_faces_are_group
     off = anon.get("/about").text
     assert "The measurements of a face that matches no one on file are not kept." in off
     assert "is forgotten" not in off
+    assert "hot list" not in off  # no unnamed face is on file to be put on one
     switched = client.post(
         "/cameras/front-gate/cluster", data={"enabled": "1"}, follow_redirects=False
     )
     assert switched.status_code == 303
     on = anon.get("/about").text
     assert "An unnamed face is forgotten 7 days after it was last seen" in on
+    # The one exception to the days above: the worker does not purge a listed face.
+    assert (
+        "An unnamed face an administrator has put on a hot list, to be alerted when a camera"
+        " sees it again, is kept for as long as it is on the list." in on
+    )
     assert "later sightings of that face are filed under the same label" in on
 
 

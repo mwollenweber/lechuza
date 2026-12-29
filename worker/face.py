@@ -697,10 +697,20 @@ def _rounded(age: float | None) -> float | None:
 
 
 def purge_expired_identities(sessions: sessionmaker[Session], now: datetime | None = None) -> int:
-    """Delete auto identities whose retention ran out; their matches become unlinked."""
+    """Delete auto identities whose retention ran out; their matches become unlinked.
+
+    A person on a face hot list (``Identity.hotlist``) is left alone while they
+    are on it: the list is there to catch them the next time they are seen,
+    however long that takes. Their date keeps counting from the last sighting,
+    so taking them off the list puts them back under the rule for everyone else.
+    """
     cutoff = now or datetime.now(tz=UTC)
     with sessions() as session:
-        expired = list(session.scalars(select(Identity).where(Identity.expires_at <= cutoff)))
+        expired = list(
+            session.scalars(
+                select(Identity).where(Identity.expires_at <= cutoff, Identity.hotlist == "")
+            )
+        )
         for identity in expired:
             for match in session.scalars(
                 select(FaceMatch).where(FaceMatch.identity_id == identity.id)

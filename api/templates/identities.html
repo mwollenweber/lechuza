@@ -45,7 +45,7 @@
     <td>{{ s.sightings }}</td>
     <td>{{ s.last_seen | local }}</td>
     <td>{{ s.identity.embeddings | length }}</td>
-    <td style="white-space:nowrap">{% if s.identity.expires_at %}<span class="stat">expires {{ s.identity.expires_at | local('%Y-%m-%d') }}</span> {% endif %}{% if is_admin %}<form method="post" action="/identity/{{ s.identity.id }}/delete" style="display:inline" data-confirm="Delete {{ s.identity.label }} and its embeddings? Past sightings stay but lose the link."><button class="bad" type="submit">Delete</button></form>{% endif %}</td>
+    <td style="white-space:nowrap">{% if s.identity.expires_at and not s.identity.hotlist %}<span class="stat">expires {{ s.identity.expires_at | local('%Y-%m-%d') }}</span> {% endif %}{% if is_admin %}<form method="post" action="/identity/{{ s.identity.id }}/delete" style="display:inline" data-confirm="Delete {{ s.identity.label }} and its embeddings? Past sightings stay but lose the link."><button class="bad" type="submit">Delete</button></form>{% endif %}</td>
   </tr>
   {% else %}{% set ev = row.face %}
   <tr>

@@ -404,7 +404,24 @@ def test_expired_auto_identities_are_purged(settings: Settings, jobs: FaceJobs) 
             id=uuid.uuid7(), kind="auto", expires_at=datetime.now(tz=UTC) - timedelta(days=1)
         )
         kept = Identity(id=uuid.uuid7(), kind="auto", first_name="Known", expires_at=None)
-        session.add_all([old, kept])
+        # On a face hot list: past its date, and held for as long as it is listed.
+        listed = Identity(
+            id=uuid.uuid7(),
+            kind="auto",
+            hotlist="zeta",
+            expires_at=datetime.now(tz=UTC) - timedelta(days=30),
+        )
+        session.add_all([old, kept, listed])
+        session.commit()
+        listed_id = listed.id
+    assert purge_expired_identities(sessions) == 1
+    with sessions() as session:
+        assert sorted((i.name, i.hotlist) for i in session.query(Identity).all()) == [
+            ("", "zeta"),
+            ("Known", ""),
+        ]
+        # Taken off the list, it goes at the next purge like any unnamed face past its date.
+        session.get(Identity, listed_id).hotlist = ""  # type: ignore[union-attr]
         session.commit()
     assert purge_expired_identities(sessions) == 1
     with sessions() as session:

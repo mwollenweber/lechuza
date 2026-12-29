@@ -24,7 +24,7 @@ from tests.api.conftest import BUCKET
 from tests.api.helpers import new_identity
 from tests.api.test_agent_api import CAMERAS, EVENT
 from tests.api.test_faces import _crop, jobs  # noqa: F401
-from worker.face import FaceJobs
+from worker.face import FaceJobs, purge_expired_identities
 
 OTHER_AGENT = {"X-Agent-Key": "another-agents-key"}
 
@@ -201,6 +201,49 @@ def test_an_alert_is_not_sent_for_someone_taken_off_the_list_or_after_an_hour(
         alert.created_at -= facealerts.MAX_AGE
         session.commit()
     assert not _owed(client, agent_headers)
+
+
+def test_an_unnamed_person_on_a_hot_list_is_kept_until_they_are_taken_off_it(
+    client: httpx.Client, agent_headers: dict[str, str], worker: FaceJobs, settings: Settings
+) -> None:
+    assert client.post(
+        "/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers
+    ).is_success
+    grouped = client.post(
+        "/cameras/front-gate/cluster", data={"enabled": "1"}, follow_redirects=False
+    )
+    assert grouped.status_code == 303
+    # Two strangers the worker gave a label to. One is put on a list, unnamed.
+    first, key = _sighting(client, agent_headers, 10)
+    stranger = worker.match(uuid.UUID(first), key)
+    other, other_key = _sighting(client, agent_headers, 20)
+    passer = worker.match(uuid.UUID(other), other_key)
+    assert (stranger.status, passer.status) == ("new", "new")
+    assert "unless named" in client.get(f"/identity/{stranger.identity_id}").text
+    _list(client, str(stranger.identity_id), "zeta")
+
+    # Neither is seen for a month. Only the one off the lists is forgotten.
+    sessions = make_session_factory(make_engine(settings.database_url))
+    a_month_on = datetime.now(tz=UTC) + timedelta(days=30)
+    assert purge_expired_identities(sessions, a_month_on) == 1
+    assert client.get(f"/identity/{passer.identity_id}").status_code == 404
+    page = client.get(f"/identity/{stranger.identity_id}")
+    assert page.status_code == 200
+    assert "kept while on a hot list" in page.text
+    assert "not while on a hot list" in page.text  # the exemplar's own date
+    assert "unless named" not in page.text
+    assert '<span class="stat">expires ' not in client.get("/identities").text
+    # So the next sighting is still theirs, and its alert is owed.
+    again, key = _sighting(client, agent_headers, 10)
+    assert worker.match(uuid.UUID(again), key).identity_id == stranger.identity_id
+    assert [h["event_id"] for h in _owed(client, agent_headers)] == [again]
+
+    # Off the list, the rule for every unnamed face holds again: a week from the last sighting.
+    _list(client, str(stranger.identity_id), "")
+    assert "unless named" in client.get(f"/identity/{stranger.identity_id}").text
+    assert purge_expired_identities(sessions, datetime.now(tz=UTC) + timedelta(days=6)) == 0
+    assert purge_expired_identities(sessions, a_month_on) == 1
+    assert client.get(f"/identity/{stranger.identity_id}").status_code == 404
 
 
 def test_an_alert_goes_to_the_agent_that_runs_the_camera(

@@ -95,10 +95,11 @@
     <ul>
       {% if kept_days %}<li>A sighting recorded now is deleted, with its pictures, after {% if kept_days[0] == kept_days[1] %}{{ kept_days[0] }} day{{ '' if kept_days[0] == 1 else 's' }}{% else %}{{ kept_days[0] }} to {{ kept_days[1] }} days, depending on the camera{% endif %}.</li>{% endif %}
       {% set forgotten %}is forgotten {{ unknown_days }} day{{ '' if unknown_days == 1 else 's' }} after it was last seen, so later sightings no longer link to earlier ones.{% endset %}
-      {% if grouping == 'all' %}<li>An unnamed face {{ forgotten }} A face an administrator has named, or merged by hand, is kept.</li>
-      {% elif grouping == 'some' %}<li>An unnamed face that was given a label {{ forgotten }} The measurements of any other face that matches no one on file are not kept. A face an administrator has named, or merged by hand, is kept.</li>
-      {% elif grouping == 'earlier' %}<li>An unnamed face that was given a label earlier {{ forgotten }} The measurements of a new face that matches no one on file are not kept. A face an administrator has named, or merged by hand, is kept.</li>
-      {% elif grouping == 'kept' %}<li>An unnamed face that was given a label earlier {{ forgotten }} A face an administrator has named, or merged by hand, is kept.</li>
+      {% set kept %}A face an administrator has named, or merged by hand, is kept. An unnamed face an administrator has put on a hot list, to be alerted when a camera sees it again, is kept for as long as it is on the list.{% endset %}
+      {% if grouping == 'all' %}<li>An unnamed face {{ forgotten }} {{ kept }}</li>
+      {% elif grouping == 'some' %}<li>An unnamed face that was given a label {{ forgotten }} The measurements of any other face that matches no one on file are not kept. {{ kept }}</li>
+      {% elif grouping == 'earlier' %}<li>An unnamed face that was given a label earlier {{ forgotten }} The measurements of a new face that matches no one on file are not kept. {{ kept }}</li>
+      {% elif grouping == 'kept' %}<li>An unnamed face that was given a label earlier {{ forgotten }} {{ kept }}</li>
       {% elif grouping != 'unknown' %}<li>The measurements of a face that matches no one on file are not kept. A face an administrator has named is kept.</li>{% endif %}
       <li>This site never receives video. Only the pictures of each sighting are uploaded to it.</li>
       <li>Visitors are not shown a camera's address. On <a href="/map">the map</a>, a visitor sees a square about a kilometre across that the camera is somewhere inside, not the camera's place.</li>

@@ -455,7 +455,9 @@ over-collecting pipeline, or a false match that cannot be explained.
   repeat visitor groups under one profile. Auto identities and their
   embeddings expire after `UNKNOWN_RETENTION_DAYS` (7) without a new
   sighting unless an operator attaches a name, which converts the record
-  into something an operator chose to keep. The consent and legal review
+  into something an operator chose to keep. Since 2026-12-29 one an
+  operator put on a face hot list is kept too, for as long as it is on
+  the list. The consent and legal review
   the original text called for still applies before this is enabled on a
   camera that sees the public street.)
 - Detection zones exclude the owner's property so the pipeline does not build

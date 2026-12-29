@@ -434,7 +434,9 @@ class Identity(Base):
     found); shown on its page, cleared when more photos are sent."""
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    """Auto identities expire with their embeddings; enrolled ones have no expiry."""
+    """Auto identities expire with their embeddings; enrolled ones have no expiry.
+    One on a face hot list is not deleted while it is listed, whatever this date
+    (``worker.face.purge_expired_identities``)."""
 
     embeddings: Mapped[list[Embedding]] = relationship(
         back_populates="identity", lazy="selectin", cascade="all, delete-orphan"

@@ -3102,3 +3102,25 @@ back, and an old API or an old edge sends none. An edge keeps asking an API
 that answers 404, so the alerts start at the first heartbeat after the API
 is updated, whichever of the two was updated first.
 
+## 2026-12-29 An unnamed person on a face hot list is kept while they are listed
+
+Review of the two changes above found that a person the worker had labeled
+and nobody had named dropped off their list. The hourly purge deletes an
+unnamed face `UNKNOWN_RETENTION_DAYS` (7) after its last sighting, and a
+name was the only thing that stopped it. Someone listed to be caught the
+next time they came by was forgotten if that took more than a week, and no
+alert was owed when they came back. The owner chose to keep them.
+
+- **The purge leaves anyone on a list alone**
+  (`worker.face.purge_expired_identities`). The person's date is not
+  cleared. It keeps counting from the last sighting, as for every unnamed
+  face.
+- **Off the list, the usual rule holds again.** Someone taken off a list
+  more than `UNKNOWN_RETENTION_DAYS` after they were last seen is deleted
+  at the next hourly purge. Clearing the date when a person is listed was
+  the other way; it would have kept them for good after they came off the
+  list, which is more than the about page promises.
+- **The about page says so**, where it says how long an unnamed face is
+  kept. To an admin the person's page says "kept while on a hot list" in
+  place of the date. Anyone else who may open the page is shown no date:
+  the list is not theirs to know of.
