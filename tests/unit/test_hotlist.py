@@ -59,7 +59,9 @@ def test_watcher_loads_missing_file_once(tmp_path: Path, caplog: pytest.LogCaptu
         watcher = HotlistWatcher(path)
         for _ in range(5):
             watcher.matcher()
-    assert [r.getMessage() for r in caplog.records] == ["hot lists loaded"]
+    # Only this module's lines: another thread may log one of its own meanwhile.
+    logged = [r.getMessage() for r in caplog.records if r.name == "edge.hotlist"]
+    assert logged == ["hot lists loaded"]
     path.write_text("lists:\n  - name: a\n    plates: [AAA111]\n")
     assert watcher.matcher().match("AAA111")
 
