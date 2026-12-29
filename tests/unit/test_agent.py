@@ -310,9 +310,12 @@ def test_thumbnails_only_while_vehicle_present(tmp_path: Path) -> None:
     now[0] += 0.2
     runner.tick()
     assert runner.thumbnail.written == 2  # still within presence window
-    now[0] += 5.0
+    # Past the presence window, short of stale_after_s: a tick later than that
+    # replaces the reader, and the replacement would outlive this test.
+    now[0] += 3.0
     runner.tick()
     assert runner.thumbnail.written == 2  # vehicle gone
+    assert runner.readers[StreamProfile.SUB] is reader
     factory.captures[0].release()
     reader.stop()
 
