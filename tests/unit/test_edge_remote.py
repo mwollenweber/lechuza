@@ -171,13 +171,15 @@ def test_a_cameras_sign_in_comes_with_it_and_a_new_one_restarts_it(worker_env: P
         assert os.environ["SIDE_PASS"] == "second-pass"
         # Neither the cameras nor their sign-ins were written down.
         assert not (worker_env / REGISTRY_FILE).exists()
-        assert "second-pass" not in "".join(
-            p.read_text(errors="ignore") for p in worker_env.rglob("*") if p.is_file()
-        )
     finally:
         for capture in factory.captures:
             capture.release()
         agent.stop()
+    # Read once the agent has stopped: until then its watchdog renames health.tmp
+    # over health.json, which can take a listed file away before it is read.
+    assert "second-pass" not in "".join(
+        p.read_text(errors="ignore") for p in worker_env.rglob("*") if p.is_file()
+    )
 
 
 def test_a_worker_restarts_when_the_servers_settings_change(worker_env: Path) -> None:
