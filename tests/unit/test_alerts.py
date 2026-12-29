@@ -415,8 +415,13 @@ def test_face_hits_from_the_api_are_queued_once_each_and_always_reported_handled
     assert first.url == f"https://lechuza.test/event/{HIT['event_id']}"
     assert first.similarity == pytest.approx(0.8123)
     assert second.similarity is None
-    # The log says a hit happened and on which list, never who.
-    logged = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    # The log says a hit happened and on which list, never who. Only this
+    # module's lines: another thread may log a warning of its own meanwhile.
+    logged = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "edge.alerts" and r.levelno == logging.WARNING
+    ]
     assert logged == ["FACE HOT LIST HIT on zeta", "FACE HOT LIST HIT on zeta"]
     assert "Pat" not in caplog.text
 
