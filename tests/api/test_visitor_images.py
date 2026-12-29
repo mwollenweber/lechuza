@@ -17,6 +17,7 @@ from api.images import DAY_S, VISITOR_CACHE_S, ImageBudget
 from api.storage import Fetched, event_key
 from api.users import VIEW_ONLY_HEADER
 from tests.api.conftest import BUCKET
+from tests.api.helpers import police_plate
 from tests.api.test_agent_api import CAMERAS, EVENT
 
 JPEG = b"\xff\xd8" + b"frame" * 200
@@ -24,8 +25,12 @@ JPEG = b"\xff\xd8" + b"frame" * 200
 
 
 def _sighting(client: httpx.Client, headers: dict[str, str], *, stored: bool = True) -> str:
-    """A plate sighting whose crop and frame are in the bucket (or, not ``stored``, are not)."""
+    """A police plate's sighting with its crop and frame in the bucket (or, not ``stored``, not).
+
+    A police plate, since a visitor is sent the pictures of police sightings only.
+    """
     client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=headers)
+    police_plate(client)
     event_id = str(uuid.uuid7())
     started = datetime.fromisoformat(str(EVENT["started_at"]))
     keys = {n: event_key("front-gate", started, event_id, n) for n in ("plate.jpg", "frame.jpg")}

@@ -1,9 +1,11 @@
 """The map page: where a plate, a person or the police were seen over a chosen period.
 
 Anyone may open it, as with the other pages. What differs is what it shows
-and where the cameras are drawn. A signed-in account may map plates, faces
-or the police; a visitor may map the police only (``_subjects``): where one
-plate or one person was seen, place by place, is an account's to look up.
+and where the cameras are drawn. An admin may map plates, faces or the
+police; anyone else may map the police only (``_subjects``): where one
+plate or one person was seen, place by place, is an admin's to look up.
+A visitor's police are the police at work; an account's are every police
+sighting (``api.police.sighting``).
 A signed-in account sees each camera at its coordinates. A
 visitor is never told those (``HIDDEN_LOCATION`` in ``api.routes.ui``):
 their cameras are drawn at the nearest point of a grid about a kilometre
@@ -43,8 +45,10 @@ def _reach(request: Request) -> int | None:
 
 
 def _subjects(request: Request) -> tuple[str, ...]:
-    """What this viewer's map may show: everything for an account, the police for a visitor."""
-    return mapview.SUBJECTS if users.current_user(request) else mapview.VISITOR_SUBJECTS
+    """What this viewer's map may show: everything for an admin, the police for anyone else."""
+    user = users.current_user(request)
+    admin = user is not None and user.role == "admin"
+    return mapview.SUBJECTS if admin else mapview.POLICE_SUBJECTS
 
 
 @router.get("/map", response_class=HTMLResponse)
@@ -57,8 +61,8 @@ def map_page(
 
     A link may say what to show first, with the query parameters
     ``/map/sightings`` takes: ``/map?subject=plate&q=ABC123``. A person
-    named in the link is offered in the dropdown even if unnamed. A
-    visitor's page offers the police only, and lists no people.
+    named in the link is offered in the dropdown even if unnamed. The
+    page of anyone but an admin offers the police only, and lists no people.
     """
     try:
         linked = uuid.UUID(identity) if identity else None
@@ -105,10 +109,11 @@ def map_sightings(  # pylint: disable=too-many-arguments
     read is a 400 that says why. ``exact`` matches ``q`` as a whole plate,
     as the plate page's "on the map" link asks.
 
-    A visitor is shown the police whatever ``subject`` asks for, and no
-    plate or person is looked up for them. Their cameras are at approximate
-    points and their period is cut to the days a visitor may look back; a
-    period wholly before those is a 400 too.
+    Anyone but an admin is shown the police whatever ``subject`` asks for,
+    and no plate or person is looked up for them. A visitor's police are
+    the police at work only, their cameras are at approximate points and
+    their period is cut to the days a visitor may look back; a period
+    wholly before those is a 400 too.
     """
     user = users.current_user(request)
     try:
@@ -118,7 +123,7 @@ def map_sightings(  # pylint: disable=too-many-arguments
         return JSONResponse({"error": str(exc)}, status_code=400)
     allowed = _subjects(request)
     if subject not in allowed:
-        # An old link, or a visitor's to a plate or a person: what this viewer may see.
+        # An old link, or one to a plate or a person that is an admin's: what this viewer may see.
         subject, q, identity_id, exact = allowed[0], "", None, False
     found = mapview.sightings(
         session,
@@ -129,6 +134,7 @@ def map_sightings(  # pylint: disable=too-many-arguments
         admin=user is not None and user.role == "admin",
         exact=exact,
         approximate=user is None,
+        off_duty=user is not None,
     )
     # What it says depends on who asked; no proxy or shared cache keeps it.
     return JSONResponse(found, headers={"Cache-Control": "no-store"})

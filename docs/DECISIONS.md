@@ -2969,3 +2969,158 @@ fell from 89 analyses a second to 53 and 42. A synthetic load on another
 machine: it shows the direction, not what the front gate will get.
 
 Priority moves work between cameras on one worker; it adds no capacity.
+
+## 2026-12-27 The pages track law enforcement: who is shown what
+
+The owner's direction: lechuza is to track police, ICE and other law
+enforcement first. The public view shows only them. ALPR stays on in the
+background so that a law enforcement plate identified later can be searched
+for among the sightings already stored. Faces of passers-by are no longer
+shown: only police faces and hot list hits.
+
+One condition decides what a viewer is shown, `api.audience.shown_to`, and
+every page that lists or opens a sighting applies it: the timelines, the
+search, a plate's page, a camera's plates, a person's page, the gallery,
+the tag pages, a sighting's own page and each of its pictures. A new page
+has to ask for it to show anything to anyone but an admin.
+
+- **A visitor is shown the police at work.** A vehicle the edge read police
+  lettering on or saw flashing blue lights on, a State Police or public
+  plate the edge counts as police, a plate an admin tagged `police`, an
+  officer in uniform, and the face found on one once an admin confirmed it
+  (as before). Everything else is a 404 by direct link.
+- **An officer's own vehicle and an officer out of uniform are police
+  sightings for accounts only.** The owner asked that the prestige plates
+  (FOP, law enforcement officer, retired law officer, fallen officer, K9
+  supporter) and a face matched to a person tagged `police` with no uniform
+  in the sighting all be treated as police. They are, for every signed-in
+  account: on the police view, the map and the search. They are not on any
+  page a visitor can open. Those plates are on private cars, some a
+  retiree's, a fallen officer's family's or a supporter's
+  (`vision.govplates`), and a face out of uniform is a person off duty, so
+  a public log of either shows where one person lives and when they come
+  and go. That is not tracking police work, and it was left out of the
+  public view on purpose; it is the one place this change does less than
+  was asked. `api.police.PERSONAL_PLATE_REASONS` names the plate reasons,
+  and a test holds it to `vision.govplates.OFFICER_PLATES`.
+- **A prestige plate tagged `police` by hand stays off the public pages**
+  when the edge counts its series as police: the verdict rests on the
+  legend (`mark_government_plate` runs first), and the legend says the car
+  is someone's own. A plate whose series the edge only tags, never counts
+  as police, becomes a `plate` verdict when an admin tags it and is shown
+  like any other tagged plate: the admin said this particular car is police.
+- **A `user` account is also shown the plate hot list hits**, as before.
+  It is no longer shown any other plate or face, so adding accounts for
+  people who host a camera does not hand each of them a plate reader's
+  search. `/plates` (the rules, which name plates that are not police
+  plates) is an admin's page now.
+- **Every plate and face is still collected and kept as before.** The owner
+  chose to keep storing faces that match no one rather than drop them at
+  ingest. Retention is unchanged: the camera's days for a sighting, the
+  worker's for an unnamed face. Nothing was purged by this change. The
+  about page says so to visitors.
+- **A face hot list is a field on the person** (`identity.hotlist`,
+  migration 0031), any person, with hits for admins only. A hit is a face
+  sighting attached to someone on a list, read when the page is opened:
+  no hit rows, so taking the person off the list takes their sightings off
+  the page, and a sighting attached by hand counts like one the worker
+  matched. Nobody else is shown the list's name, even on the page of a
+  person they may open.
+- **The profile of a person is an admin's.** Job, phone, email, consent
+  note and notes were for any account; they are now left out for a `user`
+  as they are for a visitor.
+- **A sighting labeled Not police opens for admins only.** It used to stay
+  reachable by its link. It is not a police sighting, so it is a 404 for
+  everyone else like any other vehicle.
+- **`/stats` and `/about` keep the counts of faces and plates.** They say
+  how much the cameras collect and name nobody. The tables of the plates
+  and faces seen most often do name them and are listed for admins only;
+  the about page no longer names the most-seen plate and face. The police
+  counts leave out the prestige plates, so they match what a visitor's
+  police timeline lists.
+- **The map shows anyone but an admin the police**, a visitor's without the
+  sightings kept off the public pages.
+
+Not done:
+
+- A sighting's full frame is still shown with it. A police sighting's frame
+  can have a bystander's face or another car's plate in it; cropping or
+  blurring those is not in this change.
+- Detection is unchanged. On a person the edge reads POLICE, SHERIFF, FBI,
+  HSI, DEA, ATF, CBP, BORDER PATROL and the rest of
+  `DEFAULT_PERSON_MARKINGS`, and ICE only beside another marking. On a
+  vehicle it reads the local markings alone (`DEFAULT_MARKINGS`: NOPD,
+  POLICE, SHERIFF, OPSO, LSP, STATE POLICE, STATE TROOPER), so an unmarked
+  federal vehicle is a police sighting only once an admin tags its plate.
+  A sighting is not yet filed under the agency it names.
+- Faces that match no one are still stored. Dropping them at ingest and
+  purging the ones on file would cut what is held about passers-by to
+  what the hot lists and the police gallery need.
+
+## 2026-12-28 Face hot list alerts are owed by the worker and sent by the edge
+
+The owner asked for alerts on face hot list hits. A plate hit is found on
+the edge, which holds the alert channels and alerts at once. A face is
+matched minutes later by the worker in the cloud, which has no channels.
+
+- **The edge sends it.** The worker records that an alert is owed
+  (`face_alert`, migration 0032, `api.facealerts.record`). The edge that
+  runs the sighting's camera asks at each heartbeat
+  (`GET /v1/agent/face-hits`), queues a `FaceAlert` on its dispatcher and
+  acknowledges it (`POST /v1/agent/face-hits/ack`). Every alert leaves by
+  the channels already configured, with the same retries, and no webhook
+  address or SMTP password moves to the worker. The other way round, the
+  worker would need the alert channels and their secrets, would make
+  outbound calls the cloud side does not make today, and would send
+  nothing for an edge that keeps its channels in a config file.
+- **Owed only for a fresh match.** A sighting the worker itself matched,
+  not older than an hour, whose person has had no alert in the last ten
+  minutes on any camera. A face attached by hand, a person listed after
+  they were seen, and identities merged later owe nothing. An alert not
+  collected within the hour is never sent.
+- **Offered until acknowledged.** A lost acknowledgement means the alert is
+  offered again; the edge remembers what it queued while it runs, so it is
+  not sent twice. An edge that restarts in between sends it twice. That
+  was preferred to marking it sent when handed over, which loses the alert
+  if the answer never arrives.
+- **A camera any agent may run** (`camera.agent_id` empty) has its alerts
+  offered to the agent running it now (`camera.runner_id`), and to every
+  agent only while none is. An agent that takes the camera over takes the
+  alerts still owed with it.
+- **The alert names the person.** Face hot list hits are for admins only
+  on the pages. The alert is sent to the edge that runs the camera and
+  leaves by that edge's channels, so whoever runs that edge and reads
+  those channels learns the name and the list. That holds today, when the
+  admin runs every edge, and has to be decided again before an edge is
+  handed to anyone else. The edge's log records the list and the sighting,
+  not the person.
+- **No picture.** The crop was uploaded with the sighting and the edge does
+  not look it up again; the link opens the sighting, for an admin.
+
+Not done: an alert carries no count of the sightings the cooldown held
+back, and an old API or an old edge sends none. An edge keeps asking an API
+that answers 404, so the alerts start at the first heartbeat after the API
+is updated, whichever of the two was updated first.
+
+## 2026-12-29 An unnamed person on a face hot list is kept while they are listed
+
+Review of the two changes above found that a person the worker had labeled
+and nobody had named dropped off their list. The hourly purge deletes an
+unnamed face `UNKNOWN_RETENTION_DAYS` (7) after its last sighting, and a
+name was the only thing that stopped it. Someone listed to be caught the
+next time they came by was forgotten if that took more than a week, and no
+alert was owed when they came back. The owner chose to keep them.
+
+- **The purge leaves anyone on a list alone**
+  (`worker.face.purge_expired_identities`). The person's date is not
+  cleared. It keeps counting from the last sighting, as for every unnamed
+  face.
+- **Off the list, the usual rule holds again.** Someone taken off a list
+  more than `UNKNOWN_RETENTION_DAYS` after they were last seen is deleted
+  at the next hourly purge. Clearing the date when a person is listed was
+  the other way; it would have kept them for good after they came off the
+  list, which is more than the about page promises.
+- **The about page says so**, where it says how long an unnamed face is
+  kept. To an admin the person's page says "kept while on a hot list" in
+  place of the date. Anyone else who may open the page is shown no date:
+  the list is not theirs to know of.

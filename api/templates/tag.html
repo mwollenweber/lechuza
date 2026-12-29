@@ -8,7 +8,7 @@
   <h3 style="margin:0 0 8px">Identities</h3>
   <table>
     {% for i in found.identities %}
-    <tr><td><a href="/identity/{{ i.id }}">{{ i.label }}</a>{% if i.nicknames %} <span class="stat">“{{ i.nicknames }}”</span>{% endif %}</td>{% if signed_in %}<td>{{ i.job }}</td>{% endif %}<td><span class="badge {{ 'correct' if i.kind == 'enrolled' else 'parked' }}">{{ i.kind }}</span></td></tr>
+    <tr><td><a href="/identity/{{ i.id }}">{{ i.label }}</a>{% if i.nicknames %} <span class="stat">“{{ i.nicknames }}”</span>{% endif %}</td>{% if is_admin %}<td>{{ i.job }}</td>{% endif %}<td><span class="badge {{ 'correct' if i.kind == 'enrolled' else 'parked' }}">{{ i.kind }}</span></td></tr>
     {% endfor %}
   </table>
 </section>

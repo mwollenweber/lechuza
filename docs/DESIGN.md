@@ -184,6 +184,10 @@ integration with a Cognito user pool in AWS. Inside the app there are three
 roles (2026-11-06, owner's direction): visitors who have not signed in may
 view every page; signed-in `user` accounts may view (more to come); `admin`
 accounts may change anything, and every non-GET UI request needs one.
+Since 2026-12-27 what a page lists depends on the role: a visitor is shown
+police and other law enforcement only, a `user` also the police sightings
+kept off the public pages and the plate hot list hits, and an `admin`
+everything (`api/audience.py`; `docs/DECISIONS.md`, 2026-12-27).
 Accounts live in `app_user` with Argon2id hashes and server-side sessions;
 the first admin comes from `LECHUZA_ADMIN_PASSWORD`. Edge agents authenticate with
 a per-agent API key, stored hashed, scoped to the cameras assigned to that
@@ -451,7 +455,9 @@ over-collecting pipeline, or a false match that cannot be explained.
   repeat visitor groups under one profile. Auto identities and their
   embeddings expire after `UNKNOWN_RETENTION_DAYS` (7) without a new
   sighting unless an operator attaches a name, which converts the record
-  into something an operator chose to keep. The consent and legal review
+  into something an operator chose to keep. Since 2026-12-29 one an
+  operator put on a face hot list is kept too, for as long as it is on
+  the list. The consent and legal review
   the original text called for still applies before this is enabled on a
   camera that sees the public street.)
 - Detection zones exclude the owner's property so the pipeline does not build

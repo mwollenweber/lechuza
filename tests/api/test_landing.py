@@ -48,7 +48,10 @@ def test_a_visitor_lands_on_the_explanation(
     assert page.status_code == 200
     text = page.text
     assert "<title>About · lechuza</title>" in text
-    assert "A camera in New Orleans logs every face and license plate" in text
+    assert "A camera in New Orleans logs where police and other law enforcement are seen." in text
+    assert "The camera logs every face and license plate it can read, so that" in text
+    assert "is not shown to visitors." in text
+    assert "age or gender" not in text  # the page no longer speaks of age
     assert "Latest events" not in text  # the navigation page is for accounts
     # The same counts as the stats page, over the same 30 days.
     assert _tile(text, "sightings logged") == 7
@@ -57,15 +60,21 @@ def test_a_visitor_lands_on_the_explanation(
     assert _tile(text, "plates back on another day") == 1
     assert _tile(text, "faces back on another day") == 1
     assert "1 plate and 1 face came back on more than one day" in text
-    # The most-seen plate and face, as live examples; never a hidden one.
-    assert '<a class="mono" href="/plate/ABC123">ABC123</a>: 3 sightings on 3 days' in text
-    assert f'<a href="/identity/{pat}">Pat</a>: 2 sightings on 2 days' in text
+    # The counts name nobody: no plate and no person is an example on a page for everyone.
+    assert "ABC123" not in text
+    assert f"/identity/{pat}" not in text
     assert "HIDE1" not in text
+    # It says what a visitor is shown, and that the rest is still collected.
+    assert "Visitors are shown police and other law enforcement, and nobody else." in text
+    assert "Every other plate and face is still read and stored" in text
     # What is kept: the camera's own retention, and no address.
     assert "A sighting recorded now is deleted, with its pictures, after 7 days." in text
     assert "Eleonore at Camp" not in text
-    for href in ("/timeline", "/timeline?kind=plate", "/stats", "/about"):
+    for href in ("/timeline", "/map", "/stats", "/about"):
         assert f'href="{href}"' in text, href
+    # No tile leads a visitor to every plate or every face.
+    for href in ("/timeline?kind=plate", "/timeline?kind=person"):
+        assert f'href="{href}' not in text, href
     # Each claim about someone else's system links its source.
     assert 'href="https://www.flocksafety.com/blog/' in text
     assert 'href="https://www.axios.com/local/new-orleans/2025/05/19/' in text
@@ -92,12 +101,18 @@ def test_about_states_how_long_an_unnamed_face_is_kept_only_when_faces_are_group
     off = anon.get("/about").text
     assert "The measurements of a face that matches no one on file are not kept." in off
     assert "is forgotten" not in off
+    assert "hot list" not in off  # no unnamed face is on file to be put on one
     switched = client.post(
         "/cameras/front-gate/cluster", data={"enabled": "1"}, follow_redirects=False
     )
     assert switched.status_code == 303
     on = anon.get("/about").text
     assert "An unnamed face is forgotten 7 days after it was last seen" in on
+    # The one exception to the days above: the worker does not purge a listed face.
+    assert (
+        "An unnamed face an administrator has put on a hot list, to be alerted when a camera"
+        " sees it again, is kept for as long as it is on the list." in on
+    )
     assert "later sightings of that face are filed under the same label" in on
 
 
@@ -183,8 +198,9 @@ def test_about_counts_once_for_many_visitors_and_again_after_a_change(
     counted = []
     count = about.figures
     monkeypatch.setattr(about, "figures", lambda session: counted.append(1) or count(session))
+    repeats = "1 plate and 0 faces came back on more than one day"
     for path in ("/", "/about", "/"):
-        assert "ABC123" in anon.get(path).text
+        assert repeats in anon.get(path).text
     assert len(counted) == 1
     # A verdict or a tag changes nothing the counts are made from, so they are kept.
     for path, form in (
@@ -192,11 +208,11 @@ def test_about_counts_once_for_many_visitors_and_again_after_a_change(
         ("/tags/add", {"kind": "plate", "target": "ABC123", "names": "delivery"}),
     ):
         assert client.post(path, data=form, follow_redirects=False).status_code == 303
-    assert "ABC123" in anon.get("/").text
+    assert repeats in anon.get("/").text
     assert len(counted) == 1
-    # Hiding a plate takes it off the page at once, not when the counts are next due.
+    # Hiding a plate takes it out of the counts at once, not when they are next due.
     client.post("/plate/ABC123/rule", data={"kind": "ignore"}, follow_redirects=False)
-    assert "ABC123" not in anon.get("/").text
+    assert "came back on more than one day" not in anon.get("/").text
     assert len(counted) == 2
     # A visitor's attempt changes nothing, so it does not cost a recount.
     refused = anon.post("/plate/XYZ789/rule", data={"kind": "ignore"}, follow_redirects=False)
@@ -262,8 +278,11 @@ def test_about_without_cameras_or_sightings_makes_no_claims_about_them(
     page = anon.get("/")
     assert page.status_code == 200
     assert "lechuza is a working surveillance system" in page.text
-    assert "A camera on a street can log every face and license plate it can read." in page.text
+    assert "A camera on a street can log where police and other law enforcement are seen." in (
+        page.text
+    )
     assert "in New Orleans log" not in page.text
+    assert "it can read, so that" not in page.text
     assert "This site has" not in page.text
     assert "lechuza works with security cameras that stream video over RTSP" in page.text
     assert "and with Google Nest and Ring cameras" in page.text
@@ -279,13 +298,13 @@ def test_about_names_only_what_the_running_cameras_read(
     faces_only = [{**CAMERAS[0], "analytics_alpr": False}]
     client.post("/v1/agent/heartbeat", json={"cameras": faces_only}, headers=agent_headers)
     page = anon.get("/about").text
-    assert "A camera in New Orleans logs every face it can read." in page
+    assert "The camera logs every face it can read, so that" in page
     assert "None of the cameras here reads plates at the moment." in page
     assert "Here it records the plate" not in page
     plates_only = [{**CAMERAS[0], "analytics_face": False}]
     client.post("/v1/agent/heartbeat", json={"cameras": plates_only}, headers=agent_headers)
     page = anon.get("/about").text
-    assert "A camera in New Orleans logs every license plate it can read." in page
+    assert "The camera logs every license plate it can read, so that" in page
     assert "None of the cameras here checks faces at the moment." in page
     assert "listed as unknown" not in page
     assert "Here it checks whether each person" not in page

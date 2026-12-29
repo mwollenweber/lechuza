@@ -25,7 +25,16 @@ A face's verdict is about the clothes of the person it was found on, and
 lettering misfires on slogans and costumes, so it is never published on
 the edge's word alone. Until an admin labels the face, or the officer
 sighting it links to, Police, the face carries no police tag, its person
-carries none for it, and visitors see it as a plain face.
+carries none for it, and nobody but an admin is shown it.
+
+Who is shown which police sighting is decided by :func:`sighting`. A visitor
+is shown the police at work: a marked vehicle, a government plate, a plate an
+admin tagged, an officer in uniform and the face found on one. An account is
+also shown the rest of what counts as police here: a vehicle with an
+officer's prestige plate (:data:`PERSONAL_PLATE_REASONS`) and a face
+attached to a person who carries the ``police`` tag, whatever they wore
+(:func:`tagged_person`). Those say where one person's own car, or one person
+off duty, was seen, so they are kept off the pages anyone can open.
 """
 
 from __future__ import annotations
@@ -57,6 +66,15 @@ GOVERNMENT_PLATES: dict[str, tuple[str, str, str]] = {
 shown as its marking, and the tag every sighting of such a plate carries."""
 
 GOVERNMENT_REASONS = frozenset(reason for reason, _, _ in GOVERNMENT_PLATES.values())
+
+PERSONAL_PLATE_REASONS = frozenset(
+    GOVERNMENT_PLATES[kind][0]
+    for kind in ("fop", "law_officer", "retired_law_officer", "fallen_officer", "k9s4cops")
+)
+"""The reasons of a verdict that rests on a prestige plate. Those plates are sold for an
+officer's own vehicle, a retired officer's, a fallen officer's family's or a supporter's
+(``vision.govplates``), so a sighting of one says where a private car was. It is a
+police sighting for accounts and is never shown to a visitor (:func:`sighting`)."""
 
 PLATE_REASONS = GOVERNMENT_REASONS | {"plate"}
 """The reasons of a verdict that rests on the license plate: its legend, or an admin's
@@ -91,7 +109,8 @@ def _latest_label() -> ColumnElement[str]:
 
 
 def _is_face() -> ColumnElement[bool]:
-    return exists(select(1).where(FaceMatch.event_id == Event.id))
+    # Correlated to the event alone, so a query that joins the faces itself can ask too.
+    return exists(select(1).where(FaceMatch.event_id == Event.id).correlate(Event))
 
 
 def labeled_not_police(*, faces: bool = False) -> ColumnElement[bool]:
@@ -118,8 +137,49 @@ def unconfirmed_face() -> ColumnElement[bool]:
     Visitors see no police verdict on such a face, and the police view
     leaves it out for them.
     """
-    has_verdict = exists(select(1).where(PoliceMatch.event_id == Event.id))
+    has_verdict = exists(select(1).where(PoliceMatch.event_id == Event.id).correlate(Event))
     return _is_face() & has_verdict & not_(labeled_police())
+
+
+def tagged_person() -> ColumnElement[bool]:
+    """True for a face sighting attached to a person who carries the ``police`` tag.
+
+    The sighting itself may show nothing of the police: the person was
+    confirmed as an officer on another sighting (:func:`sync_identity`) or
+    tagged by an admin. Accounts are shown it as a police sighting.
+    """
+    return exists(
+        select(1)
+        .select_from(FaceMatch)
+        .join(Tag, Tag.identity_id == FaceMatch.identity_id)
+        .where(FaceMatch.event_id == Event.id, Tag.name == POLICE_TAG)
+        .correlate(Event)
+    )
+
+
+def sighting(*, off_duty: bool, unconfirmed: bool = False) -> ColumnElement[bool]:
+    """True for a sighting that is shown as police.
+
+    Left out, as on the police timeline: a sighting an admin labeled "not
+    police", and a face whose verdict no admin has confirmed.
+
+    Args:
+        off_duty: Count a private vehicle with an officer's prestige plate
+            (:data:`PERSONAL_PLATE_REASONS`) and a face attached to a person
+            tagged ``police`` (:func:`tagged_person`). For accounts; without
+            it this is what a visitor is shown.
+        unconfirmed: Count a face whose verdict no admin has confirmed, and a
+            sighting labeled "not police". For admins, who review them.
+    """
+    verdict = select(1).where(PoliceMatch.event_id == Event.id).correlate(Event)
+    if not off_duty:
+        verdict = verdict.where(PoliceMatch.reason.not_in(PERSONAL_PLATE_REASONS))
+    judged: ColumnElement[bool] = exists(verdict)
+    if not unconfirmed:
+        judged = judged & not_(labeled_not_police(faces=True)) & not_(unconfirmed_face())
+    if off_duty:
+        return judged | tagged_person()
+    return judged
 
 
 def verdict_tags(police: PoliceMatch) -> list[str]:

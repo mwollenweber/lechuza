@@ -354,6 +354,26 @@ class PoliceMatch(Base):
     event: Mapped[Event] = relationship(back_populates="police")
 
 
+class FaceAlert(Base):
+    """An alert owed for a face hot list hit: the worker matched a face to a listed person.
+
+    The worker writes the row (``api.facealerts.record``). The edge that runs
+    the sighting's camera reads it at its next heartbeat, sends it through
+    its own alert channels and says so, which sets ``sent_at``
+    (``api.facealerts.pending``, ``acknowledge``). The list and the person
+    are read when it is sent, not kept here.
+    """
+
+    __tablename__ = "face_alert"
+
+    event_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("event.id", ondelete="CASCADE"), primary_key=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    """When an edge said it had queued the alert; ``None`` while it is owed."""
+
+
 class Label(Base):
     """An operator's verdict on an event's plate read."""
 
@@ -404,6 +424,9 @@ class Identity(Base):
     """``enrolled`` from photos with consent, ``auto`` grouped from sightings."""
     hidden: Mapped[bool] = mapped_column(Boolean, default=False)
     """Every sighting of this person, now and later, is kept off the timelines."""
+    hotlist: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    """The face hot list this person is on; empty for none. Their face sightings are
+    listed for admins as hot list hits (``api.queries.face_hits``) and for nobody else."""
     notes: Mapped[str] = mapped_column(Text, default="")
     consent_note: Mapped[str] = mapped_column(String(256), default="")
     enroll_note: Mapped[str] = mapped_column(String(256), default="")
@@ -411,7 +434,9 @@ class Identity(Base):
     found); shown on its page, cleared when more photos are sent."""
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    """Auto identities expire with their embeddings; enrolled ones have no expiry."""
+    """Auto identities expire with their embeddings; enrolled ones have no expiry.
+    One on a face hot list is not deleted while it is listed, whatever this date
+    (``worker.face.purge_expired_identities``)."""
 
     embeddings: Mapped[list[Embedding]] = relationship(
         back_populates="identity", lazy="selectin", cascade="all, delete-orphan"

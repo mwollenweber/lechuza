@@ -10,6 +10,7 @@ from datetime import datetime
 from sqlalchemy import ColumnElement, exists, func, not_, or_, select
 from sqlalchemy.orm import Session
 
+from api.audience import Audience, shown_to
 from api.models import Event, FaceMatch, Identity, PlateRead, Tag
 from api.queries import PAGE_SIZE, _frame_reads, _hidden, newest_first
 from vision.plates import normalize_plate
@@ -62,8 +63,16 @@ def matching(
     limit: int = PAGE_SIZE,
     before: Event | None = None,
     since: datetime | None = None,
+    *,
+    audience: Audience = Audience.ADMIN,
 ) -> list[Event]:
     """One page of the sightings that match the query, newest first.
+
+    Only among the sightings ``audience`` is shown (``api.audience.shown_to``):
+    for anyone but an admin a plate, a name or a tag finds the police
+    sightings that carry it (and, for an account, the hot list hits) and
+    nothing else, so the search cannot be used to look up anyone's plate or
+    face.
 
     A plate matches when its best read or any frame read on its track contains
     the normalized query, with ``?`` and ``*`` wildcards, or the query with one
@@ -110,6 +119,9 @@ def matching(
         .where(or_(*conditions))
         .where(not_(_hidden()))
     )
+    shown = shown_to(audience)
+    if shown is not None:
+        stmt = stmt.where(shown)
     if since is not None:
         stmt = stmt.where(Event.started_at >= since)
     return newest_first(session, stmt, before, limit)

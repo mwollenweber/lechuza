@@ -13,8 +13,10 @@ import pytest
 
 from edge.adapters.base import StreamProfile
 from edge.agent import Agent, CameraRunner, build_adapter
+from edge.alerts import FaceAlert, Notification
 from edge.config import (
     AgentConfig,
+    ApiConfig,
     DahuaCameraConfig,
     EdgeConfig,
     NestCameraConfig,
@@ -373,3 +375,45 @@ def test_thumbnail_triggers_respect_configured_categories(tmp_path: Path) -> Non
     )
     runner.alpr.last_vehicle_at = 1000.0
     assert not runner._something_present(1000.0)  # pylint: disable=protected-access
+
+
+def test_the_agent_sends_the_face_hot_list_hits_the_api_hands_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LECHUZA_AGENT_KEY", "k")
+    cfg = _config(tmp_path)
+    cfg.api = ApiConfig(url="http://api.test", public_url="https://lechuza.test/")
+
+    class Kept:
+        """A channel that keeps what it is given."""
+
+        name = "kept"
+
+        def __init__(self) -> None:
+            self.alerts: list[Notification] = []
+
+        def send(self, alert: Notification) -> None:
+            self.alerts.append(alert)
+
+    kept = Kept()
+    agent = Agent(cfg, adapter_factory=lambda c: FakeAdapter(c.id), senders=[kept])
+    hit: dict[str, object] = {
+        "event_id": "e9",
+        "hotlist": "zeta",
+        "person": "Pat Roe",
+        "camera_id": "front",
+        "seen_at": "2026-12-28T15:00:00+00:00",
+    }
+    # The uplink asks the API after each heartbeat and gives what it gets to the agent.
+    assert agent.uplink is not None
+    handed = agent.uplink._on_face_hits  # pylint: disable=protected-access
+    assert handed is not None
+    assert handed([hit]) == ["e9"]
+    assert agent.queue_face_hits([hit]) == ["e9"]  # offered again: handled, not sent twice
+    agent.alerts.start()
+    agent.alerts.stop()  # delivers what is queued
+    assert len(kept.alerts) == 1
+    alert = kept.alerts[0]
+    assert isinstance(alert, FaceAlert)
+    assert alert.summary().startswith("Face hot list 'zeta': Pat Roe seen at front on")
+    assert alert.url == "https://lechuza.test/event/e9"

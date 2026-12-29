@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_camera.html" import seen_by %}
 {% block main %}
-<h2>Hot list hits · {{ hits | length }}</h2>
+<h2>License plate hot list hits · {{ hits | length }}</h2>
 {% if not hits %}<div class="empty">No hot list matches yet. Plates are listed in the edge's <code>hotlist.yaml</code>.</div>{% else %}
 <section class="card">
 <table>
@@ -20,5 +20,29 @@
   {% endfor %}
 </table>
 </section>
+{% endif %}
+{# Face hot lists name people, so their hits are the admins' alone (api/routes/ui.py). #}
+{% if is_admin %}
+<h2>Face hot list hits · {{ face_hits | length }}</h2>
+<p class="stat" style="margin:0">When a camera matches someone on a list, the edge that runs it sends an alert on its channels, at most one per person every ten minutes.</p>
+{% if not face_hits %}<div class="empty">No sightings of anyone on a face hot list. Put a person on one from their identity page.</div>{% else %}
+<section class="card">
+<table>
+  <tr><th></th><th>when</th><th>list</th><th>person</th><th>camera</th><th>location</th><th>similarity</th><th></th></tr>
+  {% for ev in face_hits %}
+  <tr>
+    <td class="thumb"><a href="/event/{{ ev.id }}" title="open this sighting"><img src="/img/{{ ev.id }}/plate.jpg" alt="face" loading="lazy" style="width:70px;max-height:70px"></a></td>
+    <td>{{ ev.started_at | local }}</td>
+    <td><span class="badge hit">{{ ev.face.identity.hotlist }}</span></td>
+    <td><a href="/identity/{{ ev.face.identity.id }}">{{ ev.face.identity.label }}</a></td>
+    <td>{{ seen_by(ev.camera) }}</td>
+    <td>{{ place(ev.camera) }}</td>
+    <td>{% if ev.face.similarity is not none %}{{ "%.2f" | format(ev.face.similarity) }} <span class="stat">(≥ {{ ev.face.threshold_used }})</span>{% else %}<span class="stat">attached by hand</span>{% endif %}</td>
+    <td><a href="/img/{{ ev.id }}/annotated.jpg" target="_blank">frame</a></td>
+  </tr>
+  {% endfor %}
+</table>
+</section>
+{% endif %}
 {% endif %}
 {% endblock %}

@@ -28,6 +28,7 @@ from tests.api.conftest import (
     login,
 )
 from tests.api.test_agent_api import CAMERAS, EVENT
+from tests.api.test_police import POLICE
 
 # Routes anyone may post to; everything else that changes state needs an admin.
 # The page size is a cookie in the account's own browser, nothing stored here.
@@ -55,9 +56,10 @@ _PARAMS = {
 
 
 def _seed(http: httpx.Client, headers: dict[str, str]) -> str:
+    """A sighting of a marked police car with its plate read: what every viewer is shown."""
     http.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=headers)
     event_id = str(uuid.uuid7())
-    body = {**EVENT, "event_id": event_id, "hotlist_hits": []}
+    body = {**EVENT, "event_id": event_id, "hotlist_hits": [], "police": POLICE}
     assert http.post("/v1/agent/events", json=body, headers=headers).status_code == 201
     return event_id
 
@@ -399,7 +401,12 @@ def test_names_cannot_break_out_of_confirm_prompts(client: httpx.Client) -> None
 
 
 def _tagged_car_and_person(client: httpx.Client, headers: dict[str, str]) -> tuple[str, str, str]:
-    """A plate sighting, a face sighting and the identity it belongs to, all tagged "delivery"."""
+    """A police car's sighting, a face sighting and the identity it belongs to, tagged "delivery".
+
+    The car is a marked police car and the person is tagged ``police`` by hand, so a
+    visitor is shown the car and the person's page; the face itself shows nothing
+    of the police, so it is shown to accounts only.
+    """
     client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=headers)
     car, face = str(uuid.uuid7()), str(uuid.uuid7())
     started = datetime.fromisoformat(str(EVENT["started_at"]))
@@ -409,7 +416,8 @@ def _tagged_car_and_person(client: httpx.Client, headers: dict[str, str]) -> tup
         "reads": [],
         "face": {"box": {"x1": 1000, "y1": 400, "x2": 1100, "y2": 520}, "score": 0.9, "size": 100},
     }
-    for body in ({**EVENT, "event_id": car}, {**EVENT, **person, "event_id": face}):
+    marked = {**EVENT, "police": POLICE, "event_id": car}
+    for body in (marked, {**EVENT, **person, "event_id": face}):
         body["hotlist_hits"] = []
         body["keys"] = {
             "frame.jpg": event_key("front-gate", started, str(body["event_id"]), "frame.jpg")
@@ -429,6 +437,7 @@ def _tagged_car_and_person(client: httpx.Client, headers: dict[str, str]) -> tup
         ("plate", "995GX8"),
     ):
         client.post("/tags/add", data={"kind": kind, "target": target, "names": "delivery"})
+    client.post("/tags/add", data={"kind": "identity", "target": pat_id, "names": "police"})
     return car, face, pat_id
 
 
@@ -444,9 +453,13 @@ def test_hidden_things_do_not_open_by_direct_link(
         f"/identity/{pat_id}",
     ]
 
-    # Nothing is hidden yet: visitors may open all of it.
+    # Nothing is hidden yet: visitors may open the police car and the person's page. The
+    # face shows nothing of the police, so it opens for accounts only.
     for url in links:
-        assert anon.get(url, follow_redirects=False).status_code in (200, 302), url
+        private = face in url
+        expected = (404,) if private else (200, 302)
+        assert anon.get(url, follow_redirects=False).status_code in expected, url
+        assert viewer.get(url, follow_redirects=False).status_code in (200, 302), url
     tag = anon.get("/tag/delivery").text
     assert f"/event/{car}" in tag
     assert f"/identity/{pat_id}" in tag

@@ -3,12 +3,20 @@
 {# Signed-in accounts only: a visitor's / is about.html. #}
 {% block main %}
 <section class="tiles">
-  <a class="tile" href="/timeline"><h3>Timeline</h3><p>Every plate event, newest first, with Correct / Wrong verdicts. The default working view.</p></a>
+  {# An admin works through everything; any other account is shown police and hot list hits (api/audience.py). #}
+  {% if is_admin %}
+  <a class="tile" href="/timeline"><h3>Timeline</h3><p>Every sighting, newest first, with Correct / Wrong verdicts. The default working view. Visitors see its police sightings only.</p></a>
   <a class="tile" href="/search"><h3>Search</h3><p>Find a plate by any part of its text; spacing and O/0, I/1, B/8 confusions are ignored.</p></a>
-  <a class="tile" href="/hits"><h3>Hot list hits</h3><p>Plates that matched a hot list and where the alert went.</p></a>
+  <a class="tile" href="/hits"><h3>Hot list hits</h3><p>Plates that matched a hot list and where the alert went, and sightings of the people on a face hot list.</p></a>
   <a class="tile" href="/identities"><h3>Identities</h3><p>People the gallery knows, their timelines, and faces that matched nobody.</p></a>
+  {% else %}
+  <a class="tile" href="/timeline"><h3>Timeline</h3><p>Police and other law enforcement sightings and license plate hot list hits, newest first.</p></a>
+  <a class="tile" href="/search"><h3>Search</h3><p>Find a police or hot list plate by any part of its text; spacing and O/0, I/1, B/8 confusions are ignored.</p></a>
+  <a class="tile" href="/hits"><h3>Hot list hits</h3><p>Plates that matched a hot list and where the alert went.</p></a>
+  <a class="tile" href="/identities"><h3>Identities</h3><p>The people on file as police, and their timelines.</p></a>
+  {% endif %}
   <a class="tile" href="/stats"><h3>Stats</h3><p>Unique faces and plates per day, how often the same ones come back, police sightings, and each camera's share. Public.</p></a>
-  <a class="tile" href="/plates"><h3>Plate rules</h3><p>Plates you have hidden, put on a hot list, or marked as OCR errors.</p></a>
+  {% if is_admin %}<a class="tile" href="/plates"><h3>Plate rules</h3><p>Plates you have hidden, put on a hot list, or marked as OCR errors.</p></a>{% endif %}
   {% if is_admin %}<a class="tile" href="/health"><h3>Health</h3><p>How fast the API answers, how full its lanes and database are, and whether the edge is reporting. Admins only.</p></a>{% endif %}
   <a class="tile" href="/cameras"><h3>Cameras</h3><p>Onboard a camera, see which agent runs it, and enable or disable it.</p></a>
   {% for cam in cameras %}
@@ -32,6 +40,17 @@
   </table>
   {% endif %}
 </section>
+{% if face_hits %}
+<section class="card">
+  <h2>Latest face hot list hits <span class="stat">· <a href="/hits">all</a> · admins only</span></h2>
+  <table>
+    <tr><th>when</th><th>list</th><th>person</th><th>camera</th></tr>
+    {% for ev in face_hits %}
+    <tr><td>{{ ev.started_at | local }}</td><td><span class="badge hit">{{ ev.face.identity.hotlist }}</span></td><td><a href="/identity/{{ ev.face.identity.id }}">{{ ev.face.identity.label }}</a></td><td>{{ ev.camera.name or ev.camera_id }}</td></tr>
+    {% endfor %}
+  </table>
+</section>
+{% endif %}
 {% if hits %}
 <section class="card">
   <h2>Latest hot list hits</h2>

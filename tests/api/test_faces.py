@@ -404,7 +404,24 @@ def test_expired_auto_identities_are_purged(settings: Settings, jobs: FaceJobs) 
             id=uuid.uuid7(), kind="auto", expires_at=datetime.now(tz=UTC) - timedelta(days=1)
         )
         kept = Identity(id=uuid.uuid7(), kind="auto", first_name="Known", expires_at=None)
-        session.add_all([old, kept])
+        # On a face hot list: past its date, and held for as long as it is listed.
+        listed = Identity(
+            id=uuid.uuid7(),
+            kind="auto",
+            hotlist="zeta",
+            expires_at=datetime.now(tz=UTC) - timedelta(days=30),
+        )
+        session.add_all([old, kept, listed])
+        session.commit()
+        listed_id = listed.id
+    assert purge_expired_identities(sessions) == 1
+    with sessions() as session:
+        assert sorted((i.name, i.hotlist) for i in session.query(Identity).all()) == [
+            ("", "zeta"),
+            ("Known", ""),
+        ]
+        # Taken off the list, it goes at the next purge like any unnamed face past its date.
+        session.get(Identity, listed_id).hotlist = ""  # type: ignore[union-attr]
         session.commit()
     assert purge_expired_identities(sessions) == 1
     with sessions() as session:
@@ -720,7 +737,7 @@ def test_tight_crops_are_padded_and_unclear_faces_are_not_matched(
     assert jobs.retry_unmatched() == (0, 0)  # a verdict, not a failure to retry
 
 
-def test_a_visitor_sees_a_persons_name_but_not_their_profile(
+def test_only_an_admin_sees_the_profile_of_a_person_tagged_police(
     client: httpx.Client, anon: httpx.Client, viewer: httpx.Client
 ) -> None:
     profile = {
@@ -744,19 +761,31 @@ def test_a_visitor_sees_a_persons_name_but_not_their_profile(
     assert tagged.status_code == 303
     pages = (f"/identity/{identity_id}", "/identities", "/tag/regular")
 
-    # A visitor can tell who it is, and learns nothing else about them.
-    for path in pages:
-        page = anon.get(path).text
-        assert "Mail Carrier" in page, path
-        assert "Mel" in page, path
-        for field, value in profile.items():
-            assert value not in page, (path, field)
-    assert 'name="phone"' not in anon.get(pages[0]).text
-
-    # Any account, whatever its role, still sees the whole profile.
-    for account in (client, viewer):
-        page = account.get(pages[0]).text
-        for field, value in profile.items():
-            assert value in page, field
+    # Someone who is not tagged police is in the gallery for admins and nobody else.
+    for reader in (anon, viewer):
+        assert reader.get(pages[0]).status_code == 404
         for path in pages[1:]:
-            assert "letter carrier" in account.get(path).text, path
+            assert "Mail Carrier" not in reader.get(path).text, path
+    tagged = client.post(
+        "/tags/add",
+        data={"kind": "identity", "target": identity_id, "names": "police"},
+        follow_redirects=False,
+    )
+    assert tagged.status_code == 303
+
+    # A visitor, and an account that is not an admin, can tell who it is and learn nothing else.
+    for reader in (anon, viewer):
+        for path in pages:
+            page = reader.get(path).text
+            assert "Mail Carrier" in page, path
+            assert "Mel" in page, path
+            for field, value in profile.items():
+                assert value not in page, (path, field)
+        assert 'name="phone"' not in reader.get(pages[0]).text
+
+    # An admin sees the whole profile.
+    page = client.get(pages[0]).text
+    for field, value in profile.items():
+        assert value in page, field
+    for path in pages[1:]:
+        assert "letter carrier" in client.get(path).text, path

@@ -129,6 +129,14 @@ def test_a_persons_page_is_reported_without_their_name(
     )
     assert made.status_code == 303
     identity_id = made.headers["location"].rsplit("/", 1)[1]
+    # A visitor may open the page of a person tagged police, and of nobody else.
+    assert visitor.get(f"/identity/{identity_id}").status_code == 404
+    tagged = admin.post(
+        "/tags/add",
+        data={"kind": "identity", "target": identity_id, "names": "police"},
+        follow_redirects=False,
+    )
+    assert tagged.status_code == 303
     page = visitor.get(f"/identity/{identity_id}")
     assert page.status_code == 200
     assert "Roe" in page.text

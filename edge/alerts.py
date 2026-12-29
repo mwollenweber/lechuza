@@ -1,5 +1,10 @@
 """Alerts over Slack, a generic webhook, or email: hot list hits, police vehicles and officers.
 
+A plate hot list hit and a police sighting are found here, on the edge. A
+face hot list hit is found later by the API's face worker, which hands it
+back at a heartbeat to be sent from here (:class:`FaceAlert`), so every
+alert leaves through the same channels.
+
 Delivery runs on a background thread with retries so the recognition
 thread never waits on the network. Webhook URLs and SMTP credentials are
 read from environment variables named in the config, never from the
@@ -31,7 +36,7 @@ class Notification(Protocol):
 
     @property
     def event_type(self) -> str:
-        """The webhook's ``X-Lechuza-Event`` header: ``hotlist.hit`` or ``police.<what>``."""
+        """The ``X-Lechuza-Event`` header: ``hotlist.hit``, ``hotlist.face``, ``police.<what>``."""
 
     @property
     def event_id(self) -> str:
@@ -119,6 +124,70 @@ class Alert:
             "seen_at": self.seen_at,
             "event_id": self.event_id,
             "confidence": self.confidence,
+        }
+
+
+@dataclass(frozen=True)
+class FaceAlert:
+    """A face the API's worker matched to a person on a face hot list.
+
+    Built from what the API hands back at a heartbeat (``/v1/agent/face-hits``),
+    a minute or so after the sighting. It names the person, whom the pages
+    show to admins only, so it goes only where this edge's channels lead.
+    No picture is attached: the crop was uploaded and is not kept by name here.
+    """
+
+    hotlist: str
+    person: str
+    """The person's name as the pages show it, or their ``Unknown XXXX`` handle."""
+    camera_id: str
+    camera_name: str
+    location: str
+    seen_at: str
+    event_id: str
+    similarity: float | None = None
+    """How close the face was to the person's, or ``None`` when the API gave none."""
+    url: str = ""
+    """Link to the event page, or empty when no public address is configured."""
+
+    @property
+    def event_type(self) -> str:
+        """Webhook event name."""
+        return "hotlist.face"
+
+    @property
+    def image(self) -> Path | None:
+        """No picture: see the class."""
+        return None
+
+    def subject(self) -> str:
+        """Email subject."""
+        return f"face hot list hit: {self.person}"
+
+    def summary(self) -> str:
+        """One-line description used by every channel."""
+        where = _where(self.camera_id, self.camera_name, self.location)
+        return f"Face hot list '{self.hotlist}': {self.person} seen at {where} on {self.seen_at}"
+
+    def details(self) -> list[str]:
+        """How close the match was, and the link."""
+        lines = []
+        if self.similarity is not None:
+            lines.append(f"Face similarity {self.similarity:.2f}")
+        lines.append(self.url or f"Event {self.event_id}")
+        return lines
+
+    def payload(self) -> dict[str, object]:
+        """JSON body for webhooks."""
+        return {
+            "type": self.event_type,
+            "hotlist": self.hotlist,
+            "person": self.person,
+            "camera": {"id": self.camera_id, "name": self.camera_name, "location": self.location},
+            "seen_at": self.seen_at,
+            "event_id": self.event_id,
+            "url": self.url,
+            "similarity": self.similarity,
         }
 
 
@@ -453,6 +522,68 @@ class AlertDispatcher(threading.Thread):
             self._failed += 1
 
 
-def alert_fields(alert: Alert | PoliceAlert) -> dict[str, object]:
+class FaceHitAlerts:
+    """Queues an alert for each face hot list hit the API hands back, once per event.
+
+    The API offers a hit at every heartbeat until it is acknowledged, so one
+    whose acknowledgement was lost comes again; the ids already queued are
+    remembered for as long as the process runs, and such a hit is reported
+    as queued without being sent twice.
+
+    Args:
+        dispatcher: Where alerts are queued.
+        event_url: Base of the event pages linked from alerts; empty for no link.
+        remember: How many event ids are remembered, newest kept.
+    """
+
+    def __init__(
+        self, dispatcher: AlertDispatcher, event_url: str = "", *, remember: int = 1000
+    ) -> None:
+        self._dispatcher = dispatcher
+        self._event_url = event_url.rstrip("/")
+        self._queued: dict[str, None] = {}
+        self._remember = remember
+
+    def __call__(self, hits: Sequence[dict[str, object]]) -> list[str]:
+        """Queue the alerts not yet queued; returns the event ids of every hit handled."""
+        handled: list[str] = []
+        for hit in hits:
+            event_id = str(hit.get("event_id") or "")
+            if not event_id:
+                continue
+            handled.append(event_id)
+            if event_id in self._queued:
+                continue
+            self._queued[event_id] = None
+            while len(self._queued) > self._remember:
+                del self._queued[next(iter(self._queued))]
+            similarity = hit.get("similarity")
+            alert = FaceAlert(
+                hotlist=str(hit.get("hotlist") or ""),
+                person=str(hit.get("person") or ""),
+                camera_id=str(hit.get("camera_id") or ""),
+                camera_name=str(hit.get("camera_name") or ""),
+                location=str(hit.get("location") or ""),
+                seen_at=str(hit.get("seen_at") or ""),
+                event_id=event_id,
+                similarity=float(similarity) if isinstance(similarity, int | float) else None,
+                url=f"{self._event_url}/event/{event_id}" if self._event_url else "",
+            )
+            # The person is not logged: logs go further than the alert channels do.
+            log.warning(
+                "FACE HOT LIST HIT on %s",
+                alert.hotlist,
+                extra={
+                    "camera": alert.camera_id,
+                    "event_id": event_id,
+                    "hotlist": alert.hotlist,
+                    "channels": self._dispatcher.channel_names,
+                },
+            )
+            self._dispatcher.enqueue(alert)
+        return handled
+
+
+def alert_fields(alert: Alert | PoliceAlert | FaceAlert) -> dict[str, object]:
     """The alert as a plain mapping (for logs and tests)."""
     return asdict(alert)

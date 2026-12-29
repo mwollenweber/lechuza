@@ -1,4 +1,4 @@
-"""Requests several API test modules make: a sighting from the edge, a new identity."""
+"""Requests several API test modules make: a sighting, a new identity, a police plate."""
 
 from __future__ import annotations
 
@@ -68,3 +68,17 @@ def new_identity(client: httpx.Client, **fields: str) -> str:
     made = client.post("/identities/new", data=fields, follow_redirects=False)
     assert made.status_code == 303
     return made.headers["location"].rsplit("/", 1)[1]
+
+
+def police_plate(client: httpx.Client, plate: str = "995GX8") -> None:
+    """Tag a plate ``police`` as an admin, so its sightings are police vehicle sightings.
+
+    A visitor is shown the police and nothing else, so a test about what a
+    visitor is sent (a picture, a card, a page) reports a police plate.
+    """
+    tagged = client.post(
+        "/tags/add",
+        data={"kind": "plate", "target": plate, "names": "police"},
+        follow_redirects=False,
+    )
+    assert tagged.status_code == 303

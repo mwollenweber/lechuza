@@ -50,12 +50,12 @@
       <fieldset>
         <legend>Show</legend>
         <div class="choice" id="map-subjects">
-          {# A visitor's map is the police only (api/routes/sightmap.py): the other two are shown switched off. #}
+          {# Anyone but an admin maps the police only (api/routes/sightmap.py): the other two are shown switched off. #}
           {% for subject, label in (('plate', 'Plates'), ('face', 'Faces'), ('police', 'Police')) %}
-          <button type="button" data-subject="{{ subject }}" aria-pressed="{{ 'true' if subject == subjects[0] else 'false' }}"{% if subject not in subjects %} disabled title="for signed-in accounts"{% endif %}>{{ label }}</button>
+          <button type="button" data-subject="{{ subject }}" aria-pressed="{{ 'true' if subject == subjects[0] else 'false' }}"{% if subject not in subjects %} disabled title="for this site's administrators"{% endif %}>{{ label }}</button>
           {% endfor %}
         </div>
-        {% if subjects | length == 1 %}<span class="stat">Plates and faces are mapped for signed-in accounts only{% if can_sign_in %}; <a href="/login?next={{ path | urlencode }}">sign in</a>{% endif %}.</span>{% endif %}
+        {% if subjects | length == 1 %}<span class="stat">Only the police are mapped here. Where one plate or one person was seen is for this site's administrators to look up.</span>{% endif %}
         <label data-for="plate"{{ '' if subjects[0] == 'plate' else ' hidden' }}>License plate
           <input type="text" name="q" maxlength="32" placeholder="all plates" title="part of a plate; ? is one character, * any run" spellcheck="false">
         </label>

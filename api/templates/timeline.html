@@ -53,7 +53,8 @@
 {% endif %}
   <div class="toggle" role="group" aria-label="Sightings of">
     <span class="stat">Show</span>
-    {% for value, label, hint in (('', 'Everything', 'license plates, faces and police sightings'), ('plate', 'License plates', 'only sightings with a license plate read'), ('person', 'Faces', 'only faces'), ('police', 'Police', 'vehicles the edge read police lettering on or saw flashing blue lights on, plates tagged police, and people it read police lettering on or saw dressed as police, with their faces')) %}
+    {# Anyone but an admin is shown police and other law enforcement only, so each choice narrows those. #}
+    {% for value, label, hint in (('', 'Everything', 'license plates, faces and police sightings' if is_admin else 'every sighting shown here: police and other law enforcement' ~ (', and hot list hits' if signed_in else '')), ('plate', 'License plates', 'only sightings with a license plate read'), ('person', 'Faces', 'only faces' if is_admin else 'only the faces of police'), ('police', 'Police', 'vehicles the edge read police lettering on or saw flashing blue lights on, plates tagged police, and people it read police lettering on or saw dressed as police, with their faces')) %}
     <a href="{{ here }}?show={{ show }}{{ ('&kind=' ~ value) if value else '' }}{{ also }}{{ cams }}" class="{{ 'on' if kind == value else '' }}" title="{{ hint }}"{% if kind == value %} aria-current="true"{% endif %}>{{ label }}</a>
     {% endfor %}
   </div>
@@ -77,8 +78,9 @@
   {% endif %}
 {% if pick %}</form>{% else %}</div>{% endif %}
 {% endif %}
+{% if not is_admin %}<p class="stat" style="margin:0">Only police and other law enforcement are shown here{% if signed_in %}, with the sightings that matched a license plate hot list{% endif %}. Every other plate and face the cameras read is kept off these pages; <a href="/about">what is collected and kept</a>.</p>{% endif %}
 {% if query %}<h2>{% if newest or older %}Sightings{% else %}{{ events | length }} sighting{{ '' if events | length == 1 else 's' }}{% endif %} matching <span class="mono">{{ query }}</span>{% if newest or older %} <span class="stat">· {{ events | length }} on this page</span>{% endif %}</h2>
-<div class="meta">Plates match on any part of the best read or a frame read, <span class="mono">?</span> for one character and <span class="mono">*</span> for any run, or with one character wrong; people match on name, nickname or tag.{% if search_days %} Only the last {{ search_days }} days are searched{% if can_sign_in %}; <a href="/login?next={{ path | urlencode }}">sign in</a> to search further back{% endif %}.{% endif %}</div>{% endif %}
+<div class="meta">Plates match on any part of the best read or a frame read, <span class="mono">?</span> for one character and <span class="mono">*</span> for any run, or with one character wrong; people match on name, nickname or tag.{% if not is_admin %} Only police sightings{% if signed_in %} and hot list hits{% endif %} are searched.{% endif %}{% if search_days %} Only the last {{ search_days }} days are searched{% if can_sign_in %}; <a href="/login?next={{ path | urlencode }}">sign in</a> to search further back{% endif %}.{% endif %}</div>{% endif %}
 {% if not events %}<div class="empty">{% if query %}Nothing matches.{% else %}No events to show.{% endif %}</div>{% endif %}
 {% for ev in events %}
 {% if query and (loop.first or (ev.started_at | local('%Y-%m-%d')) != (loop.previtem.started_at | local('%Y-%m-%d'))) %}<h3 class="day">{{ ev.started_at | local('%A %Y-%m-%d') }}</h3>{% endif %}

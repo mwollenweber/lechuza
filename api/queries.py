@@ -11,13 +11,14 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import ColumnElement, Select, exists, func, not_, select, tuple_
+from sqlalchemy import ColumnElement, Select, and_, exists, func, not_, select, tuple_
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import update as sa_update
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.selectable import TableValuedAlias
 
 from api import police
+from api.audience import Audience, police_person, shown_to
 from api.facefilter import face_excluded
 from api.models import (
     Agent,
@@ -177,14 +178,16 @@ def _hidden() -> ColumnElement[bool]:
     return (PlateRead.normalized.is_not(None) & _plate_hidden()) | _face_hidden()
 
 
-def events(session: Session, limit: int, *, not_police: bool = True) -> list[Event]:
+def events(session: Session, limit: int, *, audience: Audience = Audience.ADMIN) -> list[Event]:
     """The newest events, leaving out hidden plates and faces and faces excluded for quality.
 
-    Without ``not_police``, police sightings labeled "not police" are left out too.
+    Anyone but an admin gets only what ``audience`` is shown (``api.audience.shown_to``),
+    without the police sightings labeled "not police".
     """
     stmt = select(Event).outerjoin(PlateRead).where(not_(_hidden()), not_(face_excluded()))
-    if not not_police:
-        stmt = stmt.where(not_(labeled_not_police()))
+    shown = shown_to(audience)
+    if shown is not None:
+        stmt = stmt.where(shown, not_(labeled_not_police()))
     return list(session.scalars(stmt.order_by(Event.started_at.desc()).limit(limit)).unique())
 
 
@@ -234,11 +237,15 @@ def timeline(  # pylint: disable=too-many-arguments
     show: str = "all",
     before: Event | None = None,
     limit: int = PAGE_SIZE,
-    not_police: bool = True,
+    audience: Audience = Audience.ADMIN,
     who: str | None = None,
     camera_ids: Sequence[str] = (),
 ) -> list[Event]:
     """One page of a timeline view, newest first: ``all``, ``unlabeled`` or ``hidden``.
+
+    ``audience`` is who the page is for. Anyone but an admin gets only the
+    sightings they are shown (``api.audience.shown_to``): a visitor the police
+    at work, an account every police sighting and the hot list hits.
 
     ``who`` narrows the police view to one of ``POLICE_GROUPS``, and
     ``camera_ids`` narrows any view to those cameras; an empty one is every camera.
@@ -247,9 +254,14 @@ def timeline(  # pylint: disable=too-many-arguments
     plates marked as errors, and detections labeled "not a plate"; ``hidden``
     lists exactly those. ``unlabeled`` narrows ``all`` to what still needs a
     verdict. Faces excluded for quality are in none of them; ``api.facefilter``
-    lists those. ``before`` is the last event of the previous page. Without
-    ``not_police``, police sightings labeled "not police" are in none of them.
+    lists those. ``before`` is the last event of the previous page. Police
+    sightings labeled "not police" are in an admin's views only.
+
+    The police view lists every sighting with a police verdict and, for a
+    signed-in account, the faces of people tagged ``police`` whatever they
+    wore (``police.tagged_person``); those are among its ``people``.
     """
+    shown = shown_to(audience)
     stmt = select(Event).outerjoin(PlateRead)
     if camera_id:
         stmt = stmt.where(Event.camera_id == camera_id)
@@ -259,15 +271,18 @@ def timeline(  # pylint: disable=too-many-arguments
         judged = select(1).select_from(PoliceMatch).where(PoliceMatch.event_id == Event.id)
         if who in POLICE_GROUPS:
             judged = judged.where(POLICE_GROUPS[who])
-        stmt = stmt.where(exists(judged))
+        listed: ColumnElement[bool] = exists(judged)
+        if audience is not Audience.VISITOR and who in (None, "people"):
+            listed = listed | police.tagged_person()
+        stmt = stmt.where(listed)
     elif kind == "plate":
         stmt = stmt.where(PlateRead.event_id.is_not(None))
     elif kind in TIMELINE_KINDS:
         stmt = stmt.where(Event.kind == kind)
-    if not not_police:
+    if shown is not None:
         # On the police view a face labeled "not police" is a false positive like any
         # other; elsewhere it is still a face sighting.
-        stmt = stmt.where(not_(labeled_not_police(faces=kind == "police")))
+        stmt = stmt.where(shown, not_(labeled_not_police(faces=kind == "police")))
         if kind == "police":
             # A face is listed as police for visitors only once an admin confirmed it.
             stmt = stmt.where(not_(police.unconfirmed_face()))
@@ -293,21 +308,57 @@ def event_hidden(session: Session, event_id: uuid.UUID) -> bool:
     return session.execute(stmt).first() is not None
 
 
-def sightings(session: Session, normalized: str, *, include_hidden: bool = True) -> list[Event]:
-    """Every event where a plate (normalized) was read, newest first."""
+def event_shown(session: Session, event_id: uuid.UUID, audience: Audience) -> bool:
+    """True when ``audience`` may open a sighting and its pictures.
+
+    An admin may open any. An account may open what it is shown
+    (``api.audience.shown_to``), hidden or not, as before. A visitor may
+    open only the police sightings they are shown, and none that is hidden
+    or excluded (``event_hidden``). Everyone else's is a 404, by direct
+    link too.
+    """
+    shown = shown_to(audience)
+    if shown is None:
+        return True
+    if audience is Audience.VISITOR and event_hidden(session, event_id):
+        return False
+    return session.execute(select(Event.id).where(Event.id == event_id, shown)).first() is not None
+
+
+def sightings(
+    session: Session, normalized: str, *, audience: Audience = Audience.ADMIN
+) -> list[Event]:
+    """Every event where a plate (normalized) was read, newest first.
+
+    Narrowed to what ``audience`` is shown; a visitor gets none that is hidden.
+    """
     stmt = (
         select(Event)
         .join(PlateRead)
         .where(PlateRead.normalized == normalized)
         .order_by(Event.started_at.desc())
     )
-    if not include_hidden:
+    shown = shown_to(audience)
+    if shown is not None:
+        stmt = stmt.where(shown)
+    if audience is Audience.VISITOR:
         stmt = stmt.where(not_(_hidden()))
     return list(session.scalars(stmt).unique())
 
 
-def plates_for_camera(session: Session, camera_id: str) -> list[PlateSummary]:
-    """Every plate a camera has seen, most recent first."""
+def plates_for_camera(
+    session: Session, camera_id: str, *, audience: Audience = Audience.ADMIN
+) -> list[PlateSummary]:
+    """Every plate a camera has seen, most recent first.
+
+    Counted over the sightings ``audience`` is shown, so anyone but an admin
+    gets the police plates (and an account the hot list plates) and nothing
+    of any other.
+    """
+    shown = shown_to(audience)
+    seen = [Event.camera_id == camera_id, not_(_plate_hidden())]
+    if shown is not None:
+        seen.append(shown)
     rows = session.execute(
         select(
             PlateRead.normalized,
@@ -317,8 +368,7 @@ def plates_for_camera(session: Session, camera_id: str) -> list[PlateSummary]:
             func.array_agg(func.distinct(PlateRead.text)),
         )
         .join(Event, Event.id == PlateRead.event_id)
-        .where(Event.camera_id == camera_id)
-        .where(not_(_plate_hidden()))
+        .where(*seen)
         .group_by(PlateRead.normalized)
         .order_by(func.max(Event.started_at).desc())
     ).all()
@@ -327,7 +377,7 @@ def plates_for_camera(session: Session, camera_id: str) -> list[PlateSummary]:
         latest = session.execute(
             select(Event.id)
             .join(PlateRead)
-            .where(Event.camera_id == camera_id, PlateRead.normalized == normalized)
+            .where(*seen, PlateRead.normalized == normalized)
             .order_by(Event.started_at.desc())
             .limit(1)
         ).scalar_one()
@@ -348,6 +398,24 @@ def hits(session: Session, limit: int = 200) -> list[HotlistHit]:
     """Hot list matches, newest first."""
     stmt = select(HotlistHit).order_by(HotlistHit.id.desc()).limit(limit)
     return list(session.scalars(stmt))
+
+
+def face_hits(session: Session, limit: int = 200) -> list[Event]:
+    """Sightings of the people on a face hot list (``Identity.hotlist``), newest first.
+
+    A hit is a face sighting attached to such a person, whether the worker
+    matched it or an admin attached it by hand, so taking someone off the
+    list takes their sightings off this one. For admins only.
+    """
+    stmt = (
+        select(Event)
+        .join(FaceMatch, FaceMatch.event_id == Event.id)
+        .join(Identity, Identity.id == FaceMatch.identity_id)
+        .where(Identity.hotlist != "")
+        .order_by(Event.started_at.desc(), Event.id.desc())
+        .limit(limit)
+    )
+    return list(session.scalars(stmt).unique())
 
 
 def summarize(rows: list[Event], right: str = "correct", wrong: str = "wrong") -> Summary:
@@ -884,25 +952,49 @@ class IdentitySummary:
     sample_event_id: uuid.UUID | None
 
 
-def identities(session: Session) -> list[IdentitySummary]:
-    """Every identity, most recently seen first; enrolled ones without sightings last."""
-    rows = session.execute(
+def _sightings_of_people(audience: Audience) -> list[ColumnElement[bool]]:
+    """What a face sighting must meet to count among a person's for ``audience``.
+
+    Conditions on ``Event`` and ``FaceMatch``: the sighting is one the
+    audience is shown, and for a visitor it is not hidden.
+    """
+    shown = shown_to(audience)
+    conditions = [] if shown is None else [shown]
+    if audience is Audience.VISITOR:
+        conditions.append(not_(FaceMatch.hidden))
+    return conditions
+
+
+def identities(session: Session, *, audience: Audience = Audience.ADMIN) -> list[IdentitySummary]:
+    """The identities, most recently seen first; enrolled ones without sightings last.
+
+    An admin gets everyone. Anyone else gets only the people tagged ``police``
+    (``api.audience.police_person``), counted over the sightings they are
+    shown, and a visitor none who is hidden.
+    """
+    counted = _sightings_of_people(audience)
+    stmt = (
         select(
             Identity,
-            func.count(FaceMatch.event_id),
+            func.count(Event.id),
             func.max(Event.started_at),
         )
         .outerjoin(FaceMatch, FaceMatch.identity_id == Identity.id)
-        .outerjoin(Event, Event.id == FaceMatch.event_id)
+        .outerjoin(Event, and_(Event.id == FaceMatch.event_id, *counted))
         .group_by(Identity.id)
         .order_by(func.max(Event.started_at).desc().nulls_last(), Identity.created_at.desc())
-    ).all()
+    )
+    if audience is not Audience.ADMIN:
+        stmt = stmt.where(police_person())
+    if audience is Audience.VISITOR:
+        stmt = stmt.where(Identity.hidden.is_(False))
+    rows = session.execute(stmt).all()
     out: list[IdentitySummary] = []
     for identity, count, last in rows:
         sample = session.execute(
             select(Event.id)
             .join(FaceMatch, FaceMatch.event_id == Event.id)
-            .where(FaceMatch.identity_id == identity.id)
+            .where(FaceMatch.identity_id == identity.id, *counted)
             .order_by(Event.started_at.desc())
             .limit(1)
         ).scalar_one_or_none()
@@ -917,18 +1009,30 @@ def identities(session: Session) -> list[IdentitySummary]:
     return out
 
 
+def identity_shown(session: Session, identity: Identity, audience: Audience) -> bool:
+    """True when ``audience`` may open a person's page.
+
+    An admin may open anyone's. Anyone else may open only the page of a
+    person tagged ``police``, and a visitor not that of a hidden one.
+    """
+    if audience is Audience.ADMIN:
+        return True
+    if audience is Audience.VISITOR and identity.hidden:
+        return False
+    tagged = select(Identity.id).where(Identity.id == identity.id, police_person())
+    return session.scalar(tagged) is not None
+
+
 def identity_sightings(
-    session: Session, identity_id: uuid.UUID, *, include_hidden: bool = True
+    session: Session, identity_id: uuid.UUID, *, audience: Audience = Audience.ADMIN
 ) -> list[Event]:
-    """Every event matched to an identity, newest first."""
+    """The events matched to an identity that ``audience`` is shown, newest first."""
     stmt = (
         select(Event)
         .join(FaceMatch, FaceMatch.event_id == Event.id)
-        .where(FaceMatch.identity_id == identity_id)
+        .where(FaceMatch.identity_id == identity_id, *_sightings_of_people(audience))
         .order_by(Event.started_at.desc())
     )
-    if not include_hidden:
-        stmt = stmt.where(not_(FaceMatch.hidden))
     return list(session.scalars(stmt).unique())
 
 
@@ -967,10 +1071,17 @@ class GalleryRow:
         return self.summary.last_seen if self.summary is not None else None
 
 
-def gallery(session: Session, unknown_limit: int = 200) -> list[GalleryRow]:
-    """Identities and unclaimed faces in one list, most recently seen first."""
-    rows = [GalleryRow(summary=s) for s in identities(session)]
-    rows += [GalleryRow(face=e) for e in unknown_faces(session, limit=unknown_limit)]
+def gallery(
+    session: Session, unknown_limit: int = 200, *, audience: Audience = Audience.ADMIN
+) -> list[GalleryRow]:
+    """Identities and unclaimed faces in one list, most recently seen first.
+
+    The faces nobody claims are an admin's alone; see ``identities`` for
+    the people anyone else is listed.
+    """
+    rows = [GalleryRow(summary=s) for s in identities(session, audience=audience)]
+    if audience is Audience.ADMIN:
+        rows += [GalleryRow(face=e) for e in unknown_faces(session, limit=unknown_limit)]
     seen = sorted(
         (r for r in rows if r.last_seen), key=lambda r: r.last_seen or datetime.min, reverse=True
     )
@@ -986,6 +1097,7 @@ IDENTITY_FIELDS = (
     "email",
     "notes",
     "consent_note",
+    "hotlist",
 )
 _LIMITS = {
     "first_name": 64,
@@ -995,6 +1107,7 @@ _LIMITS = {
     "phone": 32,
     "email": 128,
     "consent_note": 256,
+    "hotlist": 64,
 }
 
 

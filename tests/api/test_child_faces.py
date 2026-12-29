@@ -286,9 +286,11 @@ def test_an_excluded_childs_sighting_is_for_admins_only(
         assert anon.get(page, follow_redirects=False).status_code == 404, page
         assert viewer.get(page, follow_redirects=False).status_code == 404, page
         assert client.get(page, follow_redirects=False).status_code != 404, page
-    # Any excluded face is kept from visitors by direct link, as a hidden one is.
+    # Any excluded face is kept from visitors by direct link, as a hidden one is. It is
+    # nobody's but an admin's in any case: a face that is not a police face is shown to no one else.
     assert anon.get(f"/event/{blurred}").status_code == 404
-    assert viewer.get(f"/event/{blurred}").status_code == 200
+    assert viewer.get(f"/event/{blurred}").status_code == 404
+    assert client.get(f"/event/{blurred}").status_code == 200
 
 
 @pytest.mark.usefixtures("cameras")

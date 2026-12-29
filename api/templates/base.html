@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ title }} · lechuza</title>
 {# What a search result or a shared link shows under the title. #}
-{% set site_description = "A public demonstration of what a camera with license plate reading and facial recognition logs about the people who pass it in New Orleans." %}
+{% set site_description = "A public log of where cameras in New Orleans saw police and other law enforcement, kept by cameras that read license plates and faces." %}
 <meta name="description" content="{{ site_description }}">
 <meta property="og:site_name" content="lechuza">
 <meta property="og:type" content="website">
@@ -174,15 +174,16 @@
 <header>
   <h1><a href="/">lechuza</a></h1>
   <nav>
-    {# The four pages everyone gets. The timeline narrows to vehicles, faces or police by itself. #}
+    {# The four pages everyone gets. Anyone but an admin is shown the police and other law enforcement
+       only (api/audience.py), so their timeline, map and search hold nothing else. #}
     <a href="/about">about</a>
     <a href="/timeline">timeline</a>
-    <a href="/map" title="{{ 'where a plate, a person or the police were seen, over a period you choose' if signed_in else 'where the police were seen, over a period you choose' }}">map</a>
+    <a href="/map" title="{{ 'where a plate, a person or the police were seen, over a period you choose' if is_admin else 'where the police were seen, over a period you choose' }}">map</a>
     <a href="/stats">stats</a>
     {% if signed_in %}
     <a href="/hits">hot list hits</a>
-    <a href="/plates">plate rules</a>
-    <a href="/identities">identities</a>
+    {% if is_admin %}<a href="/plates">plate rules</a>{% endif %}
+    <a href="/identities" title="{{ 'everyone in the gallery' if is_admin else 'the people tagged police' }}">identities</a>
     {% if is_admin %}<a href="/faces/excluded" title="faces kept off the timeline for quality, and the limits that decide">excluded faces</a>{% endif %}
     <a href="/tags">tags</a>
     {% if is_admin %}<a href="/health" title="how the API, the database and the edge are doing">health</a>{% endif %}
@@ -203,7 +204,7 @@
   </nav>
   {% block header %}{% endblock %}
   <form class="search" method="get" action="/search">
-    <input type="text" name="q" value="{{ query or '' }}" placeholder="plate, name or tag" title="part of a plate (? one character, * any run), or a name or tag" autocomplete="off" spellcheck="false">
+    <input type="text" name="q" value="{{ query or '' }}" placeholder="{{ 'plate, name or tag' if is_admin else 'police plate, name or tag' }}" title="{{ '' if is_admin else 'among the police sightings shown here: ' }}part of a plate (? one character, * any run), or a name or tag" autocomplete="off" spellcheck="false">
     <button type="submit">Search</button>
   </form>
   <div class="who">

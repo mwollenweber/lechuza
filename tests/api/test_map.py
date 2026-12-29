@@ -335,13 +335,20 @@ def test_a_visitors_map_shows_the_police_and_no_plate_or_person(
         assert f'data-subject="{off}" aria-pressed="false" disabled' in page
     assert 'data-subjects="police"' in page
     assert page.count("<option") == 1  # "all faces": no person is offered to look up
-    # An account's page offers all three, plates first, and an account is given what it asks for.
-    for http in (viewer, client):
-        account = http.get("/map").text
-        assert 'data-subjects="plate face police"' in account
-        assert "disabled" not in account.split('id="map-subjects"')[1].split("</div>")[0]
-        assert _map(http, subject="plate")["subject"] == "plate"
-        assert _map(http, subject="face")["total"] == 1
+    # An admin's page offers all three, plates first, and an admin is given what they ask for.
+    admin = client.get("/map").text
+    assert 'data-subjects="plate face police"' in admin
+    assert "disabled" not in admin.split('id="map-subjects"')[1].split("</div>")[0]
+    assert _map(client, subject="plate")["subject"] == "plate"
+    assert _map(client, subject="face")["total"] == 1
+    # Any other account maps the police only: where a plate or a person was is an admin's to ask.
+    account = viewer.get("/map").text
+    assert 'data-subjects="police"' in account
+    assert account.count("<option") == 1
+    for query in ("subject=plate&q=XYZ9876&exact=1", "subject=face"):
+        found = viewer.get(f"/map/sightings?{query}").json()
+        assert (found["subject"], found["total"]) == ("police", 2), query
+        assert "XYZ9876" not in str(found), query
 
 
 def test_a_default_place_is_not_drawn_on_a_visitors_map(

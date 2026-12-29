@@ -288,12 +288,15 @@ def test_a_face_carries_the_verdict_on_its_person(
     page = client.get(f"/event/{face}").text
     assert f'href="/event/{officer}">evidence</a>' in page
     assert 'value="not_police"' in page
-    # Visitors see a plain face until an admin confirms it.
+    # Until an admin confirms it a visitor is shown no face at all: not as police, and
+    # not as the plain face it would otherwise be, which is an admin's alone.
     assert f'id="{face}"' not in anon.get("/timeline?show=all&kind=police").text
     faces_view = anon.get("/timeline?show=all&kind=person").text
-    assert f'id="{face}"' in faces_view
-    assert "police officer" not in faces_view
-    assert "police officer" not in anon.get(f"/event/{face}").text
+    assert f'id="{face}"' not in faces_view
+    assert f'id="{plain}"' not in faces_view
+    for hidden in (face, plain):
+        assert anon.get(f"/event/{hidden}").status_code == 404
+        assert anon.get(f"/img/{hidden}/plate.jpg").status_code == 404
     # A plain face takes no police verdict.
     assert _label(client, plain, "not_police").status_code == 400
 
@@ -315,13 +318,13 @@ def test_a_confirmed_face_shows_its_verdict_until_labeled_otherwise(
     assert "police officer" in faces_view
     assert "judged on the person, not the face" in faces_view
 
-    # Not police: the face stays everywhere it was, without the badge or the tags.
+    # Not police: a plain face again, without the badge or the tags, so a visitor is no
+    # longer shown it; it stays where it was for the admin.
     assert _label(client, face, "not_police").status_code == 303
     assert f'id="{face}"' not in anon.get("/timeline?show=all&kind=police").text
-    faces_view = anon.get("/timeline?show=all&kind=person").text
-    assert f'id="{face}"' in faces_view
-    assert "police officer" not in faces_view
-    assert "police officer" not in anon.get(f"/event/{face}").text
+    assert f'id="{face}"' not in anon.get("/timeline?show=all&kind=person").text
+    assert anon.get(f"/event/{face}").status_code == 404
+    assert f'id="{face}"' in client.get("/timeline?show=all&kind=person").text
     assert "police officer" in client.get(f"/event/{face}").text  # the admin sees what was said
     assert f'id="{face}"' in client.get("/timeline?show=all&kind=police").text
     with sessions() as session:
@@ -636,26 +639,29 @@ def test_every_timeline_narrows_to_plates_faces_or_police_and_to_chosen_cameras(
         page = http.get(f"{path}?show=all{query}").text
         return {event for event in sightings if f'id="{event}"' in page}
 
-    for http in (client, anon):
-        assert listed(http, "") == set(sightings)
-        assert listed(http, "&kind=plate") == {plate, far_plate}
-        assert listed(http, "&kind=person") == {face, far_face}
+    # An admin narrows everything; a visitor narrows the police sightings, all they are shown.
+    for http, shown in ((client, set(sightings)), (anon, {officer, cruiser})):
+        assert listed(http, "") == shown
+        assert listed(http, "&kind=plate") == {plate, far_plate} & shown
+        assert listed(http, "&kind=person") == {face, far_face} & shown
         assert listed(http, "&kind=police") == {officer, cruiser}
         # Links from before the toggle: a vehicle is a plate read or a police vehicle.
-        assert listed(http, "&kind=vehicle") == {plate, far_plate, cruiser}
-        assert listed(http, "&kind=dogs") == set(sightings)  # not a choice: everything
+        assert listed(http, "&kind=vehicle") == {plate, far_plate, cruiser} & shown
+        assert listed(http, "&kind=dogs") == shown  # not a choice: everything
         # The cameras narrow every one of them.
-        assert listed(http, "&cam=back-yard") == {far_plate, far_face, cruiser}
-        assert listed(http, "&cam=front-gate&cam=back-yard") == set(sightings)
+        assert listed(http, "&cam=back-yard") == {far_plate, far_face, cruiser} & shown
+        assert listed(http, "&cam=front-gate&cam=back-yard") == shown
         assert listed(http, "&cam=alley") == set()
-        assert listed(http, "&kind=plate&cam=front-gate") == {plate}
-        assert listed(http, "&kind=person&cam=back-yard") == {far_face}
+        assert listed(http, "&kind=plate&cam=front-gate") == {plate} & shown
+        assert listed(http, "&kind=person&cam=back-yard") == {far_face} & shown
         assert listed(http, "&kind=police&cam=front-gate") == {officer}
         # A camera that is not listed is no narrowing at all.
-        assert listed(http, "&kind=plate&cam=nowhere") == {plate, far_plate}
+        assert listed(http, "&kind=plate&cam=nowhere") == {plate, far_plate} & shown
         # A camera's own page narrows the same way, to its own sightings.
-        assert listed(http, "&kind=plate", "/camera/back-yard") == {far_plate}
-        assert listed(http, "&kind=person&cam=front-gate", "/camera/back-yard") == {far_face}
+        assert listed(http, "&kind=plate", "/camera/back-yard") == {far_plate} & shown
+        assert listed(http, "&kind=person&cam=front-gate", "/camera/back-yard") == (
+            {far_face} & shown
+        )
 
 
 def test_the_filter_card_marks_what_is_chosen_and_every_link_keeps_the_narrowing(

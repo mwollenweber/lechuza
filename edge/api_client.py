@@ -242,6 +242,37 @@ class ApiClient:
         data = response.json()
         return data if isinstance(data, dict) else {}
 
+    def face_hits(self) -> list[dict[str, object]]:
+        """The face hot list alerts the API owes this agent's channels, oldest first.
+
+        Raises:
+            ApiRejectedError: If the API answers with an error status; 404
+                from one that predates face hot list alerts.
+            ApiError: If the request fails or the body holds no ``hits`` list.
+        """
+        path = "/v1/agent/face-hits"
+        try:
+            response = self._client.get(f"{self.base_url}{path}", headers=self._headers)
+        except httpx.HTTPError as exc:
+            msg = f"{path}: {type(exc).__name__}"
+            raise ApiError(msg) from exc
+        if response.status_code >= 300:
+            raise ApiRejectedError(path, response.status_code)
+        try:
+            data = response.json()
+        except ValueError as exc:
+            msg = f"{path}: body is not JSON"
+            raise ApiError(msg) from exc
+        hits = data.get("hits") if isinstance(data, dict) else None
+        if not isinstance(hits, list):
+            msg = f"{path}: no hits list in the response"
+            raise ApiError(msg)
+        return [hit for hit in hits if isinstance(hit, dict)]
+
+    def ack_face_hits(self, event_ids: list[str]) -> None:
+        """Tell the API these face hot list alerts are queued, so it stops offering them."""
+        self._post("/v1/agent/face-hits/ack", {"event_ids": event_ids})
+
     def cameras(self) -> list[dict[str, object]]:
         """The registry's view of this agent's cameras: id, enabled, source, config.
 
@@ -417,6 +448,10 @@ class Uplink(threading.Thread):
             settings the API would send a worker now.
         on_plates: Called after each heartbeat with the UI's hot lists and
             ignore entries.
+        on_face_hits: Called after each heartbeat with the face hot list
+            alerts the API owes (``ApiClient.face_hits``), when there are
+            any. It returns the event ids of those it queued, which are
+            then acknowledged so the API stops offering them.
         health: Returns the health report each heartbeat carries
             (``edge.health_report``), or ``None`` to send none that time.
         heartbeat_s: Seconds between heartbeats.
@@ -437,6 +472,7 @@ class Uplink(threading.Thread):
         on_registry: Callable[[list[dict[str, object]]], None] | None = None,
         on_config: Callable[[str], None] | None = None,
         on_plates: Callable[[dict[str, object]], None] | None = None,
+        on_face_hits: Callable[[list[dict[str, object]]], list[str]] | None = None,
         health: Callable[[], dict[str, object] | None] | None = None,
         heartbeat_s: float = 60.0,
         backoff_max_s: float = 60.0,
@@ -452,6 +488,10 @@ class Uplink(threading.Thread):
         self._on_config = on_config
         self._config_seen = ""
         self._on_plates = on_plates
+        self._on_face_hits = on_face_hits
+        self._face_hits_unknown = False
+        """The API last answered 404: it predates face hot list alerts. Said once in the log;
+        it is still asked at each heartbeat, so the alerts start once it is updated."""
         self._health = health
         self._health_refused_at: float | None = None
         """When an API that predates health reports last refused one."""
@@ -628,3 +668,45 @@ class Uplink(threading.Thread):
                 log.warning("plate rules fetch failed", extra={"error": str(exc)})
             except Exception:  # pylint: disable=broad-exception-caught
                 log.exception("applying plate rules failed")
+        if self._on_face_hits is not None:
+            self._poll_face_hits(self._on_face_hits)
+
+    def _poll_face_hits(self, queue: Callable[[list[dict[str, object]]], list[str]]) -> None:
+        """Fetch the face hot list alerts owed, queue them, and acknowledge what was queued.
+
+        An alert whose acknowledgement fails is offered again at the next
+        heartbeat; ``queue`` sends each event's alert once and still returns
+        its id, so it is acknowledged then.
+        """
+        try:
+            hits = self.client.face_hits()
+        except ApiRejectedError as exc:
+            if exc.status == 404:
+                # An API from before face hot list alerts: nothing to fetch until it is updated.
+                if not self._face_hits_unknown:
+                    log.info("the API has no face hot list alerts yet; asking at each heartbeat")
+                self._face_hits_unknown = True
+            else:
+                log.warning("face hot list hits fetch failed", extra={"error": str(exc)})
+            return
+        except ApiError as exc:
+            log.warning("face hot list hits fetch failed", extra={"error": str(exc)})
+            return
+        self._face_hits_unknown = False
+        if not hits:
+            return
+        try:
+            queued = queue(hits)
+        except Exception:  # pylint: disable=broad-exception-caught
+            # A hit of the wrong shape must not kill the uplink thread.
+            log.exception("queueing face hot list alerts failed")
+            return
+        if not queued:
+            return
+        try:
+            self.client.ack_face_hits(queued)
+        except ApiError as exc:
+            log.warning(
+                "face hot list alerts not acknowledged; the API offers them again",
+                extra={"error": str(exc), "alerts": len(queued)},
+            )

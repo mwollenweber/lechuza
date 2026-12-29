@@ -3,14 +3,14 @@
 {% from "_tags.html" import chips, editor %}
 {% from "_pick.html" import same_person %}
 {% block main %}
-<h2>{{ identity.label }}{% if identity.nicknames %} <span class="stat">“{{ identity.nicknames }}”</span>{% endif %} <span class="stat">{% if signed_in and identity.hidden %}· <span class="badge wrong">hidden</span> {% endif %}· {{ identity.kind }} · {{ sightings | length }} sighting{{ '' if sightings | length == 1 else 's' }} · {{ identity.embeddings | length }} exemplar{{ '' if identity.embeddings | length == 1 else 's' }}{% if identity.expires_at %} · expires {{ identity.expires_at | local('%Y-%m-%d') }} unless named{% endif %}</span>{% if signed_in and not identity.hidden %}<a class="tile-link" href="/map?subject=face&identity={{ identity.id }}&days=30">on the map</a>{% endif %}</h2>
+<h2>{{ identity.label }}{% if identity.nicknames %} <span class="stat">“{{ identity.nicknames }}”</span>{% endif %} <span class="stat">{% if signed_in and identity.hidden %}· <span class="badge wrong">hidden</span> {% endif %}· {{ identity.kind }} · {{ sightings | length }} sighting{{ '' if sightings | length == 1 else 's' }} · {{ identity.embeddings | length }} exemplar{{ '' if identity.embeddings | length == 1 else 's' }}{% if identity.expires_at and not identity.hotlist %} · expires {{ identity.expires_at | local('%Y-%m-%d') }} unless named{% elif identity.expires_at and is_admin %} · kept while on a hot list{% endif %}</span>{% if is_admin and identity.hotlist %} <span class="badge hit" title="on this face hot list">hot list: {{ identity.hotlist }}</span>{% endif %}{% if is_admin and not identity.hidden %}<a class="tile-link" href="/map?subject=face&identity={{ identity.id }}&days=30">on the map</a>{% endif %}</h2>
 <section class="card">
-  {# The profile (job, phone, email, consent note, notes) is for accounts. A
-     visitor gets the name and nicknames in the heading above and nothing else
-     about the person: the fields are left out of the page, not just disabled. #}
-  {% if signed_in %}
+  {# The profile (job, phone, email, consent note, notes, hot list) is for admins.
+     Anyone else gets the name and nicknames in the heading above and nothing
+     else about the person: the fields are left out of the page, not just disabled. #}
+  {% if is_admin %}
   <form method="post" action="/identity/{{ identity.id }}" enctype="multipart/form-data" class="onboard" style="max-width:none">
-    <fieldset {{ '' if is_admin else 'disabled' }} style="display:contents">
+    <fieldset style="display:contents">
     <fieldset>
       <legend>Profile</legend>
       <div class="row">
@@ -24,6 +24,7 @@
         <label>Email <input type="text" name="email" value="{{ identity.email }}" placeholder="optional"></label>
       </div>
       <label>Consent note <input type="text" name="consent_note" value="{{ identity.consent_note }}" placeholder="how consent was given"></label>
+      <label>Face hot list <input type="text" name="hotlist" value="{{ identity.hotlist }}" maxlength="64" placeholder="none"><small>name a list to have every sighting of this person listed under <a href="/hits">hot list hits</a>, for admins only, and an alert sent when a camera next matches them; an unnamed person does not expire while on a list; empty takes them off</small></label>
     </fieldset>
     <fieldset>
       <legend>Notes</legend>
@@ -65,7 +66,7 @@
   <table>
     <tr><th>source</th><th>model</th><th>added</th><th>expires</th><th></th></tr>
     {% for e in identity.embeddings %}
-    <tr><td>{{ e.source }}{% if e.source_key %} <span class="stat">{{ e.source_key.rsplit('/', 1)[-1] }}</span>{% endif %}</td><td>{{ e.model_version }}</td><td>{{ e.created_at | local('%Y-%m-%d %H:%M %Z') }}</td><td>{{ e.expires_at | local('%Y-%m-%d') if e.expires_at else 'never' }}</td>
+    <tr><td>{{ e.source }}{% if e.source_key %} <span class="stat">{{ e.source_key.rsplit('/', 1)[-1] }}</span>{% endif %}</td><td>{{ e.model_version }}</td><td>{{ e.created_at | local('%Y-%m-%d %H:%M %Z') }}</td><td>{% if e.expires_at and identity.expires_at and identity.hotlist %}{{ 'not while on a hot list' if is_admin else '' }}{% else %}{{ e.expires_at | local('%Y-%m-%d') if e.expires_at else 'never' }}{% endif %}</td>
     <td>{% if is_admin %}<form method="post" action="/embedding/{{ e.id }}/delete" style="display:inline" data-confirm="Remove this exemplar?"><button class="bad" type="submit" title="bad example">Delete</button></form>{% endif %}</td></tr>
     {% endfor %}
   </table>

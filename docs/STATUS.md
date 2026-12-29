@@ -1,6 +1,6 @@
 # Project status
 
-Written 2026-11-05 and last updated 2026-12-07 so work can resume later.
+Written 2026-11-05 and last updated 2026-12-28 so work can resume later.
 Everything below is committed; `git log` has the detail. "Where the code
 is" lists PRs one by one only up to 2026-11-09; later ones are summed up
 at its end.
@@ -212,7 +212,9 @@ at its end.
   consent note, notes, exemplars, timeline, delete. A visitor who is not
   signed in sees the name and nicknames only: job, phone, email, consent
   note and notes are left out of the identity page, the identities list
-  and the tag page (since 2026-11-12).
+  and the tag page (since 2026-11-12). Since 2026-12-27 the same goes for
+  a `user` account, and neither is shown anyone but the people tagged
+  `police`.
 - **Hiding faces** (migration 0008, `face_match.hidden` and
   `identity.hidden`): Hide on a face card (timeline, camera timeline,
   sighting page) hides the person when the face is attached, so every
@@ -232,7 +234,14 @@ at its end.
   merge, and `purge-lechuza.sh` clears them.
 - **Accounts**: anyone views, except hot lists and whatever is hidden
   (a 404 for visitors by direct link too, since 2026-11-10); admins
-  change anything; signed-in users view only for now. Failed sign-ins are limited per
+  change anything; signed-in users view only for now. Since 2026-12-27
+  the pages track law enforcement: a visitor is shown the police at work
+  and nothing else, a `user` also the police sightings kept off the
+  public pages and the plate hot list hits, and an admin everything,
+  with a face hot list (migration 0031, `identity.hotlist`) whose hits
+  only admins see (`api/audience.py`, `docs/DECISIONS.md` 2026-12-27).
+  Since 2026-12-28 a worker match to someone on a face hot list sends an
+  alert through the camera's edge (migration 0032, `api/facealerts.py`). Failed sign-ins are limited per
   username and per address (`api/throttle.py`). `/login`, `/account`,
   `/users`, and `python -m api.users` for shell management. The `admin` account was
   created from `LECHUZA_ADMIN_PASSWORD` on 2026-11-06.

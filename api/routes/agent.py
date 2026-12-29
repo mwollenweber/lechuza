@@ -17,10 +17,11 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from api import edgeconf, queries
+from api import edgeconf, facealerts, queries
 from api import police as police_rules
 from api.auth import current_agent, get_session
 from api.edgeconf import EdgeSecrets, EdgeSecretsError
+from api.facealerts import FaceHits, FaceHitsAck, FaceHitsAcked
 from api.jobs import JobQueue, NullQueue
 from api.models import Agent, Camera, Event, FaceMatch, HotlistHit, PlateRead, PoliceMatch
 from api.nest import NestNotReadyError, NestStore, NestStoreError
@@ -269,6 +270,36 @@ def plates(
     return PlateListsOut(
         hotlists=[HotlistOut(name=n, plates=p, note=note) for n, p, note in hotlists], ignore=ignore
     )
+
+
+@router.get("/face-hits", response_model=FaceHits)
+def face_hits(
+    session: Session = Depends(get_session),  # noqa: B008
+    agent: Agent = Depends(current_agent),  # noqa: B008
+) -> FaceHits:
+    """The face hot list alerts this agent is to send (``api.facealerts.pending``).
+
+    For sightings from its own cameras that the worker matched to a person on
+    a face hot list. Each is offered at every heartbeat until the agent
+    acknowledges it or it is an hour old. It names the person and the list,
+    which the pages show to admins only: the agent sends it through its
+    alert channels.
+    """
+    return FaceHits(hits=facealerts.pending(session, agent.id, datetime.now(tz=UTC)))
+
+
+@router.post("/face-hits/ack", response_model=FaceHitsAcked)
+def face_hits_ack(
+    body: FaceHitsAck,
+    session: Session = Depends(get_session),  # noqa: B008
+    agent: Agent = Depends(current_agent),  # noqa: B008
+) -> FaceHitsAcked:
+    """Mark face hot list alerts sent: the agent has queued them on its channels.
+
+    Only alerts for sightings from the agent's own cameras are marked.
+    """
+    marked = facealerts.acknowledge(session, agent.id, body.event_ids, datetime.now(tz=UTC))
+    return FaceHitsAcked(acknowledged=marked)
 
 
 @router.post("/uploads", response_model=UploadOut)

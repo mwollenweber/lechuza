@@ -6,7 +6,7 @@ import uuid
 
 import httpx
 
-from tests.api.helpers import seen
+from tests.api.helpers import police_plate, seen
 from tests.api.test_agent_api import CAMERAS, EVENT
 from tests.api.test_faces import _person_event
 from tests.api.test_plate_rules import _post
@@ -82,6 +82,7 @@ def test_a_visitor_searches_only_the_last_30_days(
     client: httpx.Client, anon: httpx.Client, agent_headers: dict[str, str]
 ) -> None:
     client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    police_plate(client, "QRS4567")  # a visitor's search finds police sightings only
     recent = seen(client, agent_headers, 2, plate="QRS4567")
     old = seen(client, agent_headers, 45, plate="QRS4567")
 
