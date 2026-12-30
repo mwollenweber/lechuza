@@ -238,9 +238,14 @@ def _report(load: float) -> dict[str, object]:
     return {"status": "ok", "host": {**host, "memory_available_mb": 6000}}
 
 
-def _poll(client: httpx.Client, headers: dict[str, str], load: float) -> set[str]:
-    """One heartbeat and camera poll, as a worker makes them; the ids it is to run."""
-    beat = {"cameras": [], "health": _report(load)}
+def _poll(client: httpx.Client, headers: dict[str, str], load: float, **host: object) -> set[str]:
+    """One heartbeat and camera poll, as a worker makes them; the ids it is to run.
+
+    ``host`` adds to or overrides the report's host, for its disk.
+    """
+    report = _report(load)
+    report["host"] = {**report["host"], **host}  # type: ignore[dict-item]
+    beat = {"cameras": [], "health": report}
     assert client.post("/v1/agent/heartbeat", json=beat, headers=headers).is_success
     listed = client.get("/v1/agent/cameras", headers=headers).json()["cameras"]
     return {row["id"] for row in listed if row["enabled"]}
@@ -423,3 +428,53 @@ def test_workers_that_report_the_same_name_are_told_apart(
         assert f'<a href="#agent-{worker_id}">{worker_id}</a>' in text
         assert f"<h2>Edge {worker_id} <span" in text
     assert "edge is at" not in text
+
+
+def test_low_disk_is_ten_percent_or_two_gigabytes() -> None:
+    assert health.disk_low(5.1, 58.9)
+    assert not health.disk_low(6.0, 58.9)
+    # A small disk is low under 2 GB, whatever share that is.
+    assert health.disk_low(1.9, 8.0)
+    assert not health.disk_low(2.0, 8.0)
+    # A large disk is low under 20 GB, not under a tenth of it.
+    assert not health.disk_low(90.0, 1000.0)
+    assert health.disk_low(19.9, 1000.0)
+    assert health.disk_low(1.5, None)
+    assert not health.disk_low(None, 500.0)
+
+
+def test_a_worker_low_on_disk_is_unhealthy_and_shows_its_free_disk(
+    app: FastAPI, client: httpx.Client
+) -> None:
+    _no_workers(app)
+    only = _worker(app, "worker-a")
+    client.post("/cameras/new", data={**STREAM, "id": "street-0"})
+    assert _poll(client, only, 1.0, disk_total_gb=58.9, disk_free_gb=5.1)
+
+    text = client.get("/health").text
+    assert "Edge workers: not healthy" in text
+    assert (
+        "<li>worker-a has 5.1 GB of 59 GB disk free; when it fills, sightings are lost. "
+        "Free space on its computer</li>"
+    ) in text
+    assert '<span class="badge wrong">low on disk</span>' in text
+    row = text.split('id="workers"')[1].split("</table>")[0].split("<tr>")[2]
+    assert '<td class="num bad">5.1 GB <span class="stat">of 59</span></td>' in row
+    # Another worker would not free its disk, so none is offered.
+    assert PROVISION not in text
+    assert '<a href="/edge">manage workers</a>' in text
+    # Its own section marks the figure too.
+    assert '<div class="n bad">5.1 GB</div><div class="k">disk free of 59 GB</div>' in text
+
+    # Overloaded as well: another worker would help with that, so one is offered.
+    _poll(client, only, 3.9, disk_total_gb=58.9, disk_free_gb=5.1)
+    text = client.get("/health").text
+    assert '<span class="badge not_a_plate">overloaded</span>' in text
+    assert PROVISION in text
+
+    # Space freed: healthy, and the column still says how much there is.
+    _poll(client, only, 1.0, disk_total_gb=58.9, disk_free_gb=17.0)
+    text = client.get("/health").text
+    assert "Edge workers: healthy" in text
+    assert "disk free;" not in text
+    assert '<td class="num ">17.0 GB <span class="stat">of 59</span></td>' in text
