@@ -88,6 +88,7 @@ from edge.police import (
     default_text_backend,
 )
 from edge.remote import keep as keep_values
+from edge.retention import Purger
 from edge.thumbnail import ThumbnailWriter
 from edge.turns import CameraTurns, InferenceTurns
 from edge.watchdog import HEALTH_FILE, Activity, HealthReport, Watchdog, write_health
@@ -1298,6 +1299,8 @@ class Agent:
             self._runners[camera.id] = self._make_runner(camera)
         self.metrics: MetricsServer | None = None
         self.watchdog: Watchdog | None = None
+        self.purger = Purger(event_roots(config.agent.data_dir), on_removed=self.spool.forget)
+        """Deletes events past their retention, so the disk does not fill."""
         self.failure: str | None = None
         """Why the watchdog asked the agent to exit; ``None`` while healthy."""
         self._stop = threading.Event()
@@ -1781,6 +1784,7 @@ class Agent:
             self._restore_registry()
             self.spool.scan()
             self.uplink.start()
+        self.purger.start()
         for runner in self.runners:
             if not runner.is_alive():
                 runner.start()
@@ -1836,4 +1840,6 @@ class Agent:
             self.metrics.stop()
         if self.uplink is not None and self.uplink.is_alive():
             self.uplink.stop()
+        if self.purger.is_alive():
+            self.purger.stop()
         log.info("agent stopped")

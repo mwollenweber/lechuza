@@ -8,6 +8,7 @@ API key is read from an environment variable named in the config.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -408,8 +409,19 @@ class EventSpool:
             return self._queue[0] if self._queue else None
 
     def done(self, directory: Path) -> None:
-        """Mark a directory sent and drop it from the queue."""
-        (directory / SENT_MARKER).write_text(time.strftime("%Y-%m-%dT%H:%M:%S"))
+        """Mark a directory sent and drop it from the queue.
+
+        The directory may be gone: the purger can delete it while it is being sent.
+        """
+        with contextlib.suppress(FileNotFoundError):
+            (directory / SENT_MARKER).write_text(time.strftime("%Y-%m-%dT%H:%M:%S"))
+        with self._lock:
+            self._known.discard(directory)
+            if directory in self._queue:
+                self._queue.remove(directory)
+
+    def forget(self, directory: Path) -> None:
+        """Drop a directory that no longer exists (purged) without sending it."""
         with self._lock:
             self._known.discard(directory)
             if directory in self._queue:
