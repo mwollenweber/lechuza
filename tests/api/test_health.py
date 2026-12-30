@@ -436,6 +436,9 @@ def test_low_disk_is_ten_percent_or_two_gigabytes() -> None:
     # A small disk is low under 2 GB, whatever share that is.
     assert health.disk_low(1.9, 8.0)
     assert not health.disk_low(2.0, 8.0)
+    # A large disk is low under 20 GB, not under a tenth of it.
+    assert not health.disk_low(90.0, 1000.0)
+    assert health.disk_low(19.9, 1000.0)
     assert health.disk_low(1.5, None)
     assert not health.disk_low(None, 500.0)
 
@@ -450,7 +453,10 @@ def test_a_worker_low_on_disk_is_unhealthy_and_shows_its_free_disk(
 
     text = client.get("/health").text
     assert "Edge workers: not healthy" in text
-    assert "<li>worker-a has 5.1 GB of 59 GB disk free; when it fills, sightings are lost." in text
+    assert (
+        "<li>worker-a has 5.1 GB of 59 GB disk free; when it fills, sightings are lost. "
+        "Free space on its computer</li>"
+    ) in text
     assert '<span class="badge wrong">low on disk</span>' in text
     row = text.split('id="workers"')[1].split("</table>")[0].split("<tr>")[2]
     assert '<td class="num bad">5.1 GB <span class="stat">of 59</span></td>' in row

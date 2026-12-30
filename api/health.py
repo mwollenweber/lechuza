@@ -76,6 +76,9 @@ LOW_MEMORY_SHARE = 0.1
 LOW_DISK_SHARE = 0.1
 """Share of a worker's disk left free below which it is low on disk."""
 
+LOW_DISK_SHARE_MAX_GB = 20.0
+"""The most that share comes to: a large disk with this much free is not nearly full."""
+
 LOW_DISK_GB = 2.0
 """Free disk below which a worker is low on disk, however large the disk: about
 what one image rebuild takes. A full disk stops it writing sightings."""
@@ -502,12 +505,14 @@ def memory_percent(host: HostHealthIn) -> float | None:
 def disk_low(free_gb: float | None, total_gb: float | None) -> bool:
     """Whether a worker's disk is nearly full.
 
-    It is when less than ``LOW_DISK_SHARE`` of it, or less than ``LOW_DISK_GB``,
-    is free; ``False`` when its host does not say how much is free.
+    It is when less than ``LOW_DISK_SHARE`` of it (at most
+    ``LOW_DISK_SHARE_MAX_GB``), or less than ``LOW_DISK_GB``, is free; ``False``
+    when its host does not say how much is free.
     """
     if free_gb is None:
         return False
-    return free_gb < max(LOW_DISK_GB, LOW_DISK_SHARE * (total_gb or 0.0))
+    share = min(LOW_DISK_SHARE_MAX_GB, LOW_DISK_SHARE * (total_gb or 0.0))
+    return free_gb < max(LOW_DISK_GB, share)
 
 
 @dataclass(frozen=True)
@@ -637,7 +642,7 @@ def _disk_problem(name: str, free_gb: float | None, total_gb: float | None) -> s
     of = f" of {total_gb:.0f} GB" if total_gb else ""
     return (
         f"{name} has {free_gb:.1f} GB{of} disk free; when it fills, "
-        "sightings are lost. Free space on its computer: another worker will not help"
+        "sightings are lost. Free space on its computer"
     )
 
 
