@@ -73,6 +73,13 @@ OVERLOADED_PERCENT = 90.0
 LOW_MEMORY_SHARE = 0.1
 """Share of a worker's memory left free below which it is overloaded."""
 
+LOW_DISK_SHARE = 0.1
+"""Share of a worker's disk left free below which it is low on disk."""
+
+LOW_DISK_GB = 2.0
+"""Free disk below which a worker is low on disk, however large the disk: about
+what one image rebuild takes. A full disk stops it writing sightings."""
+
 NO_ROUTE = "(no route)"
 """Filed under this: a request refused before it reached a route, or a path no route serves."""
 
@@ -492,6 +499,17 @@ def memory_percent(host: HostHealthIn) -> float | None:
     return 100.0 * (1 - host.memory_available_mb / host.memory_total_mb)
 
 
+def disk_low(free_gb: float | None, total_gb: float | None) -> bool:
+    """Whether a worker's disk is nearly full.
+
+    It is when less than ``LOW_DISK_SHARE`` of it, or less than ``LOW_DISK_GB``,
+    is free; ``False`` when its host does not say how much is free.
+    """
+    if free_gb is None:
+        return False
+    return free_gb < max(LOW_DISK_GB, LOW_DISK_SHARE * (total_gb or 0.0))
+
+
 @dataclass(frozen=True)
 class WorkerCamera:
     """An enabled camera, as a worker holds it."""
@@ -508,13 +526,19 @@ class Worker:
 
     agent: AgentHealth
     state: str
-    """``healthy``, ``overloaded``, ``failing``, ``stopped``, or ``not started`` for
-    a worker that was added and has never reported."""
+    """``healthy``, ``overloaded``, ``low on disk``, ``failing``, ``stopped``, or
+    ``not started`` for a worker that was added and has never reported."""
     problems: list[str]
     """Why it is not healthy, as sentences about it; empty when it is."""
+    disk_problem: str | None
+    """The one of ``problems`` that says its disk is nearly full: another worker
+    does not mend it."""
     load_percent: float | None
     """``load_percent`` of its last report; ``None`` with none, or one too old to go by."""
     memory_percent: float | None
+    disk_free_gb: float | None
+    """Free space on the disk holding its sightings, from the same report as the load."""
+    disk_total_gb: float | None
     cameras: list[WorkerCamera]
     """The enabled cameras it holds: those pinned to it, and its share of the rest."""
 
@@ -527,6 +551,11 @@ class Worker:
     def healthy(self) -> bool:
         """Running, with nothing wrong."""
         return self.state == "healthy"
+
+    @property
+    def disk_low(self) -> bool:
+        """Its disk is nearly full (``disk_low``)."""
+        return disk_low(self.disk_free_gb, self.disk_total_gb)
 
     @property
     def busy(self) -> bool:
@@ -551,8 +580,14 @@ class Fleet:
 
     @property
     def healthy(self) -> bool:
-        """Nothing is wrong: the page then offers no new worker."""
+        """Nothing is wrong."""
         return not self.problems
+
+    @property
+    def offer_worker(self) -> bool:
+        """Something is wrong that another worker could mend: not only a nearly full disk."""
+        disk = {w.disk_problem for w in self.workers if w.disk_problem}
+        return any(p not in disk for p in self.problems)
 
     @property
     def running(self) -> list[Worker]:
@@ -595,8 +630,19 @@ def count(number: int, noun: str) -> str:
     return f"{number} {noun}{'' if number == 1 else 's'}"
 
 
+def _disk_problem(name: str, free_gb: float | None, total_gb: float | None) -> str | None:
+    """What to say of a worker whose disk is nearly full; ``None`` when it is not."""
+    if free_gb is None or not disk_low(free_gb, total_gb):
+        return None
+    of = f" of {total_gb:.0f} GB" if total_gb else ""
+    return (
+        f"{name} has {free_gb:.1f} GB{of} disk free; when it fills, "
+        "sightings are lost. Free space on its computer: another worker will not help"
+    )
+
+
 def worker(agent: AgentHealth, cameras: list[WorkerCamera], now: datetime) -> Worker:
-    """One worker's verdict: not started, stopped, failing or overloaded, else healthy.
+    """One worker's verdict: not started, stopped, failing, overloaded or low on disk, else healthy.
 
     The first of those that applies is its state; ``problems`` lists every reason.
     """
@@ -604,7 +650,10 @@ def worker(agent: AgentHealth, cameras: list[WorkerCamera], now: datetime) -> Wo
     report = agent.report if not agent.report_late else None
     load = load_percent(report.host) if report else None
     memory = memory_percent(report.host) if report else None
+    disk_free = report.host.disk_free_gb if report else None
+    disk_total = report.host.disk_total_gb if report else None
     problems: list[str] = []
+    disk_problem: str | None = None
     if agent.last_seen_at is None:
         state = "not started"
         if cameras:
@@ -618,7 +667,7 @@ def worker(agent: AgentHealth, cameras: list[WorkerCamera], now: datetime) -> Wo
         state = "stopped"
         quiet = duration((now - agent.last_seen_at).total_seconds())
         problems.append(f"{name} has not reported for {quiet}")
-        load = memory = None
+        load = memory = disk_free = disk_total = None
     else:
         if report and report.status == "failing":
             why = f": {report.problems[0]}" if report.problems else ""
@@ -627,18 +676,26 @@ def worker(agent: AgentHealth, cameras: list[WorkerCamera], now: datetime) -> Wo
             problems.append(f"{name} is at {load:.0f}% load")
         if memory is not None and memory > 100.0 * (1 - LOW_MEMORY_SHARE):
             problems.append(f"{name} has {100 - memory:.0f}% of its memory free")
+        disk_problem = _disk_problem(name, disk_free, disk_total)
+        if disk_problem:
+            problems.append(disk_problem)
         if not problems:
             state = "healthy"
         elif report and report.status == "failing":
             state = "failing"
+        elif problems == [disk_problem]:
+            state = "low on disk"
         else:
             state = "overloaded"
     return Worker(
         agent=agent,
         state=state,
         problems=problems,
+        disk_problem=disk_problem,
         load_percent=load,
         memory_percent=memory,
+        disk_free_gb=disk_free,
+        disk_total_gb=disk_total,
         cameras=cameras,
     )
 
@@ -680,7 +737,7 @@ def fleet(session: Session, agents: list[AgentHealth], *, now: datetime | None =
     A worker is running while it has been heard from within ``LIVE_S``
     seconds, the rule that shares the cameras out (``queries.cameras_for``).
     The workers are healthy when at least one is running, none has stopped,
-    is failing its self-check or is overloaded, and no enabled camera is
+    is failing its self-check, is overloaded or is low on disk, and no enabled camera is
     waiting for a worker. A worker that was added and has not started yet
     is a problem only when cameras are pinned to it, since nothing reads them.
 

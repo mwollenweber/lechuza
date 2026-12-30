@@ -87,6 +87,7 @@ def health_page(
         fleet=fleet,
         busy_percent=health.BUSY_PERCENT,
         overloaded_percent=health.OVERLOADED_PERCENT,
+        disk_low=health.disk_low,
         live_min=int(edgeconf.LIVE_S // 60),
         lights=lights,
         bucket_ready=bucket_ready,
