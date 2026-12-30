@@ -7,7 +7,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from edge.api_client import EventSpool
+from edge.api_client import ApiClient, EventSpool, Uplink
 from edge.retention import Purger, purge_expired
 
 PAST = "2000-01-01T00:00:00+00:00"
@@ -58,6 +58,41 @@ def test_purged_event_leaves_the_send_queue(tmp_path: Path) -> None:
     assert spool.pending() == 1
     assert spool.next() == new
     assert not old.exists()
+
+
+def test_an_event_purged_while_it_is_sent_does_not_end_the_uplink(tmp_path: Path) -> None:
+    root = tmp_path / "alpr"
+    old = _event(root, "01a1a83b-512b-7635-a7f7-ff282a5c8a15", PAST)
+    new = _event(root, "01a1a83b-512b-7635-a7f7-ff282a5c8a16", FUTURE)
+    spool = EventSpool(root)
+    spool.scan()
+
+    class PurgedMidSend(ApiClient):
+        """Accepts every event, and purges just before each send returns."""
+
+        def __init__(self) -> None:  # pylint: disable=super-init-not-called
+            pass
+
+        def heartbeat(self, *_args: object, **_kwargs: object) -> dict[str, object]:
+            return {}
+
+        def send_event(self, directory: Path) -> str:
+            purge_expired([root], on_removed=spool.forget)
+            return directory.name
+
+    uplink = Uplink(PurgedMidSend(), spool, {}, list)
+    uplink.start()
+    deadline = time.monotonic() + 5
+    while uplink.stats().sent < 2 and uplink.is_alive() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    alive = uplink.is_alive()
+    uplink.stop(timeout=5)
+
+    assert alive
+    assert uplink.stats().sent == 2
+    assert spool.pending() == 0
+    assert not old.exists()
+    assert (new / ".sent").exists()
 
 
 def test_purger_runs_at_start_and_stops(tmp_path: Path) -> None:
