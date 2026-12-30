@@ -415,6 +415,13 @@ class EventSpool:
             if directory in self._queue:
                 self._queue.remove(directory)
 
+    def forget(self, directory: Path) -> None:
+        """Drop a directory that no longer exists (purged) without sending it."""
+        with self._lock:
+            self._known.discard(directory)
+            if directory in self._queue:
+                self._queue.remove(directory)
+
     def defer(self, directory: Path) -> None:
         """Move a failed directory to the back of the queue."""
         with self._lock:

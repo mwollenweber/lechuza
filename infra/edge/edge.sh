@@ -203,12 +203,21 @@ cmd_setup() {
 
   if [ $build -eq 1 ]; then
     say "build $LOCAL_IMAGE from $(git -C "$repo" rev-parse --short HEAD 2>/dev/null || echo "$repo")"
-    if docker image inspect "$LOCAL_IMAGE" >/dev/null 2>&1; then
+    # Build under a tag of its own and move the tags only once it succeeds: a
+    # failed build (a full disk) must leave both the running image and the
+    # previous one as they were, so a retry does not lose the way back.
+    building=lechuza-edge:building
+    docker build --build-arg GIT_SHA="$(git -C "$repo" rev-parse --short HEAD 2>/dev/null || true)" \
+      -f "$repo/edge/Dockerfile" -t "$building" "$repo" ||
+      die "build failed; $LOCAL_IMAGE and lechuza-edge:previous are unchanged, the edge was not touched"
+    new_id="$(docker image inspect -f '{{.Id}}' "$building")"
+    old_id="$(docker image inspect -f '{{.Id}}' "$LOCAL_IMAGE" 2>/dev/null || true)"
+    if [ -n "$old_id" ] && [ "$old_id" != "$new_id" ]; then
       docker tag "$LOCAL_IMAGE" lechuza-edge:previous
       echo "  the current image is kept as lechuza-edge:previous"
     fi
-    docker build --build-arg GIT_SHA="$(git -C "$repo" rev-parse --short HEAD 2>/dev/null || true)" \
-      -f "$repo/edge/Dockerfile" -t "$LOCAL_IMAGE" "$repo"
+    docker tag "$building" "$LOCAL_IMAGE"
+    docker rmi "$building" >/dev/null
     if [ "$(val EDGE_IMAGE "$dir/.env")" != "$LOCAL_IMAGE" ]; then
       cp -p "$dir/.env" "$dir/.env.bak-$(stamp)"
       set_env EDGE_IMAGE "$LOCAL_IMAGE" "$dir/.env"

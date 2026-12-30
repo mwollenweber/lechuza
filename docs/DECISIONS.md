@@ -3124,3 +3124,32 @@ alert was owed when they came back. The owner chose to keep them.
   kept. To an admin the person's page says "kept while on a hot list" in
   place of the date. Anyone else who may open the page is shown no date:
   the list is not theirs to know of.
+
+## 2026-12-29 A running edge deletes its expired events itself
+
+`edge purge` was the only thing that deleted local events past their
+`retention_days`, and no site ran it. The front gate box had kept every
+event since 2026-11-09; its Docker disk filled (37 GB of face and plate
+events, most of them from one busy street camera), the agent could no
+longer write events, thumbnails or its health file, and it restarted itself
+over the write errors while events were lost.
+
+- **The agent purges at start and every hour** (`edge.retention.Purger`),
+  with the same rule as `edge purge`: an event whose `expires_at` has
+  passed is deleted, whether or not it reached the API. A record that
+  cannot be read is kept.
+- **A purged event leaves the send queue** (`EventSpool.forget`). Left
+  there, the uplink would retry the missing directory for ever, and its
+  backoff would hold back every other event.
+- **An `expires_at` without a time zone is read as UTC.** `edge purge`
+  stopped with a TypeError on one before.
+
+`infra/edge/edge.sh setup --build` now builds under `lechuza-edge:building`
+and moves `lechuza-edge:local` and `lechuza-edge:previous` only once the
+build has succeeded. Before, it tagged the running image as `previous`
+first, so a failed build followed by a retry left `previous` the same as
+`local` and the way back was lost. A rebuild of the same image no longer
+moves `previous` either.
+
+Not done: nothing watches free disk space. A camera busy enough to fill the
+disk inside its `retention_days` still fills it.

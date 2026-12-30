@@ -171,8 +171,9 @@ picks those rules up with the next heartbeat too, and `/plates` lists
 them with undo.
 The edge keeps every event under `var/edge/<alpr|faces|police>/<camera>/<event>/` as
 well; `uv run edge backfill` sends anything the API has not received
-(for example events recorded before the API existed), and `uv run edge
-purge` deletes local files past each camera's `retention_days`. The API's
+(for example events recorded before the API existed). A running edge
+deletes local files past each camera's `retention_days` at start and every
+hour after; `uv run edge purge` does it once by hand. The API's
 retention job is `python -m api.retention` (the nightly task on AWS).
 
 ### Onboarding a Google Nest camera

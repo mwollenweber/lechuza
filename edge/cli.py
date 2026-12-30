@@ -24,12 +24,10 @@ import argparse
 import json
 import logging
 import os
-import shutil
 import signal
 import sys
 import threading
 import time
-from datetime import UTC, datetime
 from pathlib import Path
 from types import FrameType
 
@@ -51,6 +49,7 @@ from edge.config import (
 )
 from edge.logsetup import configure_logging
 from edge.models import fetch_model, needed_models
+from edge.retention import purge_expired
 from edge.watchdog import HEALTH_FILE, read_health
 from vision.appearance import ModelFileError
 
@@ -376,22 +375,7 @@ def _purge(args: argparse.Namespace) -> int:
     config = _load(args)
     if config is None:
         return 2
-    now = datetime.now(tz=UTC)
-    removed = 0
-    records = [
-        record
-        for root in event_roots(config.agent.data_dir)
-        if root.is_dir()
-        for record in root.glob("*/*/event.json")
-    ]
-    for record_path in sorted(records):
-        try:
-            expires = datetime.fromisoformat(str(json.loads(record_path.read_text())["expires_at"]))
-        except OSError, ValueError, KeyError, TypeError:
-            continue
-        if expires <= now:
-            shutil.rmtree(record_path.parent, ignore_errors=True)
-            removed += 1
+    removed = purge_expired(event_roots(config.agent.data_dir))
     print(f"removed {removed} expired events", file=sys.stderr)  # noqa: T201
     return 0
 
