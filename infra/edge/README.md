@@ -92,6 +92,9 @@ to S3 through presigned URLs.
    The other commands, also in that directory:
    - `./edge.sh restart` recreates the container, so a change to `.env`
      takes effect.
+   - `./edge.sh clean` frees disk: it deletes untagged images and the
+     Docker build cache, other projects' included. Sightings, running
+     containers and `lechuza-edge:previous` stay.
    - `./edge.sh stop` stops it; it stays stopped across reboots until
      `./edge.sh start`. Stopping can take up to 45 s
      (`stop_grace_period`): the agent first lets each camera queue its
@@ -146,12 +149,31 @@ from a checkout with `infra/edge/edge.sh setup <dir> --build`: it builds
 `.env` (backing `.env` up first). `pull.env` is not needed. To update,
 pull the checkout, run the same command again, then `./edge.sh restart`
 in the site directory. To go back, `docker tag lechuza-edge:previous
-lechuza-edge:local` and restart.
+lechuza-edge:local` and restart. Each build also deletes the images and
+build cache that older builds left behind, except the last day's cache.
 
 Moving to ECR later means changing `EDGE_IMAGE` and running `./update.sh`;
 the volume and `.env` stay as they are. The front gate runs
 this way from `~/lechuza-site`. On Colima, bind-mounted files must live
 under the home directory.
+
+## More CPU or disk on a Mac
+
+The worker gets what Colima's VM has, not what the Mac has. The VM can use
+as many CPUs as `sysctl -n hw.ncpu` prints; its disk can grow and never
+shrink. The worker is down for a few minutes, and its data is kept:
+
+```sh
+brew services stop colima
+colima stop
+colima start --cpu 14 --disk 150     # your numbers; Colima remembers them
+colima list                          # shows the new CPUS and DISK
+colima stop
+brew services start colima           # start at login again
+```
+
+The agent sees the new CPU count when it starts and runs more analyses at
+once (`inference_slots` in the settings on `/edge`, when left at 0).
 
 ## Logs in AWS
 

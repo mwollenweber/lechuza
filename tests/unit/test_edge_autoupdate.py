@@ -450,3 +450,32 @@ def test_the_heartbeat_names_the_commit_the_image_was_built_from(
     monkeypatch.setenv(REVISION_ENV, "564c992")
     assert agent_version() == f"{plain}+564c992"
     assert os.environ[REVISION_ENV] == "564c992"
+
+
+def test_a_local_build_deletes_what_older_builds_left(site: Site) -> None:
+    result = subprocess.run(  # noqa: S603 - our own script, fixed arguments
+        [str(EDGE_DIR / "edge.sh"), "setup", str(site.dir), "--build"],
+        env=site.env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    calls = [c["args"] for c in site.calls()]
+    build = next(i for i, args in enumerate(calls) if args[:1] == ["build"])
+    prunes = [(i, args) for i, args in enumerate(calls) if "prune" in args]
+    assert [args for _, args in prunes] == [
+        ["image", "prune", "-f"],
+        ["builder", "prune", "-f", "--filter", "until=24h"],
+    ]
+    assert all(i > build for i, _ in prunes)
+
+
+def test_clean_deletes_images_and_cache_but_never_volumes(site: Site) -> None:
+    result = site.run("edge.sh", "clean")
+
+    assert result.returncode == 0, result.stderr
+    prunes = [c["args"] for c in site.calls() if "prune" in c["args"]]
+    assert prunes == [["image", "prune", "-f"], ["builder", "prune", "-f"]]
+    assert not any("volume" in str(arg) for c in site.calls() for arg in c["args"])

@@ -7,8 +7,9 @@
 #     from its example if it is missing, and never overwrites it. A worker
 #     has no other configuration: the API sends it the rest. --build builds lechuza-edge:local from the checkout
 #     and points EDGE_IMAGE at it (no ECR); the image it replaces is kept
-#     as lechuza-edge:previous. Run it again to update the bundle or, with
-#     --build, the image; then `<dir>/edge.sh restart`.
+#     as lechuza-edge:previous, and what older builds left behind is
+#     deleted. Run it again to update the bundle or, with --build, the
+#     image; then `<dir>/edge.sh restart`.
 #
 # In the site directory:
 #   ./edge.sh start      start the edge (pulls from ECR first if the image is missing)
@@ -17,6 +18,9 @@
 #   ./edge.sh export     print what an old edge.yaml and .env here hold, to
 #                        paste into the API's edge workers page (/edge)
 #   ./edge.sh status     container state, unsent events and heartbeats
+#   ./edge.sh clean      free disk: delete untagged images and unused Docker
+#                        build cache. Keeps sightings, running containers and
+#                        lechuza-edge:previous; the next build is slower
 #   ./edge.sh logs [..]  follow the edge's log (extra args go to docker compose logs)
 #   ./edge.sh autoupdate on|off|status
 #                        an hourly cron job that runs ./update.sh --auto: a
@@ -149,6 +153,13 @@ check_site() {
   fi
 }
 
+# Delete images no tag names and unused build cache; extra arguments go to the
+# cache prune. Both are Docker's, so other projects on the box lose theirs too.
+# Never prunes volumes: edge-data holds the sightings still to be sent.
+prune_builds() {
+  docker image prune -f >/dev/null && docker builder prune -f "$@" >/dev/null
+}
+
 cmd_setup() {
   dir="" build=0
   for arg in "$@"; do
@@ -218,6 +229,9 @@ cmd_setup() {
     fi
     docker tag "$building" "$LOCAL_IMAGE"
     docker rmi "$building" >/dev/null
+    # Each build strands the image before last and its cache on the disk the
+    # sightings share. The last day's cache stays, so a rebuild is quick.
+    prune_builds --filter until=24h || warn "could not delete old images and build cache"
     if [ "$(val EDGE_IMAGE "$dir/.env")" != "$LOCAL_IMAGE" ]; then
       cp -p "$dir/.env" "$dir/.env.bak-$(stamp)"
       set_env EDGE_IMAGE "$LOCAL_IMAGE" "$dir/.env"
@@ -286,6 +300,15 @@ for line in text.splitlines():
     if line.startswith(names):
         print(line)
 ' 2>/dev/null || echo "(no metrics: the edge is not running or still starting)"
+}
+
+cmd_clean() {
+  need_docker
+  say "before"
+  docker system df
+  prune_builds || die "could not delete old images and build cache"
+  say "after"
+  docker system df
 }
 
 # The cron line for this site: hourly at a minute of its own, so sites do not
@@ -403,6 +426,7 @@ case "$cmd" in
   stop) cmd_stop ;;
   restart) cmd_restart ;;
   status) cmd_status ;;
+  clean) cmd_clean ;;
   logs) cmd_logs "$@" ;;
   autoupdate) cmd_autoupdate "$@" ;;
   -h | --help | help) usage ;;
