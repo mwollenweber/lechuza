@@ -94,6 +94,7 @@ Run them in order and stop at the first that fails.
 | Edge CPU far above about 270% | Colima VM has fewer CPUs, or `every_nth_frame`/`onnx_threads` changed | `colima list`; compare `edge.yaml` with `edge.local.yaml`. |
 | Backyard Nest camera errors with HTTP 409 | The Google account was never reconnected after the move to AWS | Owner signs in at `https://lechuza.perdidoinstitute.com/cameras/nest`. |
 | Pending events stay above 0 after the API is back | Backoff delay (up to its maximum) or a malformed event | Wait a few minutes; then `docker compose exec edge edge backfill --config /config/edge.yaml`. Look at `event send failed` errors naming one directory. |
+| `/health` calls the worker `low on disk` | The agent deletes sent events to keep about 15% of the disk free, so what is left is something else: old images, the Docker build cache, or events that cannot be sent | `docker system df -v` on the box says which. `docker image prune` and `docker builder prune` clear images without a tag and the build cache; neither touches the data volume. Never `docker volume prune` or `docker system prune --volumes`. For unsent events, fix the uplink first. |
 
 After any `.env` change: `docker compose up -d --force-recreate`. After an
 `edge.yaml` change: `docker compose restart edge`. After a code change:

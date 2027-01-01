@@ -3154,6 +3154,30 @@ moves `previous` either.
 Not done: nothing watches free disk space. A camera busy enough to fill the
 disk inside its `retention_days` still fills it.
 
+## 2026-12-30 A low disk makes the edge delete events the API already has
+
+The front gate box was low on disk again a day after it began deleting its
+expired events: 3.6 GB free of 59. Every event is kept `retention_days` (30)
+with two full frames, sent or not. The 37 GB found on 2026-12-29 was about
+1 MB an event, and its two cameras now make some 2,400 events a day, so 30
+days of them is an estimated 75 GB. No amount of expiry fits that on the disk.
+
+- **The agent makes room** (`edge.retention.make_room`), checking every five
+  minutes. Under about 12.75% free it deletes the oldest sent events until
+  15% is (at least 3 GB, at most 25 GB). Both marks sit above the 10% at
+  which `/health` calls a worker low on disk.
+- **Only events with a `.sent` marker go.** All of a sent event's pictures
+  are in S3, so the site loses nothing. One not yet sent is never deleted
+  for room, so a long enough API outage can still fill the disk.
+- **Retention is unchanged** in the API, and is now the most, not the least,
+  that a sent event is kept on the box. Lowering a camera's `retention_days`
+  was the other way; it would have deleted the site's own copy sooner too.
+- **The event's record is deleted before its marker.** An agent killed
+  between the two would otherwise send the remains again as a new event.
+
+Not done: the agent cannot see or clear Docker's images and build cache,
+which share its disk. If they grow, it keeps fewer events to make up for it.
+
 ## 2027-01-01 Five camera priorities
 
 The owner asked for `very_low`, `low`, `medium` (the default), `high` and
