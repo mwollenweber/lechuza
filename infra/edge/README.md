@@ -166,8 +166,13 @@ and `VM_DISK_GB` in `.env` set other sizes, and 0 leaves one alone. It:
 
 - restarts the VM, so every container in it stops for a few minutes. Those
   with a restart policy, the edge included, come back; data is kept;
-- never shrinks the VM, and leaves 20 GB free on the Mac;
+- never shrinks the VM, and leaves 20 GB free on the Mac even once the
+  VM's disk is full;
 - goes back to the old size if the VM does not start with the new one;
+- does not try a size again that the VM did not reach (`.vm-tried` in the
+  site directory), until `VM_CPUS` or `VM_DISK_GB` changes or the file is
+  deleted;
+- leaves a size alone, with a warning, when its setting is not a whole number;
 - leaves Docker alone when it does not run in Colima.
 
 The agent sees the new CPU count when it starts and runs more analyses at

@@ -74,6 +74,9 @@ MAC = {
 echo "Filesystem 1024-blocks Used Available Capacity Mounted"
 echo "/dev/disk 1 1 $(($(cat "$MOCK_ROOT/mac_free") * 1048576)) 1% /"
 """,
+    "du": """#!/bin/sh
+echo "$(($(cat "$MOCK_ROOT/vm_used") * 1048576)) $2"
+""",
     "brew": """#!/bin/sh
 case "$*" in
   "services list") echo "colima $(cat "$MOCK_ROOT/service") mjw" ;;
@@ -81,7 +84,7 @@ case "$*" in
 esac
 """,
     "colima": """#!/usr/bin/env python3
-import json, os, pathlib, sys
+import json, os, pathlib, signal, sys
 root = pathlib.Path(os.environ["MOCK_ROOT"])
 vm = json.loads((root / "vm.json").read_text())
 args = sys.argv[1:]
@@ -91,11 +94,17 @@ if args[0] == "list":
     sys.exit(0)
 with (root / "vm.log").open("a") as f:
     f.write(" ".join(["colima", *args]) + "\\n")
+if args[0] == "start" and (root / "broken").exists():
+    sys.exit(1)
+if args[0] == "start" and (root / "interrupt").exists():
+    os.kill(os.getppid(), signal.SIGHUP)
+    sys.exit(1)
 if args[0] == "start" and "--cpu" in args:
     cpus = int(args[args.index("--cpu") + 1])
     if (root / "refuse").exists() and cpus == int((root / "refuse").read_text()):
         sys.exit(1)
-    vm = {"cpus": cpus, "disk": int(args[args.index("--disk") + 1]) * 2**30}
+    disk = int(args[args.index("--disk") + 1]) * 2**30
+    vm = {"cpus": cpus, "disk": vm["disk"] if (root / "fixed_disk").exists() else disk}
     (root / "vm.json").write_text(json.dumps(vm))
 """,
 }
@@ -530,6 +539,10 @@ def make_mac(site: Site) -> Site:
     (site.root / "vm.json").write_text(json.dumps({"cpus": 12, "disk": 60 * 2**30}))
     (site.root / "mac_free").write_text("300")
     (site.root / "service").write_text("none")
+    (site.root / "vm_used").write_text("60")
+    disk = site.dir.parent / ".colima/_lima/_disks/colima/datadisk"
+    disk.parent.mkdir(parents=True)
+    disk.touch()
     return site
 
 
@@ -599,4 +612,83 @@ def test_the_vm_size_follows_the_site_and_the_mac(
 def test_docker_outside_colima_is_left_alone(mac: Site) -> None:
     mac.state(docker_host="docker-desktop")
     assert _setup(mac).returncode == 0
+    assert _vm_log(mac) == []
+
+
+def test_the_login_service_comes_back_when_the_vm_never_starts(mac: Site) -> None:
+    (mac.root / "service").write_text("started")
+    (mac.root / "broken").touch()
+    result = _setup(mac)
+    assert result.returncode == 1
+    assert "the edge is down" in result.stderr
+    assert _vm_log(mac)[-1] == "brew services start colima"
+
+
+def test_the_login_service_comes_back_after_an_interrupted_resize(mac: Site) -> None:
+    (mac.root / "service").write_text("started")
+    (mac.root / "interrupt").touch()
+    assert _setup(mac).returncode == 1
+    assert _vm_log(mac) == [
+        "brew services stop colima",
+        "colima stop -p default",
+        "colima start -p default --cpu 18 --disk 150",
+        "brew services start colima",
+    ]
+    assert not (mac.dir / ".vm-tried").exists()  # the next setup tries again
+
+
+@pytest.mark.parametrize(("used", "disk"), [(10, 60), (40, 90)])
+def test_the_disk_limit_counts_what_the_vm_has_not_written_yet(
+    mac: Site, used: int, disk: int
+) -> None:
+    (mac.root / "mac_free").write_text("70")
+    (mac.root / "vm_used").write_text(str(used))
+    assert _setup(mac).returncode == 0
+    assert _vm(mac) == (18, disk)
+
+
+def test_a_vm_disk_that_is_not_found_counts_as_empty(mac: Site) -> None:
+    (mac.dir.parent / ".colima/_lima/_disks/colima/datadisk").unlink()
+    (mac.root / "mac_free").write_text("100")
+    assert _setup(mac).returncode == 0
+    assert _vm(mac) == (18, 80)
+
+
+@pytest.mark.parametrize("trouble", ["fixed_disk", "refuse"])
+def test_a_size_the_vm_did_not_reach_is_reported_and_tried_once(mac: Site, trouble: str) -> None:
+    (mac.root / trouble).write_text("18")
+    first = _setup(mac)
+    assert first.returncode == 0, first.stderr
+    assert "the VM was not grown" in first.stderr
+    log = _vm_log(mac)
+
+    second = _setup(mac)
+    assert second.returncode == 0
+    assert "could not be grown" in second.stderr
+    assert _vm_log(mac) == log
+
+    (mac.root / trouble).unlink()
+    with (mac.dir / ".env").open("a") as env:
+        env.write("VM_DISK_GB=120\n")
+    assert _setup(mac).returncode == 0
+    assert _vm(mac) == (18, 120)
+    assert not (mac.dir / ".vm-tried").exists()
+
+
+def test_a_size_that_is_not_a_number_is_left_alone(mac: Site) -> None:
+    with (mac.dir / ".env").open("a") as env:
+        env.write("VM_CPUS=14 # leave some\nVM_DISK_GB=100GB\n")
+    result = _setup(mac)
+    assert result.returncode == 0
+    assert "VM_CPUS in .env is not a whole number" in result.stderr
+    assert "VM_DISK_GB in .env is not a whole number" in result.stderr
+    assert _vm_log(mac) == []
+
+
+def test_a_vm_that_is_big_enough_gets_no_warning_about_a_full_mac(mac: Site) -> None:
+    (mac.root / "vm.json").write_text(json.dumps({"cpus": 18, "disk": 150 * 2**30}))
+    (mac.root / "mac_free").write_text("5")
+    result = _setup(mac)
+    assert result.returncode == 0
+    assert "too little" not in result.stderr
     assert _vm_log(mac) == []
