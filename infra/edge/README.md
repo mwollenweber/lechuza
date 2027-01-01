@@ -159,18 +159,16 @@ under the home directory.
 
 ## More CPU or disk on a Mac
 
-The worker gets what Colima's VM has, not what the Mac has. The VM can use
-as many CPUs as `sysctl -n hw.ncpu` prints; its disk can grow and never
-shrink. The worker is down for a few minutes, and its data is kept:
+The worker gets what Colima's VM has, not what the Mac has. Every
+`infra/edge/edge.sh setup <dir>`, with `--build` or without, first grows a
+VM that is too small to every CPU the Mac has and a 150 GB disk. `VM_CPUS`
+and `VM_DISK_GB` in `.env` set other sizes, and 0 leaves one alone. It:
 
-```sh
-brew services stop colima
-colima stop
-colima start --cpu 14 --disk 150     # your numbers; Colima remembers them
-colima list                          # shows the new CPUS and DISK
-colima stop
-brew services start colima           # start at login again
-```
+- restarts the VM, so every container in it stops for a few minutes. Those
+  with a restart policy, the edge included, come back; data is kept;
+- never shrinks the VM, and leaves 20 GB free on the Mac;
+- goes back to the old size if the VM does not start with the new one;
+- leaves Docker alone when it does not run in Colima.
 
 The agent sees the new CPU count when it starts and runs more analyses at
 once (`inference_slots` in the settings on `/edge`, when left at 0).

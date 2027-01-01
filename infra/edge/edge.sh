@@ -9,7 +9,9 @@
 #     and points EDGE_IMAGE at it (no ECR); the image it replaces is kept
 #     as lechuza-edge:previous, and what older builds left behind is
 #     deleted. Run it again to update the bundle or, with --build, the
-#     image; then `<dir>/edge.sh restart`.
+#     image; then `<dir>/edge.sh restart`. On a Mac whose Colima VM is
+#     smaller than the site wants (VM_CPUS, VM_DISK_GB in .env), it first
+#     grows the VM, which restarts it and stops the edge for a few minutes.
 #
 # In the site directory:
 #   ./edge.sh start      start the edge (pulls from ECR first if the image is missing)
@@ -33,6 +35,10 @@ set -eu
 
 API_URL=https://lechuza.perdidoinstitute.com
 LOCAL_IMAGE=lechuza-edge:local
+# The Colima VM's disk unless .env says otherwise, and what its growth must
+# leave free on the Mac.
+VM_DISK_GB=150
+MAC_SPARE_GB=20
 BUNDLE="compose.yml compose.logs.yml compose.legacy.yml logs.conf logs-parsers.conf update.sh edge.sh
 env.example pull.env.example logs.env.example README.md TROUBLESHOOTING.md MOVING.md"
 
@@ -153,6 +159,74 @@ check_site() {
   fi
 }
 
+whole() { case "$1" in "" | *[!0-9]*) return 1 ;; esac; }
+
+# Restart the Colima VM $1 with $2 CPUs and $3 GB of disk, or as it was ($4, $5)
+# if it will not start so. Containers come back with it, by their restart policy.
+resize_vm() {
+  service=0
+  if [ "$1" = default ] && command -v brew >/dev/null 2>&1 &&
+    brew services list 2>/dev/null | grep -q '^colima .*started'; then
+    # The login service starts the VM again as soon as it stops: take it off first.
+    service=1
+    brew services stop colima >/dev/null || { warn "could not stop the Colima service; the VM keeps its size"; return 0; }
+  fi
+  colima stop -p "$1" || true
+  if ! colima start -p "$1" --cpu "$2" --disk "$3"; then
+    warn "the VM did not start with $2 CPUs and $3 GB; going back to $4 and $5"
+    colima stop -p "$1" || true
+    colima start -p "$1" --cpu "$4" --disk "$5" || die "the VM does not start, so the edge is down: colima start"
+  fi
+  if [ $service -eq 1 ]; then
+    # The service runs the VM itself and remembers the size.
+    colima stop -p "$1" || true
+    brew services start colima >/dev/null || colima start -p "$1"
+  fi
+  waited=0
+  until docker info >/dev/null 2>&1; do
+    [ $waited -lt 180 ] || die "Docker did not come back after the VM restarted, so the edge is down: colima start"
+    sleep 5
+    waited=$((waited + 5))
+  done
+}
+
+# Grow the Colima VM Docker runs in to what the site in $1 wants: VM_CPUS
+# (every CPU the Mac has) and VM_DISK_GB. Never shrinks it; 0 leaves it alone.
+grow_vm() {
+  [ "$(uname -s)" = Darwin ] && command -v colima >/dev/null 2>&1 || return 0
+  vm="${COLIMA_PROFILE:-default}"
+  case "$vm" in default) host=colima ;; *) host="colima-$vm" ;; esac
+  # Docker may be another VM's (Docker Desktop, OrbStack): not ours to resize.
+  [ "$(docker info --format '{{.Name}}' 2>/dev/null)" = "$host" ] || return 0
+  now="$(colima list --json 2>/dev/null | grep "\"name\":\"$vm\"" || true)"
+  cpus="$(printf '%s' "$now" | sed -n 's/.*"cpus":\([0-9]*\).*/\1/p')"
+  bytes="$(printf '%s' "$now" | sed -n 's/.*"disk":\([0-9]*\).*/\1/p')"
+  mac_cpus="$(sysctl -n hw.ncpu)"
+  mac_free="$(df -Pk "$HOME" | awk 'NR == 2 { print int($4 / 1048576) }')"
+  if ! whole "$cpus" || ! whole "$bytes" || ! whole "$mac_cpus" || ! whole "$mac_free"; then
+    warn "could not read the size of the Colima VM; it is left as it is"
+    return 0
+  fi
+  disk=$((bytes / 1073741824))
+
+  new_cpus="$(val VM_CPUS "$1/.env")"
+  whole "$new_cpus" || new_cpus=$mac_cpus
+  [ "$new_cpus" -le "$mac_cpus" ] || new_cpus=$mac_cpus
+  [ "$new_cpus" -ge "$cpus" ] || new_cpus=$cpus
+  new_disk="$(val VM_DISK_GB "$1/.env")"
+  whole "$new_disk" || new_disk=$VM_DISK_GB
+  if [ "$new_disk" -gt $((disk + mac_free - MAC_SPARE_GB)) ]; then
+    new_disk=$((disk + mac_free - MAC_SPARE_GB))
+    warn "the Mac has $mac_free GB free, too little for the disk this site wants"
+  fi
+  # A few GB are not worth stopping the edge for.
+  [ "$new_disk" -ge $((disk + 10)) ] || new_disk=$disk
+  [ "$new_cpus" -ne "$cpus" ] || [ "$new_disk" -ne "$disk" ] || return 0
+
+  say "Colima VM: $cpus -> $new_cpus CPUs, $disk -> $new_disk GB disk; the edge stops for a few minutes"
+  resize_vm "$vm" "$new_cpus" "$new_disk" "$cpus" "$disk"
+}
+
 # Delete images no tag names and unused build cache; extra arguments go to the
 # cache prune. Both are Docker's, so other projects on the box lose theirs too.
 # Never prunes volumes: edge-data holds the sightings still to be sent.
@@ -211,6 +285,9 @@ cmd_setup() {
     echo "  this site has an edge.yaml: run ./edge.sh export there and paste it into $API_URL/edge,"
     echo "  then set LECHUZA_API_URL in .env, remove edge.yaml and ./edge.sh restart"
   fi
+
+  # Before the build, which needs room on the disk.
+  grow_vm "$dir"
 
   if [ $build -eq 1 ]; then
     say "build $LOCAL_IMAGE from $(git -C "$repo" rev-parse --short HEAD 2>/dev/null || echo "$repo")"
