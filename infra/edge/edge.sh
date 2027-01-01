@@ -172,7 +172,8 @@ restore_service() {
 
 # Restart the Colima VM $1 with $2 CPUs and $3 GB of disk, or as it was ($4, $5)
 # if it will not start so. Containers come back with it, by their restart policy.
-# $6 is the note of this attempt: an interrupted one does not count as tried.
+# $6 is the note of this attempt, deleted when it ends before the new size was
+# tried: a passing failure must not keep the next setup from trying.
 resize_vm() {
   note="$6"
   trap 'restore_service || true' EXIT
@@ -183,6 +184,7 @@ resize_vm() {
     service=1
     if ! brew services stop colima >/dev/null; then
       warn "could not stop the Colima service"
+      rm -f "$note"
       restore_service || true
       trap - EXIT HUP INT TERM
       return 0
@@ -208,11 +210,26 @@ resize_vm() {
   done
 }
 
-# Set cpus and disk (GB) to the size of the Colima VM $1.
+# The disk file of the Colima VM named $1 under $lima; nothing if not found.
+vm_disk_file() {
+  for f in "$lima/_disks/$1/datadisk" "$lima/$1/diffdisk"; do
+    [ ! -f "$f" ] || { echo "$f"; return 0; }
+  done
+}
+
+# Set cpus and disk (GB) to the size of the Colima VM $1, named $2 in Lima.
+# `colima list` shows the disk size last asked for, also when Colima could not
+# resize it, so the size of a data disk comes from Lima.
 read_vm() {
   now="$(colima list --json 2>/dev/null | grep "\"name\":\"$1\"" || true)"
   cpus="$(printf '%s' "$now" | sed -n 's/.*"cpus":\([0-9]*\).*/\1/p')"
   bytes="$(printf '%s' "$now" | sed -n 's/.*"disk":\([0-9]*\).*/\1/p')"
+  case "$(vm_disk_file "$2")" in
+    */datadisk)
+      bytes="$(LIMA_HOME="$lima" limactl disk list --json 2>/dev/null |
+        grep "\"name\":\"$2\"" | sed -n 's/.*"size":\([0-9]*\).*/\1/p')"
+      ;;
+  esac
   whole "$cpus" && whole "$bytes" || return 1
   disk=$((bytes / 1073741824))
 }
@@ -220,13 +237,9 @@ read_vm() {
 # GB of the Mac the disk file of the Colima VM named $1 takes now. The file is
 # sparse, so this is less than the disk's size; 0, the safe answer, if not found.
 vm_disk_used() {
-  lima="${LIMA_HOME:-${COLIMA_HOME:-$HOME/.colima}/_lima}"
-  for f in "$lima/_disks/$1/datadisk" "$lima/$1/diffdisk"; do
-    [ -f "$f" ] || continue
-    du -k "$f" | awk '{ print int($1 / 1048576) }'
-    return 0
-  done
-  echo 0
+  file="$(vm_disk_file "$1")"
+  [ -n "$file" ] || { echo 0; return 0; }
+  du -k "$file" | awk '{ print int($1 / 1048576) }'
 }
 
 # The size $1 in the env file $3, or $2 when it is not set. One that is not a
@@ -246,10 +259,11 @@ grow_vm() {
   case "$vm" in default) host=colima ;; *) host="colima-$vm" ;; esac
   # Docker may be another VM's (Docker Desktop, OrbStack): not ours to resize.
   [ "$(docker info --format '{{.Name}}' 2>/dev/null)" = "$host" ] || return 0
+  lima="${LIMA_HOME:-${COLIMA_HOME:-$HOME/.colima}/_lima}"
   mac_cpus="$(sysctl -n hw.ncpu)"
   mac_free="$(df -Pk "$HOME" | awk 'NR == 2 { print int($4 / 1048576) }')"
   used="$(vm_disk_used "$host")"
-  if ! read_vm "$vm" || ! whole "$mac_cpus" || ! whole "$mac_free" || ! whole "$used"; then
+  if ! read_vm "$vm" "$host" || ! whole "$mac_cpus" || ! whole "$mac_free" || ! whole "$used"; then
     warn "could not read the size of the Colima VM; it is left as it is"
     return 0
   fi
@@ -276,7 +290,7 @@ grow_vm() {
   fi
   if [ -f "$tried" ] && [ "$(cat "$tried")" = "$want" ]; then
     warn "the VM could not be grown to $want before; it stays at $cpus CPUs and $disk GB." \
-      "Another VM_CPUS or VM_DISK_GB, or deleting $tried, tries again"
+      "Another VM_CPUS or a larger VM_DISK_GB tries again"
     return 0
   fi
 
@@ -284,7 +298,8 @@ grow_vm() {
   echo "$want" >"$tried"
   resize_vm "$vm" "$new_cpus" "$new_disk" "$cpus" "$disk" "$tried"
   # Colima starts with the old disk, and only logs it, when it cannot resize it.
-  if read_vm "$vm" && [ "$cpus" -ge "$new_cpus" ] && [ "$disk" -ge "$new_disk" ]; then
+  # It then takes the disk for resized, so only a larger size is tried again.
+  if read_vm "$vm" "$host" && [ "$cpus" -ge "$new_cpus" ] && [ "$disk" -ge "$new_disk" ]; then
     rm -f "$tried"
   else
     warn "the VM was not grown: it has ${cpus:-?} CPUs and ${disk:-?} GB, not $new_cpus and $new_disk"

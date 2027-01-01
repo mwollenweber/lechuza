@@ -66,7 +66,9 @@ if [ "$1" = "-l" ]; then
 fi
 cat >"$f"
 """
-# Doubles for a Mac: colima keeps its size in vm.json and logs what changes it.
+# Doubles for a Mac. vm.json is the VM's real size and vm.log what changes it.
+# Like Colima 0.10.3, `colima list` shows the disk size last asked for (asked),
+# and a start resizes the disk only to more than that.
 MAC = {
     "uname": "#!/bin/sh\necho Darwin\n",
     "sysctl": "#!/bin/sh\necho 18\n",
@@ -80,17 +82,22 @@ echo "$(($(cat "$MOCK_ROOT/vm_used") * 1048576)) $2"
     "brew": """#!/bin/sh
 case "$*" in
   "services list") echo "colima $(cat "$MOCK_ROOT/service") mjw" ;;
-  *) echo "brew $*" >>"$MOCK_ROOT/vm.log" ;;
+  *)
+    echo "brew $*" >>"$MOCK_ROOT/vm.log"
+    [ "$2" != stop ] || [ ! -f "$MOCK_ROOT/no_stop" ] || exit 1
+    ;;
 esac
 """,
     "colima": """#!/usr/bin/env python3
 import json, os, pathlib, signal, sys
 root = pathlib.Path(os.environ["MOCK_ROOT"])
 vm = json.loads((root / "vm.json").read_text())
+asked = root / "asked"
+known = int(asked.read_text()) if asked.exists() else vm["disk"]
 args = sys.argv[1:]
 if args[0] == "list":
     print(json.dumps({"name": "other", "cpus": 1, "disk": 2**30}, separators=(",", ":")))
-    print(json.dumps({"name": "default", **vm}, separators=(",", ":")))
+    print(json.dumps({"name": "default", **vm, "disk": known}, separators=(",", ":")))
     sys.exit(0)
 with (root / "vm.log").open("a") as f:
     f.write(" ".join(["colima", *args]) + "\\n")
@@ -101,11 +108,26 @@ if args[0] == "start" and (root / "interrupt").exists():
     sys.exit(1)
 if args[0] == "start" and "--cpu" in args:
     cpus = int(args[args.index("--cpu") + 1])
-    if (root / "refuse").exists() and cpus == int((root / "refuse").read_text()):
-        sys.exit(1)
     disk = int(args[args.index("--disk") + 1]) * 2**30
-    vm = {"cpus": cpus, "disk": vm["disk"] if (root / "fixed_disk").exists() else disk}
+    if disk > known and not (root / "fixed_disk").exists():
+        vm["disk"] = disk  # before the VM starts, so also when it then does not
+    started = not (root / "refuse").exists() or cpus != int((root / "refuse").read_text())
+    if started:
+        vm["cpus"] = cpus
+        asked.write_text(str(disk))
     (root / "vm.json").write_text(json.dumps(vm))
+    sys.exit(0 if started else 1)
+""",
+    "limactl": """#!/usr/bin/env python3
+import json, os, pathlib, sys
+root = pathlib.Path(os.environ["MOCK_ROOT"])
+assert sys.argv[1:] == ["disk", "list", "--json"]
+assert os.environ["LIMA_HOME"].endswith("/.colima/_lima")
+if (root / "no_lima").exists():
+    sys.exit(1)
+size = json.loads((root / "vm.json").read_text())["disk"]
+print(json.dumps({"name": "colima-other", "size": 2**30}, separators=(",", ":")))
+print(json.dumps({"name": "colima", "size": size, "format": "raw"}, separators=(",", ":")))
 """,
 }
 
@@ -584,7 +606,7 @@ def test_a_vm_that_will_not_start_bigger_goes_back(mac: Site) -> None:
     result = _setup(mac)
     assert result.returncode == 0, result.stderr
     assert "going back to 12 and 60" in result.stderr
-    assert _vm(mac) == (12, 60)
+    assert _vm(mac) == (12, 150)  # the disk grew before the start and cannot shrink
     assert _vm_log(mac)[-1] == "colima start -p default --cpu 12 --disk 60"
 
 
@@ -669,9 +691,9 @@ def test_a_size_the_vm_did_not_reach_is_reported_and_tried_once(mac: Site, troub
 
     (mac.root / trouble).unlink()
     with (mac.dir / ".env").open("a") as env:
-        env.write("VM_DISK_GB=120\n")
+        env.write("VM_DISK_GB=170\n")
     assert _setup(mac).returncode == 0
-    assert _vm(mac) == (18, 120)
+    assert _vm(mac) == (18, 170)
     assert not (mac.dir / ".vm-tried").exists()
 
 
@@ -691,4 +713,25 @@ def test_a_vm_that_is_big_enough_gets_no_warning_about_a_full_mac(mac: Site) -> 
     result = _setup(mac)
     assert result.returncode == 0
     assert "too little" not in result.stderr
+    assert _vm_log(mac) == []
+
+
+def test_a_service_that_would_not_stop_once_does_not_block_the_next_setup(mac: Site) -> None:
+    (mac.root / "service").write_text("started")
+    (mac.root / "no_stop").touch()
+    result = _setup(mac)
+    assert result.returncode == 0
+    assert "could not stop the Colima service" in result.stderr
+    assert _vm_log(mac) == ["brew services stop colima", "brew services start colima"]
+
+    (mac.root / "no_stop").unlink()
+    assert _setup(mac).returncode == 0
+    assert _vm(mac) == (18, 150)
+
+
+def test_a_vm_whose_real_disk_size_is_unknown_is_left_alone(mac: Site) -> None:
+    (mac.root / "no_lima").touch()
+    result = _setup(mac)
+    assert result.returncode == 0
+    assert "could not read the size" in result.stderr
     assert _vm_log(mac) == []

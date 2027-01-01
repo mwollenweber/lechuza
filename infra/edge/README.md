@@ -170,8 +170,8 @@ and `VM_DISK_GB` in `.env` set other sizes, and 0 leaves one alone. It:
   VM's disk is full;
 - goes back to the old size if the VM does not start with the new one;
 - does not try a size again that the VM did not reach (`.vm-tried` in the
-  site directory), until `VM_CPUS` or `VM_DISK_GB` changes or the file is
-  deleted;
+  site directory) until `VM_CPUS` changes or `VM_DISK_GB` is raised: Colima
+  takes a disk it could not resize for resized, and ignores the same size;
 - leaves a size alone, with a warning, when its setting is not a whole number;
 - leaves Docker alone when it does not run in Colima.
 
