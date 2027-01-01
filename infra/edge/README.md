@@ -92,6 +92,9 @@ to S3 through presigned URLs.
    The other commands, also in that directory:
    - `./edge.sh restart` recreates the container, so a change to `.env`
      takes effect.
+   - `./edge.sh clean` frees disk: it deletes untagged images and the
+     Docker build cache, other projects' included. Sightings, running
+     containers and `lechuza-edge:previous` stay.
    - `./edge.sh stop` stops it; it stays stopped across reboots until
      `./edge.sh start`. Stopping can take up to 45 s
      (`stop_grace_period`): the agent first lets each camera queue its
@@ -146,12 +149,36 @@ from a checkout with `infra/edge/edge.sh setup <dir> --build`: it builds
 `.env` (backing `.env` up first). `pull.env` is not needed. To update,
 pull the checkout, run the same command again, then `./edge.sh restart`
 in the site directory. To go back, `docker tag lechuza-edge:previous
-lechuza-edge:local` and restart.
+lechuza-edge:local` and restart. Each build also deletes the images and
+build cache that older builds left behind, except the last day's cache.
 
 Moving to ECR later means changing `EDGE_IMAGE` and running `./update.sh`;
 the volume and `.env` stay as they are. The front gate runs
 this way from `~/lechuza-site`. On Colima, bind-mounted files must live
 under the home directory.
+
+## More CPU or disk on a Mac
+
+The worker gets what Colima's VM has, not what the Mac has. Every
+`infra/edge/edge.sh setup <dir>`, with `--build` or without, first grows a
+VM that is too small to every CPU the Mac has and a 150 GB disk. `VM_CPUS`
+and `VM_DISK_GB` in `.env` set other sizes, and 0 leaves one alone. It:
+
+- restarts the VM, so every container in it stops for a few minutes. Those
+  with a restart policy, the edge included, come back; data is kept;
+- never shrinks the VM, and leaves 20 GB free on the Mac even once the
+  VM's disks are full. With less room it grows the disk once to what fits,
+  and again only when there is room for all of it;
+- does not restart a VM for less than 10 GB more disk;
+- goes back to the old size if the VM does not start with the new one;
+- does not try a size again that the VM did not reach (`.vm-tried` in the
+  site directory) until `VM_CPUS` changes or `VM_DISK_GB` is raised: Colima
+  takes a disk it could not resize for resized, and ignores the same size;
+- leaves a size alone, with a warning, when its setting is not a whole number;
+- leaves Docker alone when it does not run in Colima.
+
+The agent sees the new CPU count when it starts and runs more analyses at
+once (`inference_slots` in the settings on `/edge`, when left at 0).
 
 ## Logs in AWS
 

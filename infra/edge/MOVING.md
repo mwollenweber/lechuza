@@ -39,7 +39,7 @@ post every sighting twice.
    brew install colima docker docker-compose
    mkdir -p ~/.docker/cli-plugins
    ln -sfn /opt/homebrew/opt/docker-compose/bin/docker-compose ~/.docker/cli-plugins/docker-compose
-   colima start --cpu 12 --memory 16 --disk 30 --vm-type vz --mount-type virtiofs
+   colima start --cpu 12 --memory 16 --disk 150 --vm-type vz --mount-type virtiofs
    brew services start colima        # start the VM at login
    ```
 
