@@ -168,81 +168,89 @@ colima_service() {
     brew services list 2>/dev/null | awk '$1 == "colima" && $2 != "none" { on = 1 } END { exit !on }'
 }
 
-# What resize_vm took down and has not brought back: the login service, the VM.
-service=0
-vm_down=0
-
-restore_service() {
-  [ $service -eq 1 ] && brew services start colima >/dev/null 2>&1 || return 1
-  service=0
-}
-
-# Bring them back, on every way out of a resize: with the service off or the VM
-# stopped, not even a reboot starts the edge. $vm is the VM's name, $back_cpus
-# and $back_disk the size it last ran with; starting a VM that runs changes nothing.
-bring_back() {
-  if ! restore_service && [ $vm_down -eq 1 ]; then
-    colima start -p "$vm" --cpu "$back_cpus" --disk "$back_disk" >/dev/null 2>&1 || true
-  fi
-  vm_down=0
-}
-
-# Stop the Colima VM $1. Tried a few times: the login service may be stopping it
-# at the same moment.
+# Stop the Colima VM. Tried a few times: the login service may be stopping it at
+# the same moment.
 stop_vm() {
   tries=1
-  until colima stop -p "$1"; do
+  until colima stop -p "$vm"; do
     [ $tries -lt 3 ] || return 1
     tries=$((tries + 1))
     sleep 5
   done
 }
 
-# Restart the Colima VM $vm with $1 CPUs and $2 GB of disk, or as it was ($cpus,
-# $disk) if it will not start so. Containers come back with it, by their restart
-# policy. $3 is the note of this attempt, deleted when it ends before the new
-# size was tried: a passing failure must not keep the next setup from trying.
-resize_vm() {
-  note="$3" gave_up="" back_cpus=$cpus back_disk=$disk
-  trap 'trap "" HUP INT TERM; bring_back' EXIT
-  trap 'rm -f "$note"; exit 1' HUP INT TERM
-  vm_down=1
-  if [ "$vm" = default ] && colima_service; then
-    # The login service starts the VM again as soon as it stops: take it off first.
-    service=1
-    brew services stop colima >/dev/null || gave_up="could not stop the Colima service"
-  fi
-  if [ -z "$gave_up" ]; then
-    # Colima ignores a start, and its new size, while the VM runs.
-    stop_vm "$vm" || gave_up="could not stop the Colima VM"
-  fi
-  if [ -n "$gave_up" ]; then
-    warn "$gave_up; the next setup tries again"
-    rm -f "$note"
-  elif colima start -p "$vm" --cpu "$1" --disk "$2"; then
-    vm_down=0 back_cpus=$1 back_disk=$2
-  else
-    warn "the VM did not start with $1 CPUs and $2 GB; going back to $cpus and $disk"
-    stop_vm "$vm" || true
-    if ! colima start -p "$vm" --cpu "$cpus" --disk "$disk"; then
-      vm_down=0
-      die "the VM does not start, so the edge is down: colima start"
-    fi
-    vm_down=0
-  fi
-  # The service runs the VM itself and remembers the size.
-  if [ -z "$gave_up" ] && [ $service -eq 1 ]; then
-    vm_down=1
-    stop_vm "$vm" || true
-  fi
-  bring_back
-  trap - EXIT HUP INT TERM
+# Wait up to $1 seconds for Docker to answer.
+wait_docker() {
   waited=0
   until docker info >/dev/null 2>&1; do
-    [ $waited -lt 180 ] || die "Docker did not come back after the VM restarted, so the edge is down: colima start"
+    [ $waited -lt "$1" ] || return 1
     sleep 5
     waited=$((waited + 5))
   done
+}
+
+# Bring the VM up from whatever a resize left, at the size it last ran with. A
+# stop or start cut short leaves a VM that runs without Docker, and Colima
+# ignores a start while it runs: it must be stopped first. The login service is
+# loaded last, as MOVING.md does it; without it a reboot would not start the edge.
+recover_vm() {
+  {
+    [ "$service" -eq 0 ] || brew services stop colima || true
+    stop_vm || colima stop -p "$vm" --force || true
+    colima start -p "$vm" --cpu "$back_cpus" --disk "$back_disk" || true
+    [ "$service" -eq 0 ] || brew services start colima || true
+  } >/dev/null 2>&1
+}
+
+# The EXIT trap of a resize: it ended before Docker was back. A passing failure
+# must not keep the next setup from trying, so the note of the attempt goes too,
+# unless the new size was tried.
+abort_resize() {
+  trap "" HUP INT TERM PIPE
+  [ "$sized" -eq 1 ] || rm -f "$note"
+  [ "$settled" -eq 1 ] || recover_vm
+}
+
+# Restart the Colima VM $vm with $1 CPUs and $2 GB of disk, or as it was ($cpus,
+# $disk) if it will not start so. Containers come back with it, by their restart
+# policy. $3 is the note of this attempt.
+resize_vm() {
+  note="$3" back_cpus=$cpus back_disk=$disk service=0 sized=0 settled=0
+  trap abort_resize EXIT
+  trap 'exit 1' HUP INT TERM PIPE
+  if [ "$vm" = default ] && colima_service; then service=1; fi
+
+  # The login service starts the VM again as soon as it stops: take it off first.
+  if [ "$service" -eq 1 ] && ! brew services stop colima >/dev/null; then
+    warn "could not stop the Colima service; the next setup tries again"
+    brew services start colima >/dev/null 2>&1 || true
+  # Colima ignores a start, and its new size, while the VM runs.
+  elif ! stop_vm; then
+    warn "could not stop the Colima VM; the next setup tries again"
+    recover_vm
+  elif colima start -p "$vm" --cpu "$1" --disk "$2"; then
+    sized=1 back_cpus=$1 back_disk=$2
+    if [ "$service" -eq 1 ]; then
+      # The service runs the VM itself and remembers the size.
+      stop_vm || true
+      brew services start colima >/dev/null || recover_vm
+    fi
+  else
+    sized=1
+    warn "the VM did not start with $1 CPUs and $2 GB; going back to $cpus and $disk"
+    recover_vm
+  fi
+
+  if ! wait_docker 180; then
+    warn "Docker did not come back after the VM restarted; starting the VM once more"
+    recover_vm
+    if ! wait_docker 60; then
+      settled=1
+      die "the VM does not start, so the edge is down: colima stop --force, then colima start"
+    fi
+  fi
+  [ "$sized" -eq 1 ] || rm -f "$note"
+  trap - EXIT HUP INT TERM PIPE
 }
 
 # The disk file of the Colima VM named $1 under $lima; nothing if not found.
@@ -355,12 +363,13 @@ grow_vm() {
 
   say "Colima VM: $cpus -> $new_cpus CPUs, $disk -> $new_disk GB disk; the edge stops for a few minutes"
   echo "$want" >"$tried"
+  old_disk=$disk
   resize_vm "$new_cpus" "$new_disk" "$tried"
   # Colima starts with the old disk, and only logs it, when it cannot resize it.
   # It then takes the disk for resized, so only a larger size is tried again.
   if ! read_vm "$vm" "$host" || [ "$cpus" -lt "$new_cpus" ] || [ "$disk" -lt "$new_disk" ]; then
     warn "the VM was not grown: it has ${cpus:-?} CPUs and ${disk:-?} GB, not $new_cpus and $new_disk"
-  elif [ $limited -eq 1 ]; then
+  elif [ $limited -eq 1 ] && [ "$new_disk" -ge $((old_disk + 10)) ]; then
     echo "$partly" >"$tried"
   else
     rm -f "$tried"

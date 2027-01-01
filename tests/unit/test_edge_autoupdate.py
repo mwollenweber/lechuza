@@ -54,8 +54,11 @@ elif args[:2] == ["image", "inspect"]:
     print(state["pulled"])
 elif args[:1] == ["run"]:
     print("password")
-elif args[:1] == ["info"] and "--format" in args:
-    print(state.get("docker_host", "colima"))
+elif args[:1] == ["info"]:
+    if (root / "stopped").exists() or (root / "half").exists():
+        sys.exit(1)
+    if "--format" in args:
+        print(state.get("docker_host", "colima"))
 sys.exit(0)
 """
 CRONTAB = """#!/bin/sh
@@ -69,7 +72,8 @@ cat >"$f"
 # Doubles for a Mac. vm.json is the VM's real size and vm.log what changes it.
 # Like Colima 0.10.3, `colima list` shows the disk size last asked for (asked),
 # and a start resizes the disk only to more than that, and is ignored while the
-# VM runs (no "stopped" file).
+# VM runs (no "stopped" file). A start cut short leaves it running without Docker
+# ("half"), which only a stop clears.
 MAC = {
     "uname": "#!/bin/sh\necho Darwin\n",
     "sysctl": "#!/bin/sh\necho 18\n",
@@ -89,6 +93,9 @@ case "$*" in
   *)
     echo "brew $*" >>"$MOCK_ROOT/vm.log"
     [ ! -f "$MOCK_ROOT/no_$2" ] || exit 1
+    # Loaded; whether its own start of the VM then works is another matter.
+    [ "$2" != start ] || [ -f "$MOCK_ROOT/dead_service" ] || [ -f "$MOCK_ROOT/broken" ] ||
+      rm -f "$MOCK_ROOT/stopped"
     ;;
 esac
 """,
@@ -109,14 +116,21 @@ if args[0] == "stop":
     left = int((root / "no_vm_stop").read_text()) if (root / "no_vm_stop").exists() else 0
     if left:
         (root / "no_vm_stop").write_text(str(left - 1))
+        (root / "half").touch()  # Docker is stopped before the VM is
+        if (root / "cut").exists():
+            (root / "cut").unlink()
+            os.kill(os.getppid(), signal.SIGHUP)
         sys.exit(1)
     (root / "stopped").touch()
+    (root / "half").unlink(missing_ok=True)
 if args[0] == "start" and not (root / "stopped").exists():
     sys.exit(0)
 if args[0] == "start" and (root / "broken").exists():
     sys.exit(1)
 if args[0] == "start" and (root / "interrupt").exists():
     (root / "interrupt").unlink()
+    (root / "stopped").unlink()
+    (root / "half").touch()
     os.kill(os.getppid(), signal.SIGHUP)
     sys.exit(1)
 if args[0] == "start" and "--cpu" in args:
@@ -672,6 +686,9 @@ def test_the_login_service_comes_back_after_an_interrupted_resize(mac: Site) -> 
         "brew services stop colima",
         "colima stop -p default",
         "colima start -p default --cpu 18 --disk 150",
+        "brew services stop colima",
+        "colima stop -p default",
+        "colima start -p default --cpu 12 --disk 60",
         "brew services start colima",
     ]
     assert not (mac.dir / ".vm-tried").exists()  # the next setup tries again
@@ -758,8 +775,12 @@ def test_a_vm_whose_real_disk_size_is_unknown_is_left_alone(mac: Site) -> None:
 def test_an_interrupted_resize_starts_the_vm_without_a_login_service(mac: Site) -> None:
     (mac.root / "interrupt").touch()
     assert _setup(mac).returncode == 1
-    assert _vm_log(mac)[-1] == "colima start -p default --cpu 12 --disk 60"
+    assert _vm_log(mac)[-2:] == [
+        "colima stop -p default",
+        "colima start -p default --cpu 12 --disk 60",
+    ]
     assert not (mac.root / "stopped").exists()
+    assert not (mac.root / "half").exists()
     assert not (mac.dir / ".vm-tried").exists()
 
 
@@ -773,6 +794,7 @@ def test_a_vm_that_would_not_stop_is_tried_again_at_the_next_setup(mac: Site, se
     assert _vm(mac) == (12, 60)
     assert not any("--cpu 18" in line for line in _vm_log(mac))
     assert ("brew services start colima" in _vm_log(mac)) == (service == "started")
+    assert not (mac.root / "half").exists()  # Docker is back, at the old size
 
     assert _setup(mac).returncode == 0
     assert _vm(mac) == (18, 150)
@@ -818,5 +840,41 @@ def test_the_vm_starts_at_its_new_size_when_the_login_service_does_not(mac: Site
     (mac.root / "service").write_text("started")
     (mac.root / "no_start").touch()
     assert _setup(mac).returncode == 0
-    assert _vm_log(mac)[-1] == "colima start -p default --cpu 18 --disk 150"
+    assert _vm_log(mac)[-2] == "colima start -p default --cpu 18 --disk 150"
     assert not (mac.root / "stopped").exists()
+    assert _vm(mac) == (18, 150)
+
+
+def test_a_loaded_login_service_that_starts_nothing_does_not_leave_the_edge_down(
+    mac: Site,
+) -> None:
+    (mac.root / "service").write_text("started")
+    (mac.root / "dead_service").touch()
+    result = _setup(mac)
+    assert result.returncode == 0
+    assert "starting the VM once more" in result.stderr
+    assert not (mac.root / "stopped").exists()
+    assert _vm(mac) == (18, 150)
+    assert not (mac.dir / ".vm-tried").exists()
+
+
+@pytest.mark.parametrize("service", ["none", "started"])
+def test_an_interrupt_while_the_vm_stops_does_not_leave_docker_down(
+    mac: Site, service: str
+) -> None:
+    (mac.root / "service").write_text(service)
+    (mac.root / "no_vm_stop").write_text("1")
+    (mac.root / "cut").touch()
+    assert _setup(mac).returncode == 1
+    assert not (mac.root / "half").exists()
+    assert not (mac.root / "stopped").exists()
+    assert not (mac.dir / ".vm-tried").exists()
+
+
+def test_growing_only_the_cpus_keeps_the_disk_growth_for_later(mac: Site) -> None:
+    (mac.root / "mac_free").write_text("5")
+    assert _setup(mac).returncode == 0
+    assert _vm(mac) == (18, 60)
+    (mac.root / "mac_free").write_text("70")
+    assert _setup(mac).returncode == 0
+    assert _vm(mac) == (18, 110)
