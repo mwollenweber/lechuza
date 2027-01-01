@@ -267,7 +267,7 @@ def test_priority_is_set_on_the_form_and_the_default_is_not_sent(
     app: FastAPI, client: httpx.Client, agent_headers: dict[str, str]
 ) -> None:
     client.post("/cameras/new", data=FORM, follow_redirects=False)
-    assert '<option value="normal" selected>' in client.get("/camera/side-alley/config").text
+    assert '<option value="medium" selected>' in client.get("/camera/side-alley/config").text
 
     client.post(SAVE, data={**SETTINGS, "priority": "high"}, follow_redirects=False)
     config = _registry(client, agent_headers)
@@ -279,8 +279,29 @@ def test_priority_is_set_on_the_form_and_the_default_is_not_sent(
     assert "priority" in refused.text
     assert _stored(app)["priority"] == "high"
 
-    # An edge older than the setting refuses a camera that names it, so normal is left out.
-    client.post(SAVE, data={**SETTINGS, "priority": "normal"}, follow_redirects=False)
+    # An edge older than the setting refuses a camera that names it, so medium is left out.
+    client.post(SAVE, data={**SETTINGS, "priority": "medium"}, follow_redirects=False)
     config = _registry(client, agent_headers)
     assert "priority" not in config
-    assert camera_from_registry(config).priority == "normal"
+    assert camera_from_registry(config).priority == "medium"
+
+
+@pytest.mark.parametrize(("level", "nearest"), [("very_high", "high"), ("very_low", "low")])
+def test_a_worker_that_does_not_know_a_priority_is_sent_the_nearest(
+    app: FastAPI,
+    client: httpx.Client,
+    agent_headers: dict[str, str],
+    level: str,
+    nearest: str,
+) -> None:
+    client.post("/cameras/new", data=FORM, follow_redirects=False)
+    client.post(SAVE, data={**SETTINGS, "priority": level}, follow_redirects=False)
+    assert _stored(app)["priority"] == level
+    assert f'<option value="{level}" selected>' in client.get("/camera/side-alley/config").text
+
+    assert _registry(client, agent_headers)["priority"] == nearest
+    rows = client.get(
+        "/v1/agent/cameras", params={"priorities": "5"}, headers=agent_headers
+    ).json()["cameras"]
+    config = next(c for c in rows if c["id"] == "side-alley")["config"]
+    assert camera_from_registry(config).priority == level

@@ -220,6 +220,7 @@ def config(
 
 @router.get("/cameras", response_model=CamerasOut)
 def cameras(
+    priorities: str = "",
     session: Session = Depends(get_session),  # noqa: B008
     secrets: EdgeSecrets = Depends(get_edge_secrets),  # noqa: B008
     agent: Agent = Depends(current_agent),  # noqa: B008
@@ -232,6 +233,10 @@ def cameras(
     worker may run are shared out here (``queries.cameras_for``). A camera
     deleted from this agent is listed as disabled, so a worker started from
     a config file that still has it stops running it.
+
+    ``priorities=5`` says the worker knows all five camera priorities. One that
+    does not say so refuses a camera set to ``very_high`` or ``very_low``, so it
+    is sent ``high`` or ``low`` in their place.
     """
     values = _edge_values(secrets)
     now = datetime.now(tz=UTC)
@@ -242,7 +247,7 @@ def cameras(
             id=row.id,
             enabled=row.enabled,
             source=row.source,
-            config=row.edge_config(),
+            config=_known_priority(row.edge_config(), all_five=priorities == "5"),
             # Only a camera onboarded in the UI names values of the API's: a
             # row a heartbeat made (from an edge config file, or a made-up
             # id) names only the default prefix, and must not be sent it.
@@ -258,6 +263,12 @@ def cameras(
     deleted = queries.deleted_cameras(session, agent.id)
     listed += [CameraOut(id=gone, enabled=False, source="edge", config={}) for gone in deleted]
     return CamerasOut(cameras=listed)
+
+
+def _known_priority(entry: dict[str, object], *, all_five: bool) -> dict[str, object]:
+    """``entry`` with a priority the worker accepts (see :func:`cameras`)."""
+    nearest = {"very_high": "high", "very_low": "low"}.get(str(entry.get("priority")))
+    return entry if all_five or nearest is None else {**entry, "priority": nearest}
 
 
 @router.get("/plates", response_model=PlateListsOut)

@@ -11,10 +11,13 @@ frees up it goes to the waiting camera with the highest ``priority``; within
 one priority vehicle and person detection goes first, since the other
 analyses cut their crops from its boxes, then whoever has waited longest. A
 turn is one piece of work (a frame, or one crop of it) and is never cut short.
-Nobody waits for ever: a waiter passed over for ``max_wait_s`` is owed a turn,
-and every other turn that frees up goes to the one owed the longest, so a
-low-priority camera slows down and does not stop. A camera that is stopping
-waits for nothing (:meth:`CameraTurns.stop`).
+A waiter passed over for ``max_wait_s`` is owed a turn, and every other turn
+that frees up goes to the one owed the longest, so a ``low`` camera slows down
+and does not stop. The two ends are outside that rule: while a ``very_high``
+camera waits, every turn goes to it, and a ``very_low`` one is never owed a
+turn, so either can stop the analysis of the cameras below it for as long as
+the host is busy. A camera that is stopping waits for nothing
+(:meth:`CameraTurns.stop`).
 """
 
 from __future__ import annotations
@@ -28,10 +31,16 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Final, Literal
 
-Priority = Literal["high", "normal", "low"]
-RANK: Final[dict[Priority, int]] = {"high": 0, "normal": 1, "low": 2}
+Priority = Literal["very_high", "high", "medium", "low", "very_low"]
+RANK: Final[dict[Priority, int]] = {
+    "very_high": 0,
+    "high": 1,
+    "medium": 2,
+    "low": 3,
+    "very_low": 4,
+}
 MAX_WAIT_S: Final = 5.0
-"""Seconds a waiter is passed over before it is owed a turn, whatever its priority."""
+"""Seconds a waiter is passed over before it is owed a turn, unless it is ``very_low``."""
 
 
 def default_slots() -> int:
@@ -138,13 +147,16 @@ class InferenceTurns:
         By priority, except that every other turn goes to the waiter owed one
         the longest. Were everybody owed a turn to go first, a queue longer
         than ``max_wait_s`` would be served in the order it formed, and on a
-        host that far behind the priority would count for nothing.
+        host that far behind the priority would count for nothing. A
+        ``very_high`` waiter is never put off for one owed a turn, and a
+        ``very_low`` one is never owed any.
         """
         best = min(self._waiting, key=lambda w: (*w.rank, w.ticket))
-        oldest = self._waiting[0]
-        owed = oldest.since <= self._clock() - self._max_wait_s
-        if self._owed_last or not owed or oldest is best:
+        if best.rank[0] == RANK["very_high"] or self._owed_last:
             self._owed_last = False
+            return best
+        oldest = next((w for w in self._waiting if w.rank[0] != RANK["very_low"]), best)
+        if oldest is best or oldest.since > self._clock() - self._max_wait_s:
             return best
         self._owed_last = True
         return oldest
@@ -158,7 +170,7 @@ class CameraTurns:
         priority: The camera's ``priority``.
     """
 
-    def __init__(self, turns: InferenceTurns | None = None, priority: Priority = "normal") -> None:
+    def __init__(self, turns: InferenceTurns | None = None, priority: Priority = "medium") -> None:
         self._turns = turns
         self._rank = RANK[priority]
         self._lock = threading.Lock()

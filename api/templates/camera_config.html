@@ -67,11 +67,16 @@
     <legend>Priority</legend>
     <label>When its edge worker is busy
       <select name="priority">
-        <option value="high" {{ 'selected' if settings_form.priority == 'high' else '' }}>high: analyse this camera first</option>
-        <option value="normal" {{ 'selected' if settings_form.priority not in ('high', 'low') else '' }}>normal</option>
-        <option value="low" {{ 'selected' if settings_form.priority == 'low' else '' }}>low: analyse it after the others</option>
+        {% for value, label in [
+          ('very_high', 'very high: takes every resource it needs first'),
+          ('high', 'high: before medium'),
+          ('medium', 'medium (default)'),
+          ('low', 'low: after medium'),
+          ('very_low', 'very low: only when there is capacity to spare'),
+        ] %}<option value="{{ value }}"{{ ' selected' if settings_form.priority == value else '' }}>{{ label }}</option>
+        {% endfor %}
       </select>
-      <small>Matters only between cameras on the same worker. The worker must run a version that knows this setting: an older one refuses a camera set to high or low.</small>
+      <small>Matters only between cameras on the same worker. While the worker is short of CPU, a very high camera can stop the analysis of every other one, and a very low camera may not be analysed at all. A worker too old to know very high and very low treats them as high and low.</small>
     </label>
   </fieldset>
   <fieldset>

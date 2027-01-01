@@ -80,7 +80,7 @@ cameras:
       lat: null                        # optional decimal degrees
       lon: null
     retention_days: 30                 # events and files are deleted after this
-    priority: high             # high | normal | low: whose inference goes first when the host is busy
+    priority: high             # very_high | high | medium | low | very_low: whose inference goes first when the host is busy
     adapter: dahua
     host: 192.168.86.52
     rtsp_port: 554

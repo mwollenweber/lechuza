@@ -587,9 +587,10 @@ class _CameraBase(BaseModel):
     location: LocationConfig = LocationConfig()
     retention_days: int = Field(default=30, ge=1)
     """Events and their files are deleted this many days after they happen."""
-    priority: Priority = "normal"
+    priority: Priority = "medium"
     """Whose inference goes first when the host cannot keep up with every camera; see
-    ``edge.turns``. Between cameras of one priority the turns are shared."""
+    ``edge.turns``. Between cameras of one priority the turns are shared.
+    ``normal``, the old name of ``medium``, is still read."""
     main_stream: StreamPolicy = StreamPolicy.ALWAYS
     analytics: AnalyticsConfig = AnalyticsConfig()
     zones: ZonesConfig = ZonesConfig()
@@ -597,6 +598,11 @@ class _CameraBase(BaseModel):
     alpr: AlprConfig = AlprConfig()
     face: FaceConfig = FaceConfig()
     police: PoliceConfig = PoliceConfig()
+
+    @field_validator("priority", mode="before")
+    @classmethod
+    def _old_priority_name(cls, value: object) -> object:
+        return "medium" if value == "normal" else value
 
     @model_validator(mode="after")
     def _streams_are_open(self) -> Self:

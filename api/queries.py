@@ -873,7 +873,7 @@ def update_camera_settings(
     camera_id: str,
     zones: dict[str, object],
     detection: dict[str, object],
-    priority: str = "normal",
+    priority: str = "medium",
 ) -> Camera:
     """Set the priority, zones and detection settings of a camera onboarded in the UI.
 
@@ -885,7 +885,7 @@ def update_camera_settings(
         camera_id: The camera.
         zones: The edge config's ``zones`` entry; empty removes it.
         detection: Keys of the edge config's ``detection`` entry to set.
-        priority: ``high``, ``normal`` or ``low``; whose inference goes first on the edge.
+        priority: Whose inference goes first on the edge (``api.models.Priority``).
 
     Returns:
         The camera, changed.
@@ -914,7 +914,7 @@ def update_camera_settings(
     # A new mapping: a JSON column does not see a change made in place.
     stored = dict(camera.settings or {})
     settings = {k: v for k, v in stored.items() if k not in ("zones", "priority")}
-    if priority != "normal":
+    if priority != "medium":
         # The default is left out: an edge older than the setting refuses a camera that has it.
         settings["priority"] = priority
     if zones:

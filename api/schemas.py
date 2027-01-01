@@ -5,11 +5,12 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from api.geocode import MAX_ADDRESS
+from api.models import Priority
 
 _NOT_PLATE = re.compile(r"[^A-Za-z0-9 ._-]")
 """Characters a plate read may not carry: it is shown in pages and confirm prompts."""
@@ -897,7 +898,7 @@ class CameraSettingsForm(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    priority: Literal["high", "normal", "low"] = "normal"
+    priority: Priority = "medium"
     zones_include: list[list[float]] | None = None
     zones_exclude: list[list[list[float]]] = Field(default_factory=list)
     detection_enabled: bool = True
@@ -928,7 +929,7 @@ class CameraSettingsForm(BaseModel):
 
         priority = stored.get("priority")
         return {
-            "priority": priority if priority in ("high", "low") else "normal",
+            "priority": str(priority) if priority in get_args(Priority) else "medium",
             "zones_include": show_polygon(zones.get("include")),
             "zones_exclude": "\n".join(line for line in lines if line),
             "detection_enabled": "" if detection.get("enabled", True) is False else "1",
