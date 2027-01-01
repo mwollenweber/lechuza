@@ -658,6 +658,11 @@ class CameraRunner(threading.Thread):
         if now >= self._next_health:
             self._next_health = now + self.settings.health_interval_s
             self._probe_health()
+        # The police workers send these too, but not while they wait for a turn at
+        # inference, which on a busy host may not come.
+        for worker in (self.police, self.personnel):
+            if worker is not None:
+                worker.send_held()
         self.activity.ticked()
 
     def _start_reader(self, profile: StreamProfile) -> StreamReader:

@@ -76,7 +76,7 @@
         ] %}<option value="{{ value }}"{{ ' selected' if settings_form.priority == value else '' }}>{{ label }}</option>
         {% endfor %}
       </select>
-      <small>Matters only between cameras on the same worker. While the worker is short of CPU, a very high camera can stop the analysis of every other one, and a very low camera may not be analysed at all. A worker too old to know very high and very low treats them as high and low.</small>
+      <small>Matters only between cameras on the same worker. While the worker is short of CPU, a very high camera can stop the analysis of every other one, and a very low camera may not be analysed at all. What such a camera saw just before is saved, and alerted on, only once it is analysed again. A worker too old to know very high and very low treats them as high and low.</small>
     </label>
   </fieldset>
   <fieldset>

@@ -3188,6 +3188,14 @@ The owner asked for `very_low`, `low`, `medium` (the default), `high` and
   `very_high` camera waits, every turn that frees up goes to it. A `very_low`
   one is never owed a turn, so on a busy worker it may not be analysed at all.
   From `low` to `high` a camera that has waited five seconds is still owed one.
+- **Cameras that share one of the two ends still owe each other turns.**
+  Detection goes first within a priority, so without that rule three
+  `very_high` cameras on two turns would run detection only, and no plates,
+  faces or police.
+- **An alert held by the cooldown does not wait for a turn.** The camera's
+  supervision loop sends it. A plate, face or vehicle still being tracked is
+  saved, and alerted on, only when its analysis next runs: until then the
+  worker cannot tell that it has left.
 - **A turn in progress is still never cut short**, so a `very_high` camera can
   wait for one to end.
 - **`normal` is now `medium`**, and an edge config file may still say

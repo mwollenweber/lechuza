@@ -165,6 +165,39 @@ def test_an_overdue_low_still_gets_its_turn_behind_a_very_low_one() -> None:
     assert served == [[True, False, False], [True, True, False], [True, True, True]]
 
 
+@pytest.mark.parametrize("level", get_args(Priority))
+def test_detection_does_not_starve_the_other_analyses_of_its_own_priority(level: Priority) -> None:
+    now = [0.0]
+    turns = InferenceTurns(1, max_wait_s=5, clock=lambda: now[0])
+    rank = RANK[level]
+    assert turns.queue((rank, 0)) is None
+    plates = turns.queue((rank, 1))
+    now[0] = 5.0
+    detections = [turns.queue((rank, 0)) for _ in range(2)]
+    assert plates is not None
+    turns.release()
+    assert plates.granted
+    assert not any(w is None or w.granted for w in detections)
+
+
+def test_overdue_analyses_of_very_high_cameras_go_before_a_longer_overdue_high_one() -> None:
+    now = [0.0]
+    turns = InferenceTurns(1, max_wait_s=5, clock=lambda: now[0])
+    assert turns.queue((RANK["medium"], 0)) is None
+    high = turns.queue((RANK["high"], 0))
+    plates = turns.queue((RANK["very_high"], 1))
+    now[0] = 5.0
+    detection = turns.queue((RANK["very_high"], 0))
+    assert high is not None
+    assert plates is not None
+    assert detection is not None
+    served = []
+    for _ in range(3):
+        turns.release()
+        served.append([w.granted for w in (plates, detection, high)])
+    assert served == [[True, False, False], [True, True, False], [True, True, True]]
+
+
 def test_a_stopping_camera_stops_waiting_and_gives_back_no_turn_it_never_had() -> None:
     turns = InferenceTurns(1)
     camera, other = CameraTurns(turns), CameraTurns(turns)
