@@ -167,7 +167,9 @@ and `VM_DISK_GB` in `.env` set other sizes, and 0 leaves one alone. It:
 - restarts the VM, so every container in it stops for a few minutes. Those
   with a restart policy, the edge included, come back; data is kept;
 - never shrinks the VM, and leaves 20 GB free on the Mac even once the
-  VM's disk is full;
+  VM's disks are full. With less room it grows the disk once to what fits,
+  and again only when there is room for all of it;
+- does not restart a VM for less than 10 GB more disk;
 - goes back to the old size if the VM does not start with the new one;
 - does not try a size again that the VM did not reach (`.vm-tried` in the
   site directory) until `VM_CPUS` changes or `VM_DISK_GB` is raised: Colima
