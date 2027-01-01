@@ -1300,7 +1300,7 @@ class Agent:
         self.metrics: MetricsServer | None = None
         self.watchdog: Watchdog | None = None
         self.purger = Purger(event_roots(config.agent.data_dir), on_removed=self.spool.forget)
-        """Deletes events past their retention, so the disk does not fill."""
+        """Deletes events past their retention, and sent ones sooner when the disk is low."""
         self.failure: str | None = None
         """Why the watchdog asked the agent to exit; ``None`` while healthy."""
         self._stop = threading.Event()
