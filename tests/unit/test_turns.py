@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import threading
 import time
+from typing import get_args
 
 import numpy as np
 import pytest
 
 from edge.capture import CapturedFrame, FrameSampler
 from edge.config import AgentConfig, CameraConfig, camera_from_registry
-from edge.turns import CameraTurns, InferenceTurns, Priority, default_slots
+from edge.turns import RANK, CameraTurns, InferenceTurns, Priority, default_slots
 
 
 def _until(turns: InferenceTurns, waiting: int) -> None:
@@ -40,7 +41,7 @@ def _order(turns: InferenceTurns, queue: list[tuple[str, CameraTurns, bool]]) ->
 
 def test_a_free_turn_goes_to_the_highest_priority_and_detection_first() -> None:
     turns = InferenceTurns(1)
-    low, normal, high = (CameraTurns(turns, p) for p in ("low", "normal", "high"))
+    low, normal, high = (CameraTurns(turns, p) for p in ("low", "medium", "high"))
     ran = _order(
         turns,
         [
@@ -116,6 +117,87 @@ def test_a_queue_that_is_all_overdue_still_goes_by_priority_every_other_turn() -
     assert ran == ["low 0", "high 0", "low 1", "high 1", "low 2"]
 
 
+def _overdue_order(first: Priority, then: Priority) -> list[str]:
+    """Two analyses of ``first`` wait past the limit, then two of ``then`` come: who runs when."""
+    now = [0.0]
+    turns = InferenceTurns(1, max_wait_s=5, clock=lambda: now[0])
+    ran: list[str] = []
+
+    def work(priority: Priority) -> None:
+        with CameraTurns(turns, priority).take():
+            ran.append(priority)
+
+    threads = [threading.Thread(target=work, args=(p,)) for p in (first, first, then, then)]
+    with CameraTurns(turns).take():
+        for count, thread in enumerate(threads, 1):
+            if count == 3:
+                now[0] = 60.0
+            thread.start()
+            _until(turns, count)
+    for thread in threads:
+        thread.join(5)
+    return ran
+
+
+def test_very_high_goes_before_everyone_however_long_they_waited() -> None:
+    assert _overdue_order("high", "very_high") == ["very_high"] * 2 + ["high"] * 2
+
+
+def test_very_low_runs_only_when_nobody_else_waits() -> None:
+    assert _overdue_order("very_low", "low") == ["low"] * 2 + ["very_low"] * 2
+
+
+def test_an_overdue_low_still_gets_its_turn_behind_a_very_low_one() -> None:
+    now = [0.0]
+    turns = InferenceTurns(1, max_wait_s=5, clock=lambda: now[0])
+    assert turns.queue((RANK["medium"], 1)) is None
+    spare = turns.queue((RANK["very_low"], 1))
+    low = turns.queue((RANK["low"], 1))
+    now[0] = 5.0
+    medium = turns.queue((RANK["medium"], 1))
+    assert spare is not None
+    assert low is not None
+    assert medium is not None
+    served = []
+    for _ in range(3):
+        turns.release()
+        served.append([w.granted for w in (low, medium, spare)])
+    assert served == [[True, False, False], [True, True, False], [True, True, True]]
+
+
+@pytest.mark.parametrize("level", get_args(Priority))
+def test_detection_does_not_starve_the_other_analyses_of_its_own_priority(level: Priority) -> None:
+    now = [0.0]
+    turns = InferenceTurns(1, max_wait_s=5, clock=lambda: now[0])
+    rank = RANK[level]
+    assert turns.queue((rank, 0)) is None
+    plates = turns.queue((rank, 1))
+    now[0] = 5.0
+    detections = [turns.queue((rank, 0)) for _ in range(2)]
+    assert plates is not None
+    turns.release()
+    assert plates.granted
+    assert not any(w is None or w.granted for w in detections)
+
+
+def test_overdue_analyses_of_very_high_cameras_go_before_a_longer_overdue_high_one() -> None:
+    now = [0.0]
+    turns = InferenceTurns(1, max_wait_s=5, clock=lambda: now[0])
+    assert turns.queue((RANK["medium"], 0)) is None
+    high = turns.queue((RANK["high"], 0))
+    plates = turns.queue((RANK["very_high"], 1))
+    now[0] = 5.0
+    detection = turns.queue((RANK["very_high"], 0))
+    assert high is not None
+    assert plates is not None
+    assert detection is not None
+    served = []
+    for _ in range(3):
+        turns.release()
+        served.append([w.granted for w in (plates, detection, high)])
+    assert served == [[True, False, False], [True, True, False], [True, True, True]]
+
+
 def test_a_stopping_camera_stops_waiting_and_gives_back_no_turn_it_never_had() -> None:
     turns = InferenceTurns(1)
     camera, other = CameraTurns(turns), CameraTurns(turns)
@@ -187,7 +269,7 @@ def test_no_more_than_the_slots_run_at_once_and_an_error_gives_the_turn_back() -
                 with lock:
                     running[0] -= 1
 
-    threads = [threading.Thread(target=work, args=(p,)) for p in ("high", "normal", "low") * 2]
+    threads = [threading.Thread(target=work, args=(p,)) for p in ("high", "medium", "low") * 2]
     for thread in threads:
         thread.start()
     for thread in threads:
@@ -213,7 +295,10 @@ def test_default_slots(monkeypatch: pytest.MonkeyPatch, cpus: int | None, slots:
 def test_priority_is_a_camera_setting() -> None:
     entry: dict[str, object] = {"id": "gate", "adapter": "dahua", "host": "192.0.2.1"}
     plain: CameraConfig = camera_from_registry(entry)
-    assert plain.priority == "normal"
+    assert plain.priority == "medium"
+    assert camera_from_registry({**entry, "priority": "normal"}).priority == "medium"
+    for level in get_args(Priority):
+        assert camera_from_registry({**entry, "priority": level}).priority == level
     assert camera_from_registry({**entry, "priority": "high"}).priority == "high"
     with pytest.raises(ValueError, match="priority"):
         camera_from_registry({**entry, "priority": "urgent"})

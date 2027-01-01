@@ -3177,3 +3177,30 @@ days of them is an estimated 75 GB. No amount of expiry fits that on the disk.
 
 Not done: the agent cannot see or clear Docker's images and build cache,
 which share its disk. If they grow, it keeps fewer events to make up for it.
+
+## 2027-01-01 Five camera priorities
+
+The owner asked for `very_low`, `low`, `medium` (the default), `high` and
+`very_high`, where a `very_high` camera gets every resource first and a
+`very_low` one only what is spare. This replaces `high`, `normal` and `low`.
+
+- **The two ends leave the "nobody starves" rule of 2026-12-23.** While a
+  `very_high` camera waits, every turn that frees up goes to it. A `very_low`
+  one is never owed a turn, so on a busy worker it may not be analysed at all.
+  From `low` to `high` a camera that has waited five seconds is still owed one.
+- **Cameras that share one of the two ends still owe each other turns.**
+  Detection goes first within a priority, so without that rule three
+  `very_high` cameras on two turns would run detection only, and no plates,
+  faces or police.
+- **An alert held by the cooldown does not wait for a turn.** The camera's
+  supervision loop sends it. A plate, face or vehicle still being tracked is
+  saved, and alerted on, only when its analysis next runs: until then the
+  worker cannot tell that it has left.
+- **A turn in progress is still never cut short**, so a `very_high` camera can
+  wait for one to end.
+- **`normal` is now `medium`**, and an edge config file may still say
+  `normal`. Nothing stored changes: the default was never stored.
+- **An older worker is sent `high` or `low`** for the two new levels. It would
+  refuse a camera with a priority it does not know, and lose it at its next
+  start. A worker that knows all five says so when it asks for its cameras
+  (`priorities=5`).

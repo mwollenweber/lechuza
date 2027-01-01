@@ -281,7 +281,13 @@ class ApiClient:
             ApiError: If the request fails or the body holds no ``cameras`` list.
         """
         try:
-            response = self._client.get(f"{self.base_url}/v1/agent/cameras", headers=self._headers)
+            response = self._client.get(
+                f"{self.base_url}/v1/agent/cameras",
+                # Says this edge knows very_high and very_low; without it the API
+                # sends the nearest priority an older one accepts.
+                params={"priorities": "5"},
+                headers=self._headers,
+            )
         except httpx.HTTPError as exc:
             msg = f"/v1/agent/cameras: {type(exc).__name__}"
             raise ApiError(msg) from exc

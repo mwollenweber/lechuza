@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from edge.agent import Agent, CameraRunner, camera_payload, event_roots
+from edge.alerts import AlertDispatcher, PoliceAlert
 from edge.config import (
     AgentConfig,
     ApiConfig,
@@ -20,6 +21,7 @@ from edge.config import (
     PoliceConfig,
 )
 from edge.metrics import Sample
+from edge.police import AlertCooldown
 from tests.unit.fakes import FakeAdapter
 
 
@@ -218,3 +220,48 @@ def test_stopping_waits_for_the_workers_not_only_the_runners(
         "still stopping" in r.getMessage() and r.cameras == ["front"]  # type: ignore[attr-defined]
         for r in caplog.records
     )
+
+
+def test_a_held_alert_is_sent_while_the_police_workers_get_no_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config(tmp_path, police=True, alert=True, personnel=PersonnelConfig(alert=True))
+    dispatcher = AlertDispatcher([])
+    queued: list[object] = []
+    monkeypatch.setattr(dispatcher, "enqueue", queued.append)
+    now = [100.0]
+    vehicles, people = AlertCooldown(), AlertCooldown()
+    # Its workers never run, as when every turn at inference goes to another camera.
+    runner = CameraRunner(
+        config.cameras[0],
+        config.agent,
+        FakeAdapter("front"),
+        text_backend_factory=lambda _c: _Reader(),
+        alerts=dispatcher,
+        police_cooldown=vehicles,
+        personnel_cooldown=people,
+        clock=lambda: now[0],
+    )
+    assert runner.police is not None
+    assert runner.personnel is not None
+    limits = {
+        "car": (vehicles, runner.police.config.alert_cooldown_s),
+        "person": (people, runner.personnel.settings.alert_cooldown_s),
+    }
+    for label, (cooldown, cooldown_s) in limits.items():
+        for event_id in ("sent", "held"):
+            alert = PoliceAlert(
+                "front", "Front gate", "", "", event_id, 1.0, "markings", ("POLICE",), label
+            )
+            cooldown.offer(alert, now[0], cooldown_s)
+
+    runner.tick()
+    assert not queued  # both cooldowns are still running
+    now[0] += max(cooldown_s for _, cooldown_s in limits.values())
+    runner.tick()
+    runner.tick()  # sent once
+    assert all(isinstance(a, PoliceAlert) and a.delayed for a in queued)
+    assert [(a.label, a.event_id) for a in queued if isinstance(a, PoliceAlert)] == [
+        ("car", "held"),
+        ("person", "held"),
+    ]

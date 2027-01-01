@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, validates
+
+Priority = Literal["very_high", "high", "medium", "low", "very_low"]
+"""A camera's priority, as ``edge.turns`` ranks it; kept in ``Camera.settings``."""
 
 
 class Base(DeclarativeBase):
