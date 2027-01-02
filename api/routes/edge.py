@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from api import agents, edgeconf, queries, users
 from api.auth import get_session
 from api.edgeconf import EdgeSecrets, EdgeSecretsError
-from api.models import Camera
+from api.models import Agent, Camera
 from api.routes.ui import _page
 
 router = APIRouter(tags=["ui"], dependencies=[Depends(users.require_admin)])
@@ -117,6 +117,7 @@ def _render(  # pylint: disable=too-many-arguments
         "edge.html",
         title="Edge workers",
         workers=queries.agents(session),
+        offers=_offers(session),
         live=queries.live_agents(session, datetime.now(tz=UTC), edgeconf.LIVE_S),
         running=running,
         unassigned=running.get(None, 0),
@@ -134,6 +135,53 @@ def _render(  # pylint: disable=too-many-arguments
         note=note,
         new_key=new_key,
     )
+
+
+def _offers(session: Session) -> list[dict[str, object]]:
+    """The config files workers still run from and offer to hand over, for the page."""
+    offers: list[dict[str, object]] = []
+    for worker in queries.agents(session):
+        offer = worker.offer
+        if not isinstance(offer, dict) or worker.offer_taken_at is not None:
+            continue
+        cameras = offer.get("cameras")
+        offers.append(
+            {
+                "worker": worker.id,
+                "cameras": [
+                    str(c.get("id", "?"))
+                    for c in (cameras if isinstance(cameras, list) else [])
+                    if isinstance(c, dict)
+                ],
+                "settings": json.dumps(offer.get("settings") or {}, indent=2),
+                "entries": json.dumps(cameras if isinstance(cameras, list) else [], indent=2),
+                "names": offer.get("names") or [],
+            }
+        )
+    return offers
+
+
+def _filled_in(kept: dict[str, object], offered: object) -> dict[str, object]:
+    """The settings document with what a config file sets and the document does not.
+
+    The document is every worker's, so what it already says stays; the file's
+    settings fill in the rest, and its alert channels are taken when the
+    document has none. The worker's name stays the worker's own.
+    """
+    offered = offered if isinstance(offered, dict) else {}
+    merged = dict(kept)
+    for section in edgeconf.SECTIONS:
+        theirs, ours = offered.get(section), kept.get(section)
+        if section == "alerts":
+            if not ours and theirs:
+                merged[section] = theirs
+            continue
+        if not isinstance(theirs, dict):
+            continue
+        theirs = {k: v for k, v in theirs.items() if (section, k) != ("agent", "name")}
+        if theirs:
+            merged[section] = {**theirs, **(ours if isinstance(ours, dict) else {})}
+    return merged
 
 
 def _secrets(request: Request) -> EdgeSecrets:
@@ -193,6 +241,150 @@ def worker_delete(
     with contextlib.suppress(ValueError):
         agents.delete_agent(session, worker_id)
     return RedirectResponse("/edge", status_code=303)
+
+
+@router.post("/edge/workers/{worker_id}/takeover", response_model=None)
+def worker_takeover(
+    request: Request,
+    worker_id: str,
+    session: Session = Depends(get_session),  # noqa: B008
+) -> Response:
+    """Take over the config file a worker still runs from, as the worker offered it.
+
+    Its cameras become cameras kept here, run by that worker only, and its
+    settings fill in what the settings document does not say. The worker
+    learns of it at its next heartbeat: it sends the secret values the file
+    named and starts again without the file. Nothing is kept if any part is
+    refused.
+    """
+    secrets = _secrets(request)
+    worker = session.get(Agent, worker_id)
+    if worker is None or not isinstance(worker.offer, dict) or worker.offer_taken_at is not None:
+        return _render(request, session, secrets, error=f"{worker_id}: no config file to take over")
+    try:
+        cameras, alerts_left = _take_offer(session, secrets, worker)
+    except (ValueError, EdgeSecretsError) as exc:
+        session.rollback()
+        return _render(request, session, secrets, error=f"take over {worker_id}: {exc}")
+    note = (
+        f"Took over {worker_id}'s config file: {cameras} cameras. At its next heartbeat the"
+        " worker sends the passwords the file named and starts again without the file."
+    )
+    if alerts_left:
+        note += (
+            " Its alert channels were not taken: they name values already kept here."
+            " Add them to the settings below if they are wanted."
+        )
+    return _render(request, session, secrets, note=note)
+
+
+def _take_offer(session: Session, secrets: EdgeSecrets, worker: Agent) -> tuple[int, bool]:
+    """Keep what a worker's offer holds and mark it taken over.
+
+    Returns:
+        How many cameras were kept, and whether its alert channels were left out.
+
+    Raises:
+        ValueError: If any part is refused; the caller rolls back.
+        EdgeSecretsError: If the values kept here could not be read.
+    """
+    offer = dict(worker.offer or {})
+    kept = set(secrets.load(fresh=True))
+    entries, renamed = _own_cameras(session, worker.id, offer.get("cameras"), kept)
+    settings, alerts_left = _own_alerts(offer.get("settings"), kept)
+    document = {
+        "settings": _filled_in(queries.edge_settings(session), settings),
+        "cameras": entries,
+    }
+    cameras = _take_over(session, secrets, document, worker.id)[0]
+    worker.offer = {**offer, "renamed": renamed}
+    worker.offer_taken_at = datetime.now(tz=UTC)
+    return cameras, alerts_left
+
+
+def _own_cameras(
+    session: Session, worker_id: str, offered: object, kept: set[str]
+) -> tuple[list[object], dict[str, list[str]]]:
+    """The cameras of a worker's offer, so that taking them gives the worker nothing of another's.
+
+    The offer is the worker's word, checked by its key alone. A camera it
+    lists must not be one kept here already, or another worker's. And a value
+    name it refers to that is already kept here is another site's: the camera
+    is pointed at names of its own (``edgeconf.camera_prefix``), which the
+    worker's values are then kept under, so it is never sent the other value.
+
+    Returns:
+        The camera entries to keep, and for each name that was changed the
+        names the worker's value of it goes under.
+
+    Raises:
+        ValueError: If a camera is not the worker's to hand over.
+    """
+    entries: list[object] = []
+    renamed: dict[str, list[str]] = {}
+    for entry in offered if isinstance(offered, list) else []:
+        camera_id = entry.get("id") if isinstance(entry, dict) else None
+        if not isinstance(entry, dict) or not isinstance(camera_id, str):
+            # Refused for what it is when the cameras are kept.
+            entries.append(entry)
+            continue
+        row = session.get(Camera, camera_id)
+        if row is not None and row.deleted_at is None:
+            if row.source == "ui":
+                msg = f"{camera_id}: already a camera kept here"
+                raise ValueError(msg)
+            if row.agent_id not in (None, worker_id):
+                msg = f"{camera_id}: a camera of worker {row.agent_id}"
+                raise ValueError(msg)
+        entries.append(_own_entry(entry, edgeconf.camera_prefix(camera_id), kept, renamed))
+    return entries, renamed
+
+
+def _own_entry(
+    entry: dict[str, object], prefix: str, kept: set[str], renamed: dict[str, list[str]]
+) -> dict[str, object]:
+    """A camera entry pointed at names under ``prefix`` for any value name already ``kept``.
+
+    ``renamed`` gains, for each name changed, the name the worker's value goes under.
+
+    Raises:
+        ValueError: If a name under ``prefix`` is kept already too.
+    """
+    entry = dict(entry)
+    changes: dict[str, str] = {}
+    if entry.get("adapter") == "dahua":
+        env = str(entry.get("credentials_env") or "DAHUA")
+        if {f"{env}_USER", f"{env}_PASS"} & kept:
+            # Both or neither: a sign-in is not split between two sites' names.
+            changes = {f"{env}_{part}": f"{prefix}_{part}" for part in ("USER", "PASS")}
+            entry["credentials_env"] = prefix
+    elif entry.get("adapter") == "generic":
+        for key, suffix in (("sub_url_env", "SUB_URL"), ("main_url_env", "MAIN_URL")):
+            name = entry.get(key)
+            if isinstance(name, str) and name in kept:
+                changes[name] = entry[key] = f"{prefix}_{suffix}"
+    for name, given in changes.items():
+        if given in kept:
+            msg = f"{given} is already kept here; remove that value first"
+            raise ValueError(msg)
+        renamed.setdefault(name, []).append(given)
+    return entry
+
+
+def _own_alerts(offered: object, kept: set[str]) -> tuple[dict[str, object], bool]:
+    """A worker's offered settings, without alert channels that name a value already kept here.
+
+    Every worker is sent the values the alert channels name, so a channel
+    from an offer must not name one that is another's.
+
+    Returns:
+        The settings to fill in from, and whether the alert channels were left out.
+    """
+    settings = dict(offered) if isinstance(offered, dict) else {}
+    if settings.get("alerts") and edgeconf.alert_names(settings) & kept:
+        del settings["alerts"]
+        return settings, True
+    return settings, False
 
 
 @router.post("/edge/settings", response_model=None)

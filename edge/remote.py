@@ -15,6 +15,7 @@ what the config file held. Where a worker keeps its data is its own business
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -47,6 +48,11 @@ RESERVED: Final = re.compile(
 """Names that steer the process, its libraries or its connections, never a secret value."""
 STARTED_WITH: Final = frozenset(os.environ)
 """What the worker's own environment set: a value the API sends never replaces one."""
+TAKEN_OVER_FILE: Final = "taken-over.json"
+"""Under the data dir of a worker whose config file the API took over: from then on it
+runs without the file, which only says where the API is and which variable holds its key."""
+_released: set[str] = set()
+"""Names the worker's environment set that the API keeps now, so the API's value goes first."""
 RETRY_S: Final = (5.0, 15.0, 30.0, 60.0)
 """Seconds between tries while the API does not answer at start-up; the last repeats."""
 
@@ -101,6 +107,43 @@ def local_config() -> EdgeConfig:
     return build_config({})
 
 
+def taken_over(data_dir: Path) -> list[str] | None:
+    """The names the API keeps for a worker whose config file it took over; ``None`` if it did not.
+
+    A note that cannot be read still says the file was taken over.
+    """
+    try:
+        note = json.loads((data_dir / TAKEN_OVER_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except OSError, ValueError:
+        return []
+    names = note.get("kept") if isinstance(note, dict) else None
+    return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+
+
+def mark_taken_over(data_dir: Path, kept: list[str]) -> None:
+    """Note that the API took this worker's config file over, and which values it keeps.
+
+    Raises:
+        OSError: If the note cannot be written; the worker then stays on its file.
+    """
+    data_dir.mkdir(parents=True, exist_ok=True)
+    path = data_dir / TAKEN_OVER_FILE
+    scratch = path.with_suffix(".tmp")
+    scratch.write_text(json.dumps({"kept": sorted(kept)}), encoding="utf-8")
+    scratch.replace(path)
+
+
+def release(names: list[str]) -> None:
+    """Let the API's value of each name replace the one this worker's environment set.
+
+    For the values of a config file the API took over: the API keeps them
+    now, so a password changed on a camera's page reaches this worker.
+    """
+    _released.update(names)
+
+
 def keep(values: Mapping[str, object]) -> bool:
     """Hold secret values in the process's environment, and keep them out of the log.
 
@@ -113,7 +156,8 @@ def keep(values: Mapping[str, object]) -> bool:
     for name, value in values.items():
         if not isinstance(value, str) or not value:
             continue
-        if not VALUE_NAME.match(name) or RESERVED.match(name) or name in STARTED_WITH:
+        ours = name in STARTED_WITH and name not in _released
+        if not VALUE_NAME.match(name) or RESERVED.match(name) or ours:
             # Only a camera's sign-in or an alert channel's: never a name that
             # would point the worker elsewhere (a proxy, the API, its libraries).
             refused.append(name[:64])

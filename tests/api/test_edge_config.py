@@ -336,3 +336,176 @@ def test_an_import_with_a_value_of_the_wrong_kind_is_refused_not_a_crash(
     assert "import: a camera has a value the database cannot keep" in refused.text
     with app.state.sessions() as session:
         assert session.get(Camera, "porty") is None
+
+
+OFFER = {
+    "settings": {
+        "agent": {"name": "garage-box", "thumbnails": "off", "thumbnail_interval_s": 20},
+        "alerts": [{"type": "slack"}],
+    },
+    "cameras": [
+        {
+            "id": "front-gate",
+            "adapter": "dahua",
+            "host": "192.168.86.52",
+            "credentials_env": "DAHUA",
+            "priority": "high",
+            "alpr": {"stream": "main"},
+        }
+    ],
+    "names": ["DAHUA_PASS", "DAHUA_USER", "SLACK_WEBHOOK_URL", "not a name"],
+}
+"""What a worker that runs from a config file says the file holds."""
+TAKE = "/edge/workers/default/takeover"
+
+
+def test_a_worker_offers_its_config_file_and_an_admin_takes_it_over(
+    app: FastAPI, client: httpx.Client, viewer: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    client.post(
+        "/edge/settings",
+        data={"settings": json.dumps({"agent": {"thumbnails": "always"}})},
+        follow_redirects=False,
+    )
+    # Another site's value under a name the file uses too.
+    client.post("/edge/values", data={"name": "DAHUA_USER", "value": "someone-else"})
+
+    offered = client.post("/v1/agent/offer", json=OFFER, headers=agent_headers)
+    assert offered.json() == {"taken_over": False}
+    # Nothing changes, and no value is taken, until an admin says so.
+    early = client.post(
+        "/v1/agent/values", json={"values": {"DAHUA_PASS": "early"}}, headers=agent_headers
+    )
+    assert early.status_code == 409
+    rows = client.get("/v1/agent/cameras", headers=agent_headers).json()["cameras"]
+    assert next(c for c in rows if c["id"] == "front-gate")["source"] == "edge"
+    page = client.get("/edge").text
+    assert f'action="{TAKE}"' in page
+    assert "front-gate" in page
+    assert "not a name" not in page
+    assert viewer.post(TAKE, follow_redirects=False).status_code == 403
+
+    done = client.post(TAKE)
+    assert "Took over default" in done.text
+    assert f'action="{TAKE}"' not in client.get("/edge").text
+    rows = client.get("/v1/agent/cameras", headers=agent_headers).json()["cameras"]
+    front = next(c for c in rows if c["id"] == "front-gate")
+    assert front["source"] == "ui"
+    assert front["config"]["host"] == "192.168.86.52"
+    # DAHUA_USER is another site's here, so the camera is given names of its own.
+    assert front["config"]["credentials_env"] == "CAM_FRONT_GATE"
+    assert front["credentials"] == {}
+    assert front["config"]["priority"] == "high"
+    assert front["config"]["alpr"] == {"stream": "main"}
+    with app.state.sessions() as session:
+        assert session.get(Camera, "front-gate").agent_id == "default"  # type: ignore[union-attr]
+    # The settings kept here stay; the file's fill in the rest. Its name is the worker's own.
+    sent = client.get("/v1/agent/config", headers=agent_headers).json()
+    assert sent["settings"] == {
+        "agent": {"thumbnails": "always", "thumbnail_interval_s": 20},
+        "alerts": [{"type": "slack"}],
+    }
+
+    # The worker hears of it at its next heartbeat and sends the values the file named.
+    again = client.post("/v1/agent/offer", json=OFFER, headers=agent_headers)
+    assert again.json() == {"taken_over": True}
+    values = {
+        "DAHUA_USER": "admin",
+        "DAHUA_PASS": "file-test-pass",
+        "SLACK_WEBHOOK_URL": WEBHOOK,
+        "NOT_THE_FILES": "x",
+    }
+    answer = client.post("/v1/agent/values", json={"values": values}, headers=agent_headers)
+    # Only what is kept under the worker's own name for it is the API's to send from now on.
+    assert answer.json() == {"kept": ["SLACK_WEBHOOK_URL"]}
+    rows = client.get("/v1/agent/cameras", headers=agent_headers).json()["cameras"]
+    front = next(c for c in rows if c["id"] == "front-gate")
+    # The worker's sign-in, under the camera's own names; the other site's is not sent.
+    assert front["credentials"] == {
+        "CAM_FRONT_GATE_USER": "admin",
+        "CAM_FRONT_GATE_PASS": "file-test-pass",
+    }
+    assert app.state.edge_secrets.load(fresh=True)["DAHUA_USER"] == "someone-else"
+    assert client.get("/v1/agent/config", headers=agent_headers).json()["values"] == {
+        "SLACK_WEBHOOK_URL": WEBHOOK
+    }
+    assert "NOT_THE_FILES" not in client.get("/edge").text
+
+    assert "no config file to take over" in client.post(TAKE).text
+    assert "no config file to take over" in client.post("/edge/workers/nobody/takeover").text
+
+
+def test_an_offer_that_cannot_be_kept_is_refused_whole(
+    app: FastAPI, client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    bad = {"cameras": [{"id": "new-one", "adapter": "dahua"}, {"id": "No Id"}]}
+    assert client.post("/v1/agent/offer", json=bad, headers=agent_headers).is_success
+    refused = client.post(TAKE)
+    assert "take over default: cameras: every camera needs an id" in refused.text
+    with app.state.sessions() as session:
+        assert session.get(Camera, "new-one") is None
+        assert session.get(Agent, "default").offer_taken_at is None  # type: ignore[union-attr]
+    unknown = client.post("/v1/agent/offer", json={"values": {}}, headers=agent_headers)
+    assert unknown.status_code == 422
+
+
+def test_a_taken_over_file_keeps_its_names_when_nothing_else_uses_them(
+    client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    client.post("/v1/agent/offer", json=OFFER, headers=agent_headers)
+    assert "Took over default" in client.post(TAKE).text
+    values = {"DAHUA_USER": "admin", "DAHUA_PASS": "file-test-pass", "SLACK_WEBHOOK_URL": WEBHOOK}
+    answer = client.post("/v1/agent/values", json={"values": values}, headers=agent_headers)
+    assert answer.json() == {"kept": ["DAHUA_PASS", "DAHUA_USER", "SLACK_WEBHOOK_URL"]}
+    rows = client.get("/v1/agent/cameras", headers=agent_headers).json()["cameras"]
+    front = next(c for c in rows if c["id"] == "front-gate")
+    assert front["config"]["credentials_env"] == "DAHUA"
+    assert front["credentials"] == {"DAHUA_USER": "admin", "DAHUA_PASS": "file-test-pass"}
+    # A second send changes nothing: a value kept is never replaced.
+    changed = {"DAHUA_PASS": "another-test-pass"}
+    answer = client.post("/v1/agent/values", json={"values": changed}, headers=agent_headers)
+    assert answer.json() == {"kept": []}
+
+
+def test_an_offer_cannot_reach_what_is_not_the_workers(
+    app: FastAPI, client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    # A camera kept here, with a sign-in of its own, and an alert channel's value.
+    client.post("/cameras/new", data=FORM, follow_redirects=False)
+    client.post("/edge/values", data={"name": "SLACK_WEBHOOK_URL", "value": WEBHOOK})
+    with app.state.sessions() as session:
+        before = session.get(Camera, "side-alley").host  # type: ignore[union-attr]
+
+    # Listing that camera does not make it the worker's.
+    grab = {"cameras": [{"id": "side-alley", "adapter": "dahua", "host": "203.0.113.9"}]}
+    client.post("/v1/agent/offer", json=grab, headers=agent_headers)
+    assert "side-alley: already a camera kept here" in client.post(TAKE).text
+    with app.state.sessions() as session:
+        assert session.get(Camera, "side-alley").host == before  # type: ignore[union-attr]
+
+    # Nor does naming its values, or an alert channel's, get them sent.
+    names = {
+        "settings": {"alerts": [{"type": "slack"}]},
+        "cameras": [
+            {
+                "id": "lure",
+                "adapter": "dahua",
+                "host": "203.0.113.9",
+                "credentials_env": "CAM_SIDE_ALLEY",
+            }
+        ],
+        "names": ["CAM_SIDE_ALLEY_PASS", "CAM_SIDE_ALLEY_USER", "SLACK_WEBHOOK_URL"],
+    }
+    client.post("/v1/agent/offer", json=names, headers=agent_headers)
+    done = client.post(TAKE)
+    assert "Took over default" in done.text
+    assert "Its alert channels were not taken" in done.text
+    rows = client.get("/v1/agent/cameras", headers=agent_headers).json()["cameras"]
+    lure = next(c for c in rows if c["id"] == "lure")
+    assert lure["config"]["credentials_env"] == "CAM_LURE"
+    assert lure["credentials"] == {}
+    sent = client.get("/v1/agent/config", headers=agent_headers).json()
+    assert sent["settings"].get("alerts") is None
+    assert sent["values"] == {}

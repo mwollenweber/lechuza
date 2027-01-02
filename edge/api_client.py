@@ -210,6 +210,27 @@ class ApiClient:
         answer = self._post("/v1/agent/heartbeat", body)
         return answer if isinstance(answer, dict) else {}
 
+    def offer(self, document: dict[str, object]) -> bool:
+        """Tell the API what the config file this worker runs from holds.
+
+        Returns:
+            Whether an admin has taken the file over.
+
+        Raises:
+            ApiError: If the request fails; ``ApiRejectedError`` with 404 from
+                an API that predates the offer.
+        """
+        return bool(self._post("/v1/agent/offer", document).get("taken_over"))
+
+    def send_values(self, values: dict[str, str]) -> list[str]:
+        """Hand the API the secret values a taken-over config file named.
+
+        Returns:
+            The names the API now keeps with the value sent.
+        """
+        kept = self._post("/v1/agent/values", {"values": values}).get("kept")
+        return [name for name in kept if isinstance(name, str)] if isinstance(kept, list) else []
+
     def config(self) -> dict[str, object]:
         """The settings every worker runs on, with the values the alert channels need."""
         try:
@@ -478,6 +499,8 @@ class Uplink(threading.Thread):
             trusted: with ``True`` when the API refuses this worker's key
             (it was removed), with ``False`` when no registry has been read
             for so long that another worker may be given its shared cameras.
+        on_heartbeat: Called after each heartbeat the API took, before the
+            registry is read.
     """
 
     def __init__(
@@ -496,8 +519,10 @@ class Uplink(threading.Thread):
         backoff_max_s: float = 60.0,
         clock: Callable[[], float] = time.monotonic,
         on_registry_lost: Callable[[bool], None] | None = None,
+        on_heartbeat: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(name="uplink", daemon=True)
+        self._on_heartbeat = on_heartbeat
         self.client = client
         self.spool = spool
         self._agent = agent
@@ -652,6 +677,17 @@ class Uplink(threading.Thread):
                 # A bad registry entry must not kill the uplink thread.
                 log.exception("applying camera registry failed")
 
+    def _after_heartbeat(self) -> None:
+        """Run what the agent does after a heartbeat the API took; a failure is logged."""
+        if self._on_heartbeat is None:
+            return
+        try:
+            self._on_heartbeat()
+        except ApiError as exc:
+            log.warning("after the heartbeat: a call failed", extra={"error": str(exc)})
+        except Exception:  # pylint: disable=broad-exception-caught
+            log.exception("after the heartbeat: failed")
+
     def _heartbeat(self) -> None:
         try:
             self._send_heartbeat()
@@ -675,6 +711,7 @@ class Uplink(threading.Thread):
             with self._lock:
                 self._heartbeats += 1
             log.debug("heartbeat sent")
+            self._after_heartbeat()
         if self._on_config is not None and self._config_seen:
             self._on_config(self._config_seen)
         if self._on_registry is not None:

@@ -3221,3 +3221,42 @@ the worker takes it from the registry.
 - **It holds across a restart without the API**, from the saved registry.
 - **A worker older than this keeps the file's priority.** The health page
   shows the priority each camera runs at.
+
+## 2027-01-01 Every edge setting is kept by the API and set in the UI
+
+The owner asked that no setting live only on an edge host. Two did: a worker
+set up before workers took their settings from the API still ran from its
+config file, and the plate, face and police settings of a camera had no form.
+
+- **A worker that runs from a file offers it to the API** after every
+  heartbeat (`POST /v1/agent/offer`): its settings, its cameras and the names
+  of the secret values they refer to. No value is sent.
+- **An admin takes it over on the edge workers page**, with one button.
+  Nothing has to be done on the edge host, which `./edge.sh export` and a
+  paste needed. The worker's key alone cannot do it: the cameras become rows
+  with hosts an admin has not seen, and the settings reach every worker.
+- **The cameras become cameras kept here, pinned to that worker.** The file's
+  settings fill in what the settings document does not say; what it says
+  stays, since it is every worker's. The worker's name stays its own.
+- **Taking an offer gives the worker nothing of another's.** The offer is the
+  worker's word, checked by its key alone. A camera it lists that is kept
+  here already, or is another worker's, is refused. A camera that names a
+  value already kept here is given names of its own, and alert channels that
+  name one are left out, so the worker is never sent that value.
+- **Only then does the worker send the values the file named**
+  (`POST /v1/agent/values`). The API keeps a name the offer listed that it
+  does not keep yet, and never replaces a value: another site's under the
+  same name stays, and the worker goes on using its own for that name.
+- **The worker then restarts without the file.** A note in its data dir
+  (`taken-over.json`) says so; from then on the file only says where the API
+  is and which variable holds the key. For the values the API keeps, the
+  API's goes ahead of the worker's environment, so a password changed on a
+  camera's page reaches it.
+- **A camera's `alpr`, `face`, `police` and detector settings are typed as
+  JSON on its page**, as the settings document is. The API checks the shape
+  only: it does not carry the edge's code. The edge checks every value, and a
+  camera it refuses keeps its last good settings.
+
+What stays on an edge host: the API's address, the worker's key, where it
+keeps its data, and the image it runs (`infra/edge/env.example`). A worker
+cannot ask the API for its settings without the first two.

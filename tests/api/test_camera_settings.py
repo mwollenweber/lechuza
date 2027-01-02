@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 from fastapi import FastAPI
@@ -376,3 +378,62 @@ def test_only_an_admin_may_see_or_save_a_file_camera_priority(
     )
     assert "onboarded here" in client.post("/camera/side-alley/priority", data=high).text
     assert "priority" not in _stored(app)
+
+
+ANALYSIS = "/camera/side-alley/analysis"
+
+
+def test_an_admin_sets_the_other_analysis_settings_as_json(
+    app: FastAPI, client: httpx.Client, viewer: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    client.post("/cameras/new", data=FORM, follow_redirects=False)
+    client.post(SAVE, data=SETTINGS, follow_redirects=False)
+    document = {
+        "alpr": {"every_nth_frame": 3, "min_ocr_confidence": 0.6},
+        "police": {"min_marking_frames": 4},
+        "detection": {"onnx_threads": 1},
+    }
+    saved = client.post(ANALYSIS, data={"analysis": json.dumps(document)}, follow_redirects=False)
+    assert saved.status_code == 303
+    config = _registry(client, agent_headers)
+    assert config["alpr"] == document["alpr"]
+    assert config["police"] == document["police"]
+    # The form's detection settings and zones stay as they were.
+    assert config["detection"]["onnx_threads"] == 1
+    assert config["detection"]["every_nth_frame"] == 3
+    assert "zones" in config
+    edge = camera_from_registry(config)
+    assert edge.alpr.every_nth_frame == 3
+    assert edge.police.min_marking_frames == 4
+    assert "min_ocr_confidence" in client.get("/camera/side-alley/config").text
+
+    # Saving the form keeps what was typed as JSON.
+    client.post(SAVE, data=SETTINGS, follow_redirects=False)
+    assert _registry(client, agent_headers)["detection"]["onnx_threads"] == 1
+    assert _registry(client, agent_headers)["alpr"] == document["alpr"]
+
+    before = _stored(app)
+    for typed, said in [
+        ("{not json", "not JSON"),
+        ('{"zones": {}}', "zones cannot be set here"),
+        ('{"detection": {"stream": "main"}}', "detection.stream is set on the form above"),
+        ('{"alpr": 3}', "alpr is an object of settings"),
+        ("[1]", "a JSON object"),
+    ]:
+        refused = client.post(ANALYSIS, data={"analysis": typed})
+        assert said in refused.text
+        assert _stored(app) == before
+    assert viewer.post(ANALYSIS, data={"analysis": "{}"}, follow_redirects=False).status_code == 403
+    for http in (viewer,):
+        assert f'action="{ANALYSIS}"' not in http.get("/camera/side-alley/config").text
+
+    # Empty goes back to the edge's defaults, and leaves the form's settings.
+    client.post(ANALYSIS, data={"analysis": ""}, follow_redirects=False)
+    config = _registry(client, agent_headers)
+    assert "alpr" not in config
+    assert "police" not in config
+    assert "onnx_threads" not in config["detection"]
+    assert config["detection"]["every_nth_frame"] == 3
+
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    assert "edge config file" in client.post("/camera/front-gate/analysis", data={}).text

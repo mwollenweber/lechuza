@@ -6,6 +6,7 @@ Search is in ``api.search`` and tags are in ``api.tags``.
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -922,6 +923,86 @@ def update_camera_settings(
     if zones:
         settings["zones"] = zones
     settings["detection"] = merged
+    camera.settings = settings
+    camera.updated_at = datetime.now(tz=UTC)
+    return camera
+
+
+ANALYSIS_SECTIONS = ("alpr", "face", "police", "detection")
+"""The parts of a camera's edge config entry kept in ``settings`` as the edge reads them."""
+DETECTION_FORM = frozenset(
+    {"enabled", "stream", "every_nth_frame", "min_confidence", "presence_s", "parked_after_s"}
+)
+"""The ``detection`` keys the settings form has fields for; the rest are typed as JSON."""
+MAX_ANALYSIS = 16 * 1024
+
+
+def camera_analysis(settings: dict[str, object] | None) -> dict[str, object]:
+    """A camera's analysis settings that no form field holds, as the page shows them."""
+    stored = dict(settings or {})
+    shown: dict[str, object] = {}
+    for section in ANALYSIS_SECTIONS:
+        value = stored.get(section)
+        if not isinstance(value, dict):
+            continue
+        if section == "detection":
+            value = {k: v for k, v in value.items() if k not in DETECTION_FORM}
+        if value:
+            shown[section] = value
+    return shown
+
+
+def update_camera_analysis(session: Session, camera_id: str, document: object) -> Camera:
+    """Set the plate, face, police and detector settings of a camera onboarded in the UI.
+
+    ``document`` holds any of ``alpr``, ``face``, ``police`` and ``detection``,
+    as an entry of the edge config file does. It replaces what was kept of
+    them, except the ``detection`` keys the settings form holds. The edge
+    checks every value: a camera whose settings it refuses keeps running on
+    its last good ones, and the worker's log says why.
+
+    Raises:
+        ValueError: If the camera does not exist, came from an edge config
+            file, or the document is not of that shape.
+    """
+    camera = session.scalar(
+        select(Camera).where(Camera.id == camera_id, Camera.deleted_at.is_(None)).with_for_update()
+    )
+    if camera is None:
+        msg = "unknown camera"
+        raise ValueError(msg)
+    if camera.source != "ui":
+        msg = "this camera is defined in its edge config file; edit it there"
+        raise ValueError(msg)
+    if not isinstance(document, dict):
+        msg = "analysis: a JSON object with any of " + ", ".join(ANALYSIS_SECTIONS)
+        raise ValueError(msg)
+    unknown = sorted(set(document) - set(ANALYSIS_SECTIONS))
+    if unknown:
+        msg = f"analysis: {', '.join(map(str, unknown))} cannot be set here"
+        raise ValueError(msg)
+    for section, value in document.items():
+        if not isinstance(value, dict):
+            msg = f"analysis: {section} is an object of settings"
+            raise ValueError(msg)
+    on_form = sorted(set(document.get("detection") or {}) & DETECTION_FORM)
+    if on_form:
+        msg = f"analysis: detection.{on_form[0]} is set on the form above"
+        raise ValueError(msg)
+    if len(json.dumps(document)) > MAX_ANALYSIS:
+        msg = "analysis: too long"
+        raise ValueError(msg)
+    # A new mapping: a JSON column does not see a change made in place.
+    settings = {
+        k: v for k, v in dict(camera.settings or {}).items() if k not in ("alpr", "face", "police")
+    }
+    detection = {k: v for k, v in _detection(camera).items() if k in DETECTION_FORM}
+    detection.update(document.get("detection") or {})
+    if detection:
+        settings["detection"] = detection
+    else:
+        settings.pop("detection", None)
+    settings.update({k: v for k, v in document.items() if k != "detection" and v})
     camera.settings = settings
     camera.updated_at = datetime.now(tz=UTC)
     return camera

@@ -107,6 +107,15 @@
   <div class="row"><button class="ok" type="submit">Save priority, zones and detection</button></div>
   <p class="stat">These reach the edge with its next heartbeat, and a running camera restarts with them.</p>
 </form>
+<form class="card onboard" method="post" action="/camera/{{ camera_obj.id }}/analysis" id="analysis">
+  <fieldset>
+    <legend>Plate, face, police and detector settings</legend>
+    <p class="stat" style="margin-top:0">Every other setting of the camera's analyses, as JSON: any of <code>alpr</code>, <code>face</code>, <code>police</code> and, for the detector's model and threads, <code>detection</code>, with the keys an edge config file's camera entry takes (<code>edge.example.yaml</code>). For example <code>{"alpr": {"every_nth_frame": 3, "min_ocr_confidence": 0.6}, "police": {"alert": true}}</code>. <code>{}</code> runs on the defaults. The worker checks every value: a camera whose settings it refuses keeps running on its last good ones, and the worker's log says why.</p>
+    <textarea name="analysis" rows="8" spellcheck="false" class="mono" style="width:100%">{{ settings_form.analysis }}</textarea>
+  </fieldset>
+  <div class="row"><button class="ok" type="submit">Save analysis settings</button></div>
+  <p class="stat">These reach the edge with its next heartbeat, and a running camera restarts with them.</p>
+</form>
 {% endif %}
 {% else %}
 {% if is_admin and camera_obj.source != 'ui' %}
@@ -153,7 +162,7 @@
     <tr><th>analytics</th><td>{{ 'plates' if camera_obj.analytics_alpr else '' }} {{ 'faces' if camera_obj.analytics_face else '' }} {{ 'police vehicles' if camera_obj.police_runs else '' }}{% if camera_obj.analytics_police and not camera_obj.police_runs %} <span class="badge not_a_plate">police detection skipped: detection is off or the main stream is on demand</span>{% endif %}{% if camera_obj.face_cluster_unknowns %} <span class="badge not_a_plate">grouping unknown faces</span>{% endif %}</td></tr>
     <tr><th>retention</th><td>{{ camera_obj.retention_days }} days</td></tr>
   </table>
-  {% if camera_obj.source != 'ui' %}<p class="stat">This camera is defined in its edge agent's config file (edge.local.yaml), which holds its host, credentials variable, analytics, retention, zones and thresholds. Edit those there; enable, disable and its priority work from here.</p>{% endif %}
+  {% if camera_obj.source != 'ui' %}<p class="stat">This camera is defined in its edge agent's config file (edge.local.yaml), which holds its host, credentials variable, analytics, retention, zones and thresholds. Enable, disable and its priority work from here.{% if is_admin %} To set the rest here, take the file over on the <a href="/edge">edge workers page</a>.{% endif %}</p>{% endif %}
 </section>
 {% endif %}
 {% endblock %}

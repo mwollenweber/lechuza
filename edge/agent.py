@@ -51,7 +51,7 @@ from edge.alpr import (
     default_backend,
     default_legend_backend,
 )
-from edge.api_client import ApiClient, EventSpool, Uplink
+from edge.api_client import ApiClient, ApiRejectedError, EventSpool, Uplink
 from edge.capture import CaptureFactory, StreamReader, open_ffmpeg_capture
 from edge.config import (
     RING_CONNECT_AFTER_S,
@@ -88,6 +88,7 @@ from edge.police import (
     default_text_backend,
 )
 from edge.remote import keep as keep_values
+from edge.remote import mark_taken_over
 from edge.retention import Purger
 from edge.thumbnail import ThumbnailWriter
 from edge.turns import RANK, CameraTurns, InferenceTurns
@@ -256,6 +257,7 @@ def build_uplink(
     on_config: Callable[[str], None] | None = None,
     on_registry_lost: Callable[[bool], None] | None = None,
     on_face_hits: Callable[[list[dict[str, object]]], list[str]] | None = None,
+    on_heartbeat: Callable[[], None] | None = None,
 ) -> Uplink | None:
     """Create the uplink thread when an API is configured.
 
@@ -272,6 +274,7 @@ def build_uplink(
         on_registry_lost: Called when the registry no longer holds (see ``Uplink``).
         on_face_hits: Called after each heartbeat with the face hot list
             alerts the API owes; returns the ids of those it queued.
+        on_heartbeat: Called after each heartbeat the API took.
 
     Returns:
         The uplink thread, not started, or None when no API is configured.
@@ -295,6 +298,7 @@ def build_uplink(
         health=health,
         heartbeat_s=api.heartbeat_s,
         on_registry_lost=on_registry_lost,
+        on_heartbeat=on_heartbeat,
     )
 
 
@@ -1234,8 +1238,14 @@ class Agent:
         senders: list[AlertSender] | None = None,
         config_version: str = "",
         stored: bool = True,
+        offer: dict[str, object] | None = None,
     ) -> None:
         self.config = config
+        self._offer = offer
+        """What the config file this agent runs from holds, for the API to take over
+        (``edge.cli.file_offer``); ``None`` for an agent that runs from no file."""
+        self._offer_unknown = False
+        """The API last answered 404: it predates the offer. Said once in the log."""
         self._config_version = config_version
         """The version of the settings this agent started on, when the API sent
         them (``edge.remote``). The agent exits to be restarted when the API has another."""
@@ -1268,6 +1278,7 @@ class Agent:
             on_config=self._settings_version,
             on_registry_lost=self.registry_lost,
             on_face_hits=self.queue_face_hits,
+            on_heartbeat=self._offer_file if offer is not None else None,
         )
         if self.uplink is None:
             log.warning("no api configured; events stay on this host")
@@ -1707,6 +1718,41 @@ class Agent:
             return
         log.info("applying the saved camera registry", extra={"cameras": len(rows)})
         self.apply_registry([row for row in rows if isinstance(row, dict)], remember=False)
+
+    def _offer_file(self) -> None:
+        """Offer the config file to the API and, once an admin takes it over, let go of it.
+
+        Every setting is then kept by the API, so the agent hands over the
+        secret values the file named, notes in its data dir that the file is
+        no longer to be run from, and exits to be restarted without it. If a
+        step fails nothing is noted, and the next heartbeat tries again.
+
+        Raises:
+            ApiError: If the API does not take the offer or the values.
+        """
+        if self.uplink is None or self._offer is None or self.failure is not None:
+            return
+        try:
+            taken = self.uplink.client.offer(self._offer)
+        except ApiRejectedError as exc:
+            if exc.status != 404:
+                raise
+            if not self._offer_unknown:
+                self._offer_unknown = True
+                log.info("the API predates config file offers; still running from the file")
+            return
+        if not taken:
+            return
+        names = self._offer.get("names")
+        values = {
+            name: os.environ[name]
+            for name in (names if isinstance(names, list) else [])
+            if isinstance(name, str) and os.environ.get(name)
+        }
+        kept = self.uplink.client.send_values(values) if values else []
+        mark_taken_over(self.config.agent.data_dir, kept)
+        log.info("the API took over the config file; restarting without it", extra={"kept": kept})
+        self.fail("the API took over the config file")
 
     def _settings_version(self, version: str) -> None:
         """Exit to be restarted when the API's settings are no longer those started on.
