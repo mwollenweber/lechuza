@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 from fastapi import FastAPI
@@ -305,3 +307,136 @@ def test_a_worker_that_does_not_know_a_priority_is_sent_the_nearest(
     ).json()["cameras"]
     config = next(c for c in rows if c["id"] == "side-alley")["config"]
     assert camera_from_registry(config).priority == level
+
+
+PRIORITY = "/camera/front-gate/priority"
+
+
+def _file_camera(client: httpx.Client, headers: dict[str, str]) -> dict[str, object]:
+    cameras = client.get("/v1/agent/cameras", params={"priorities": "5"}, headers=headers).json()[
+        "cameras"
+    ]
+    return next(c for c in cameras if c["id"] == "front-gate")["config"]
+
+
+def test_an_admin_sets_the_priority_of_a_camera_from_an_edge_config_file(
+    app: FastAPI, client: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    page = client.get("/camera/front-gate/config").text
+    assert f'action="{PRIORITY}"' in page
+    assert '<option value="" selected>' in page
+    assert "priority" not in _file_camera(client, agent_headers)
+
+    saved = client.post(PRIORITY, data={"priority": "very_high"}, follow_redirects=False)
+    assert saved.status_code == 303
+    assert _stored(app, "front-gate") == {"priority": "very_high"}
+    assert _file_camera(client, agent_headers)["priority"] == "very_high"
+    assert '<option value="very_high" selected>' in client.get("/camera/front-gate/config").text
+    # A heartbeat from the file does not take it away.
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    assert _file_camera(client, agent_headers)["priority"] == "very_high"
+
+    # Medium is sent too: it has to go ahead of a file that says otherwise.
+    client.post(PRIORITY, data={"priority": "medium"}, follow_redirects=False)
+    assert _file_camera(client, agent_headers)["priority"] == "medium"
+
+    refused = client.post(PRIORITY, data={"priority": "urgent"})
+    assert "priority" in refused.text
+    assert _stored(app, "front-gate") == {"priority": "medium"}
+
+    # Empty goes back to the file's.
+    client.post(PRIORITY, data={"priority": ""}, follow_redirects=False)
+    assert "priority" not in _file_camera(client, agent_headers)
+    assert '<option value="" selected>' in client.get("/camera/front-gate/config").text
+    assert client.post("/camera/no-such/priority", data={"priority": "high"}).status_code == 404
+
+
+def test_only_an_admin_may_see_or_save_a_file_camera_priority(
+    app: FastAPI,
+    client: httpx.Client,
+    viewer: httpx.Client,
+    anon: httpx.Client,
+    agent_headers: dict[str, str],
+) -> None:
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    high = {"priority": "high"}
+    refused = anon.post(PRIORITY, data=high, follow_redirects=False)
+    assert refused.status_code == 303
+    assert refused.headers["location"].startswith("/login")
+    assert viewer.post(PRIORITY, data=high, follow_redirects=False).status_code == 403
+    away = client.post(PRIORITY, data=high, headers={VIEW_ONLY_HEADER: "1"}, follow_redirects=False)
+    assert away.status_code == 403
+    assert not _stored(app, "front-gate")
+    for http in (viewer, anon):
+        assert f'action="{PRIORITY}"' not in http.get("/camera/front-gate/config").text
+
+    # A camera onboarded here keeps its priority with its other settings.
+    client.post("/cameras/new", data=FORM, follow_redirects=False)
+    assert (
+        'action="/camera/side-alley/priority"' not in client.get("/camera/side-alley/config").text
+    )
+    assert "onboarded here" in client.post("/camera/side-alley/priority", data=high).text
+    assert "priority" not in _stored(app)
+
+
+ANALYSIS = "/camera/side-alley/analysis"
+
+
+def test_an_admin_sets_the_other_analysis_settings_as_json(
+    app: FastAPI, client: httpx.Client, viewer: httpx.Client, agent_headers: dict[str, str]
+) -> None:
+    client.post("/cameras/new", data=FORM, follow_redirects=False)
+    client.post(SAVE, data=SETTINGS, follow_redirects=False)
+    document = {
+        "alpr": {"every_nth_frame": 3, "min_ocr_confidence": 0.6},
+        "police": {"min_marking_frames": 4},
+        "detection": {"onnx_threads": 1},
+    }
+    saved = client.post(ANALYSIS, data={"analysis": json.dumps(document)}, follow_redirects=False)
+    assert saved.status_code == 303
+    config = _registry(client, agent_headers)
+    assert config["alpr"] == document["alpr"]
+    assert config["police"] == document["police"]
+    # The form's detection settings and zones stay as they were.
+    assert config["detection"]["onnx_threads"] == 1
+    assert config["detection"]["every_nth_frame"] == 3
+    assert "zones" in config
+    edge = camera_from_registry(config)
+    assert edge.alpr.every_nth_frame == 3
+    assert edge.police.min_marking_frames == 4
+    assert "min_ocr_confidence" in client.get("/camera/side-alley/config").text
+
+    # Saving the form keeps what was typed as JSON.
+    client.post(SAVE, data=SETTINGS, follow_redirects=False)
+    assert _registry(client, agent_headers)["detection"]["onnx_threads"] == 1
+    assert _registry(client, agent_headers)["alpr"] == document["alpr"]
+
+    before = _stored(app)
+    for typed, said in [
+        ("{not json", "not JSON"),
+        ('{"zones": {}}', "zones cannot be set here"),
+        ('{"detection": {"stream": "main"}}', "detection.stream is set on the form above"),
+        ('{"alpr": 3}', "alpr is an object of settings"),
+        ("[1]", "a JSON object"),
+        # Python reads these; the database would refuse them.
+        ('{"alpr": {"min_ocr_confidence": NaN}}', "must be a finite one"),
+        ('{"police": {"min_marking_frames": 1e999}}', "must be a finite one"),
+    ]:
+        refused = client.post(ANALYSIS, data={"analysis": typed})
+        assert said in refused.text
+        assert _stored(app) == before
+    assert viewer.post(ANALYSIS, data={"analysis": "{}"}, follow_redirects=False).status_code == 403
+    for http in (viewer,):
+        assert f'action="{ANALYSIS}"' not in http.get("/camera/side-alley/config").text
+
+    # Empty goes back to the edge's defaults, and leaves the form's settings.
+    client.post(ANALYSIS, data={"analysis": ""}, follow_redirects=False)
+    config = _registry(client, agent_headers)
+    assert "alpr" not in config
+    assert "police" not in config
+    assert "onnx_threads" not in config["detection"]
+    assert config["detection"]["every_nth_frame"] == 3
+
+    client.post("/v1/agent/heartbeat", json={"cameras": CAMERAS}, headers=agent_headers)
+    assert "edge config file" in client.post("/camera/front-gate/analysis", data={}).text

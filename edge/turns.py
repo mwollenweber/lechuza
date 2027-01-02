@@ -184,6 +184,11 @@ class CameraTurns:
         self._waiters: set[_Waiter] = set()
         self._stopping = False
 
+    def set_priority(self, priority: Priority) -> None:
+        """Take a new priority; an analysis already waiting keeps the one it asked with."""
+        with self._lock:
+            self._rank = RANK[priority]
+
     @property
     def wait_ms(self) -> float:
         """Milliseconds this camera's analyses waited for a turn (moving average)."""
@@ -217,7 +222,9 @@ class CameraTurns:
         if turns is None:
             yield
             return
-        held, waited = self._wait(turns, (self._rank, 0 if first else 1))
+        with self._lock:
+            rank = self._rank
+        held, waited = self._wait(turns, (rank, 0 if first else 1))
         try:
             with self._lock:
                 self._wait_ms = 0.95 * self._wait_ms + 0.05 * waited * 1000

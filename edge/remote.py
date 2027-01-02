@@ -15,6 +15,9 @@ what the config file held. Where a worker keeps its data is its own business
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import json
 import logging
 import os
 import re
@@ -36,6 +39,8 @@ API_URL_ENV: Final = "LECHUZA_API_URL"
 KEY_ENV: Final = "LECHUZA_AGENT_KEY"
 DATA_DIR_ENV: Final = "LECHUZA_DATA_DIR"
 NAME_ENV: Final = "LECHUZA_AGENT_NAME"
+HOTLIST_ENV: Final = "LECHUZA_HOTLIST_FILE"
+"""A hot list file on this worker, read beside the hot lists kept by the API."""
 DEFAULT_DATA_DIR: Final = Path("var/edge")
 VALUE_NAME: Final = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
 """A secret value's name, as the API keeps them."""
@@ -47,6 +52,11 @@ RESERVED: Final = re.compile(
 """Names that steer the process, its libraries or its connections, never a secret value."""
 STARTED_WITH: Final = frozenset(os.environ)
 """What the worker's own environment set: a value the API sends never replaces one."""
+TAKEN_OVER_FILE: Final = "taken-over.json"
+"""Under the data dir of a worker whose config file the API took over: from then on it
+runs without the file, which only says where the API is and which variable holds its key."""
+_released: set[str] = set()
+"""Names the worker's environment set that the API keeps now, so the API's value goes first."""
 RETRY_S: Final = (5.0, 15.0, 30.0, 60.0)
 """Seconds between tries while the API does not answer at start-up; the last repeats."""
 
@@ -79,9 +89,12 @@ def build_config(settings: Mapping[str, object]) -> EdgeConfig:
     agent = {**part("agent"), "data_dir": os.environ.get(DATA_DIR_ENV) or str(DEFAULT_DATA_DIR)}
     if os.environ.get(NAME_ENV):
         agent["name"] = os.environ[NAME_ENV]
+    hotlist = {k: v for k, v in part("hotlist").items() if k != "file"}
+    if os.environ.get(HOTLIST_ENV):
+        hotlist["file"] = os.environ[HOTLIST_ENV]
     document: dict[str, object] = {
         "agent": agent,
-        "hotlist": {k: v for k, v in part("hotlist").items() if k != "file"},
+        "hotlist": hotlist,
         "alerts": settings.get("alerts") or [],
         "api": {**part("api"), "url": api_url(), "key_env": KEY_ENV},
     }
@@ -101,6 +114,77 @@ def local_config() -> EdgeConfig:
     return build_config({})
 
 
+def file_mark(offer: Mapping[str, object]) -> str:
+    """A fingerprint of a config file, by what it offers the API (``edge.cli.file_offer``).
+
+    The names of its values are left out: they follow from the rest, and a
+    later image may list them differently.
+    """
+    body = json.dumps([offer.get("settings"), offer.get("cameras")], sort_keys=True, default=str)
+    return hashlib.sha256(body.encode()).hexdigest()[:16]
+
+
+def taken_over(data_dir: Path, mark: str) -> list[str] | None:
+    """The names the API keeps for a worker whose config file it took over; ``None`` if it did not.
+
+    Args:
+        data_dir: Where the worker keeps its data.
+        mark: The file's fingerprint (``file_mark``). Another file than the
+            one taken over was not: the worker runs from it and offers it.
+
+    A note that cannot be read still says the file was taken over.
+    """
+    try:
+        note = json.loads((data_dir / TAKEN_OVER_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except OSError, ValueError:
+        return []
+    if not isinstance(note, dict):
+        return []
+    if note.get("file", mark) != mark:
+        log.warning(
+            "the config file is not the one the API took over; running from it until an admin"
+            " takes it over too on the API's edge workers page"
+        )
+        return None
+    return _kept(note)
+
+
+def _kept(note: object) -> list[str]:
+    """The names a take-over note lists."""
+    names = note.get("kept") if isinstance(note, dict) else None
+    return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+
+
+def mark_taken_over(data_dir: Path, kept: list[str], mark: str) -> None:
+    """Note that the API took this worker's config file over, and which values it keeps.
+
+    The values it kept from a file taken over before are still its to send.
+
+    Raises:
+        OSError: If the note cannot be written; the worker then stays on its file.
+    """
+    data_dir.mkdir(parents=True, exist_ok=True)
+    path = data_dir / TAKEN_OVER_FILE
+    scratch = path.with_suffix(".tmp")
+    before: list[str] = []
+    with contextlib.suppress(OSError, ValueError):
+        before = _kept(json.loads(path.read_text(encoding="utf-8")))
+    note = {"file": mark, "kept": sorted({*before, *kept})}
+    scratch.write_text(json.dumps(note), encoding="utf-8")
+    scratch.replace(path)
+
+
+def release(names: list[str]) -> None:
+    """Let the API's value of each name replace the one this worker's environment set.
+
+    For the values of a config file the API took over: the API keeps them
+    now, so a password changed on a camera's page reaches this worker.
+    """
+    _released.update(names)
+
+
 def keep(values: Mapping[str, object]) -> bool:
     """Hold secret values in the process's environment, and keep them out of the log.
 
@@ -113,7 +197,8 @@ def keep(values: Mapping[str, object]) -> bool:
     for name, value in values.items():
         if not isinstance(value, str) or not value:
             continue
-        if not VALUE_NAME.match(name) or RESERVED.match(name) or name in STARTED_WITH:
+        ours = name in STARTED_WITH and name not in _released
+        if not VALUE_NAME.match(name) or RESERVED.match(name) or ours:
             # Only a camera's sign-in or an alert channel's: never a name that
             # would point the worker elsewhere (a proxy, the API, its libraries).
             refused.append(name[:64])

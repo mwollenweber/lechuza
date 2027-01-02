@@ -1,6 +1,6 @@
 """Tests for a worker that runs with no config file: everything comes from the API."""
 
-# pylint: disable=redefined-outer-name
+# pylint: disable=redefined-outer-name,protected-access
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import pytest
 
 from edge import cli, remote
 from edge.agent import REGISTRY_FILE, Agent, event_roots
-from edge.api_client import ApiClient, ApiError, EventSpool, Uplink
+from edge.api_client import ApiClient, ApiError, ApiRejectedError, EventSpool, Uplink
 from edge.config import AgentConfig, ApiConfig, EdgeConfig, SlackAlertConfig
 from edge.logsetup import RedactingFilter, redact
 from edge.watchdog import HEALTH_FILE, HealthReport, write_health
@@ -405,3 +405,228 @@ def test_the_cameras_another_worker_may_take_are_the_ones_stopped(worker_env: Pa
         for capture in factory.captures:
             capture.release()
         agent.stop()
+
+
+FILE = (
+    "agent: {{name: garage-box, data_dir: '{data}', metrics_port: 0, thumbnails: 'off'}}\n"
+    "api: {{url: 'https://api.example', key_env: FILE_KEY, public_url: 'https://site.example'}}\n"
+    "hotlist: {{file: /config/hotlist.yaml}}\n"
+    "alerts:\n  - {{type: slack}}\n"
+    "cameras:\n"
+    "  - {{id: garage, adapter: dahua, host: 192.0.2.7, credentials_env: GARAGE,"
+    " alpr: {{stream: main}}}}\n"
+)
+"""A config file a worker set up before workers had none still runs from."""
+
+
+class _Quiet:
+    """An agent that starts and stops at once, and remembers how it was made."""
+
+    failure: str | None = None
+    made: dict[str, object] = {}  # noqa: RUF012 - one per test run, read by the test
+
+    def __init__(self, _config: object, **how: object) -> None:
+        _Quiet.made = how
+
+    def start(self) -> None:
+        """Nothing to start."""
+
+    def wait(self, _timeout: float | None = None) -> None:
+        """Nothing to wait for."""
+
+    def stop(self) -> None:
+        """Nothing to stop."""
+
+
+def test_a_worker_run_from_a_file_offers_what_it_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FILE_KEY", "file-agent-key")
+    monkeypatch.setenv("GARAGE_USER", "admin")
+    monkeypatch.setenv("GARAGE_PASS", "file-test-pass")
+    monkeypatch.setattr(cli, "Agent", _Quiet)
+    path = tmp_path / "edge.yaml"
+    path.write_text(FILE.format(data=tmp_path / "data"))
+    assert cli.main(["run", "--config", str(path), "--text-logs"]) == 0
+    assert _Quiet.made["stored"] is True
+    assert _Quiet.made["offer"] == {
+        # What is the worker's own (where its files are, how it reaches the API) stays behind.
+        "settings": {
+            "agent": {"name": "garage-box", "metrics_port": 0, "thumbnails": "off"},
+            "api": {"public_url": "https://site.example"},
+            "alerts": [{"type": "slack"}],
+        },
+        "cameras": [
+            {
+                "id": "garage",
+                "adapter": "dahua",
+                "host": "192.0.2.7",
+                "credentials_env": "GARAGE",
+                "alpr": {"stream": "main"},
+            }
+        ],
+        # Names only: no value leaves the worker before an admin takes the file over.
+        "names": ["GARAGE_PASS", "GARAGE_USER", "SLACK_WEBHOOK_URL"],
+    }
+    # A file with no API has nobody to offer it to.
+    path.write_text("api: null\n" + FILE.format(data=tmp_path / "data").split("\n", 2)[2])
+    path.write_text(
+        path.read_text().replace("api: null\n", "api: null\nagent: {metrics_port: 0}\n")
+    )
+    cli.main(["run", "--config", str(path), "--text-logs"])
+    assert _Quiet.made["offer"] is None
+
+
+class _Api:
+    """The API as the agent's offer sees it."""
+
+    def __init__(self) -> None:
+        self.taken = False
+        self.status = 0
+        self.sent: dict[str, str] | None = None
+
+    def offer(self, _document: dict[str, object]) -> bool:
+        if self.status:
+            raise ApiRejectedError("/v1/agent/offer", self.status)
+        return self.taken
+
+    def send_values(self, values: dict[str, str]) -> list[str]:
+        self.sent = values
+        return ["GARAGE_PASS"]
+
+
+def test_a_worker_lets_go_of_its_file_once_an_admin_takes_it_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LECHUZA_AGENT_KEY", "k")
+    monkeypatch.setenv("GARAGE_USER", "admin")
+    monkeypatch.setenv("GARAGE_PASS", "file-test-pass")
+    monkeypatch.delenv("LOT_SUB", raising=False)
+    config = EdgeConfig(
+        api=ApiConfig(url="http://api.test", heartbeat_s=3600),
+        agent=AgentConfig(data_dir=tmp_path, metrics_port=0, thumbnails="off"),
+    )
+    offer: dict[str, object] = {
+        "settings": {},
+        "cameras": [],
+        "names": ["GARAGE_PASS", "GARAGE_USER", "LOT_SUB"],
+    }
+    agent = Agent(
+        config,
+        adapter_factory=lambda c: FakeAdapter(c.id),
+        capture_factory=FakeCaptureFactory([]),
+        senders=[],
+        offer=offer,
+    )
+    api = _Api()
+    assert agent.uplink is not None
+    agent.uplink.client = api  # type: ignore[assignment]
+
+    # Offered and not taken over: the worker stays on its file.
+    agent._offer_file()
+    mark = remote.file_mark(offer)
+    assert remote.taken_over(tmp_path, mark) is None
+    assert agent.failure is None
+    # An API that predates the offer is not a failure; any other refusal is the uplink's to log.
+    api.status = 404
+    agent._offer_file()
+    api.status = 500
+    with pytest.raises(ApiRejectedError):
+        agent._offer_file()
+    assert remote.taken_over(tmp_path, mark) is None
+
+    api.status, api.taken = 0, True
+    agent._offer_file()
+    # The values the file named and this worker has, then the note, then the restart.
+    assert api.sent == {"GARAGE_USER": "admin", "GARAGE_PASS": "file-test-pass"}
+    assert remote.taken_over(tmp_path, mark) == ["GARAGE_PASS"]
+    assert agent.failure == "the API took over the config file"
+
+
+def test_a_taken_over_file_only_says_where_the_api_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A copy, so what the worker sets for itself does not outlive the test.
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    own = (remote.API_URL_ENV, remote.KEY_ENV, remote.DATA_DIR_ENV, remote.NAME_ENV)
+    for name in (*own, remote.HOTLIST_ENV):
+        os.environ.pop(name, None)
+    os.environ.update(FILE_KEY="file-agent-key", GARAGE_USER="admin", GARAGE_PASS="old-test-pass")
+    monkeypatch.setattr(remote, "STARTED_WITH", frozenset({"GARAGE_USER", "GARAGE_PASS"}))
+    monkeypatch.setattr(remote, "_released", set())
+    monkeypatch.setattr(remote, "fetch_config", lambda: (remote.build_config({}), "v7"))
+    data = tmp_path / "data"
+    path = tmp_path / "edge.yaml"
+    path.write_text(FILE.format(data=data))
+    args = cli._parse_args(["run", "--config", str(path), "--text-logs"])
+
+    started = cli._settings(args)
+    assert started is not None
+    assert started[1] == ""
+    assert [c.id for c in started[0].cameras] == ["garage"]
+
+    mark = remote.file_mark(cli._read_offer(started[0], path))
+    remote.mark_taken_over(data, ["GARAGE_PASS"], mark)
+    args = cli._parse_args(["run", "--config", str(path), "--text-logs"])
+    started = cli._settings(args)
+    assert started is not None
+    config, version = started
+    # No file any more: the API's settings, and no camera but those it sends.
+    assert args.config is None
+    assert version == "v7"
+    assert config.cameras == []
+    assert config.alerts == []
+    assert config.api is not None
+    assert (config.api.url, config.api.key_env) == ("https://api.example", remote.KEY_ENV)
+    assert os.environ[remote.KEY_ENV] == "file-agent-key"
+    assert (config.agent.name, config.agent.data_dir) == ("garage-box", data)
+    # The plates listed in a file on this worker go on being matched.
+    assert config.hotlist.file == Path("/config/hotlist.yaml")
+    # The API keeps the password now, so its value goes ahead of this worker's own.
+    remote.keep({"GARAGE_PASS": "new-test-pass", "GARAGE_USER": "someone-else"})
+    assert os.environ["GARAGE_PASS"] == "new-test-pass"
+    assert os.environ["GARAGE_USER"] == "admin"
+    # A note that cannot be read still says the file was taken over.
+    (data / remote.TAKEN_OVER_FILE).write_text("{not json")
+    assert remote.taken_over(data, mark) == []
+
+
+def test_another_file_on_a_taken_over_worker_is_run_from_and_offered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    os.environ.pop(remote.API_URL_ENV, None)
+    os.environ["FILE_KEY"] = "file-agent-key"
+    monkeypatch.setattr(remote, "_released", set())
+    monkeypatch.setattr(remote, "fetch_config", lambda: (remote.build_config({}), "v7"))
+    monkeypatch.setattr(cli, "Agent", _Quiet)
+    data = tmp_path / "data"
+    path = tmp_path / "edge.yaml"
+    run = ["run", "--config", str(path), "--text-logs"]
+    path.write_text(FILE.format(data=data))
+    assert cli.main(run) == 0
+    first = _Quiet.made["offer"]
+    assert isinstance(first, dict)
+    remote.mark_taken_over(data, ["GARAGE_PASS"], remote.file_mark(first))
+    cli.main(run)
+    assert _Quiet.made["offer"] is None
+
+    # Where the API is stays the file's to say: changing it does not make it another file.
+    path.write_text(FILE.format(data=data).replace("api.example", "new-api.example"))
+    cli.main(run)
+    assert _Quiet.made["offer"] is None
+
+    # A file with another camera was never taken over: it is run from and offered.
+    path.write_text(FILE.format(data=data).replace("id: garage", "id: driveway"))
+    cli.main(run)
+    second = _Quiet.made["offer"]
+    assert isinstance(second, dict)
+    assert [c["id"] for c in second["cameras"]] == ["driveway"]
+    assert _Quiet.made["stored"] is True
+    assert "not the one the API took over" in capsys.readouterr().err
+
+    # Once taken over too, what the API kept from the first file is still its to send.
+    remote.mark_taken_over(data, ["LOT_PASS"], remote.file_mark(second))
+    assert remote.taken_over(data, remote.file_mark(second)) == ["GARAGE_PASS", "LOT_PASS"]
+    cli.main(run)
+    assert _Quiet.made["offer"] is None

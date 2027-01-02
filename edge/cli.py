@@ -157,17 +157,53 @@ def _load(args: argparse.Namespace) -> EdgeConfig | None:
         return None
 
 
+def _without_file(config: EdgeConfig, kept: list[str]) -> None:
+    """Set up a worker whose config file the API took over to run as one that has none.
+
+    The file is still read for the two things a worker is given: where the
+    API is and which variable holds its key. Where it kept its data, what it
+    was called and where its own hot list file is stay as the file had them.
+    The values the API keeps now are the API's to send, whatever this
+    worker's environment says.
+    """
+    assert config.api is not None  # noqa: S101 - only a file with an API is taken over
+    os.environ.setdefault(remote.API_URL_ENV, config.api.url)
+    key = os.environ.get(config.api.key_env)
+    if key:
+        os.environ.setdefault(remote.KEY_ENV, key)
+    os.environ.setdefault(remote.DATA_DIR_ENV, str(config.agent.data_dir))
+    os.environ.setdefault(remote.NAME_ENV, config.agent.name)
+    # The plates listed in a file on this worker go on being matched.
+    os.environ.setdefault(remote.HOTLIST_ENV, str(config.hotlist.file))
+    remote.release(kept)
+
+
 def _settings(args: argparse.Namespace) -> tuple[EdgeConfig, str] | None:
-    """What the agent runs on, and its version: the API's settings, or the file named."""
-    if _legacy(args):
-        print(  # noqa: T201
-            f"edge: {remote.API_URL_ENV} is not set; running from {LEGACY_CONFIG}. "
-            "Export it to the API's edge workers page and remove it.",
-            file=sys.stderr,
-        )
+    """What the agent runs on, and its version: the API's settings, or the file named.
+
+    A file the API took over (``edge.remote.taken_over``) is no longer run
+    from: ``args.config`` is cleared and the API's settings are asked for.
+    Another file put in its place is run from until it is taken over too.
+    """
+    legacy = _legacy(args)
     if args.config is not None:
         config = _load(args)
-        return (config, "") if config is not None else None
+        if config is None:
+            return None
+        kept = None
+        if config.api is not None:
+            mark = remote.file_mark(_read_offer(config, args.config))
+            kept = remote.taken_over(config.agent.data_dir, mark)
+        if kept is None:
+            if legacy:
+                print(  # noqa: T201
+                    f"edge: {remote.API_URL_ENV} is not set; running from {LEGACY_CONFIG}. "
+                    "Take it over on the API's edge workers page.",
+                    file=sys.stderr,
+                )
+            return config, ""
+        _without_file(config, kept)
+        args.config = None
     # Before the settings are known: the wait for them is logged, and the key kept out.
     configure_logging(
         args.log_level or "INFO",
@@ -193,6 +229,10 @@ def _run(args: argparse.Namespace) -> int:
     if started is None:
         return 2
     config, version = started
+    offer = None
+    if args.config is not None and config.api is not None:
+        # Still run from a file: the API is told what it holds, and may take it over.
+        offer = _read_offer(config, args.config)
 
     secrets = [os.environ.get(f"{name}_PASS", "") for name in _credential_prefixes(config)]
     if config.api is not None:
@@ -204,7 +244,7 @@ def _run(args: argparse.Namespace) -> int:
     )
 
     try:
-        agent = Agent(config, config_version=version, stored=args.config is not None)
+        agent = Agent(config, config_version=version, stored=args.config is not None, offer=offer)
     except Exception:  # pylint: disable=broad-exception-caught
         # Bad credentials, a missing key, or an adapter error must exit
         # non-zero, never start a partial agent.
@@ -410,8 +450,35 @@ def _export(args: argparse.Namespace) -> int:
     except RuntimeError as exc:
         print(f"edge: {exc}", file=sys.stderr)  # noqa: T201
         return 1
-    raw = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+    offer = _read_offer(config, args.config)
     names = _named_values(config)
+    values = {name: os.environ[name] for name in sorted(names) if os.environ.get(name)}
+    missing = sorted(name for name in names if name and name not in values)
+    if missing:
+        print(f"edge: not set here, so not exported: {', '.join(missing)}", file=sys.stderr)  # noqa: T201
+    document = {"settings": offer["settings"], "cameras": offer["cameras"], "values": values}
+    print(json.dumps(document, indent=2))  # noqa: T201
+    return 0
+
+
+def _read_offer(config: EdgeConfig, path: Path) -> dict[str, object]:
+    """What the config file at ``path``, loaded as ``config``, offers (``file_offer``)."""
+    return file_offer(config, yaml.safe_load(path.read_text(encoding="utf-8")))
+
+
+def file_offer(config: EdgeConfig, raw: object) -> dict[str, object]:
+    """What a config file holds, for the API to take over: no secret value.
+
+    Args:
+        config: The file as loaded.
+        raw: The file as written, so only what it sets is handed over.
+
+    Returns:
+        Its ``settings`` without what is this worker's own (where its data
+        and the API are), its ``cameras`` as written, and the ``names`` of
+        the secret values they and the alert channels refer to.
+    """
+    raw = raw if isinstance(raw, dict) else {}
     local = {"agent": ("data_dir",), "hotlist": ("file",), "api": ("url", "key_env")}
     settings: dict[str, object] = {}
     for section in ("agent", "hotlist", "api"):
@@ -422,13 +489,11 @@ def _export(args: argparse.Namespace) -> int:
                 settings[section] = kept
     if raw.get("alerts"):
         settings["alerts"] = raw["alerts"]
-    values = {name: os.environ[name] for name in sorted(names) if os.environ.get(name)}
-    missing = sorted(name for name in names if name and name not in values)
-    if missing:
-        print(f"edge: not set here, so not exported: {', '.join(missing)}", file=sys.stderr)  # noqa: T201
-    document = {"settings": settings, "cameras": raw.get("cameras") or [], "values": values}
-    print(json.dumps(document, indent=2))  # noqa: T201
-    return 0
+    return {
+        "settings": settings,
+        "cameras": raw.get("cameras") or [],
+        "names": sorted(_named_values(config)),
+    }
 
 
 def _credential_prefixes(config: EdgeConfig) -> list[str]:

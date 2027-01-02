@@ -14,6 +14,7 @@ are for signed-in accounts.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import uuid
@@ -810,7 +811,8 @@ def _settings_values(request: Request, cam: Camera) -> dict[str, str]:
     user = users.current_user(request)
     if user is None or user.role != "admin":
         return {}
-    return CameraSettingsForm.blank(cam.settings)
+    analysis = json.dumps(queries.camera_analysis(cam.settings), indent=2)
+    return {**CameraSettingsForm.blank(cam.settings), "analysis": analysis}
 
 
 @router.post("/camera/{camera_id}/settings", response_model=None)
@@ -845,10 +847,78 @@ async def camera_settings_save(
             accounts=_accounts(request, session),
             # As submitted, an unticked box included, so nothing typed is lost.
             settings_form={
-                **CameraSettingsForm.blank(cam.settings),
+                **_settings_values(request, cam),
                 **raw,
                 "detection_enabled": raw.get("detection_enabled", ""),
             },
+            error=_explain(exc),
+        )
+    return RedirectResponse(f"/camera/{camera_id}/config", status_code=303)
+
+
+@router.post("/camera/{camera_id}/analysis", response_model=None)
+def camera_analysis_save(
+    request: Request,
+    camera_id: str,
+    analysis: str = Form(default="", max_length=64 * 1024),
+    session: Session = Depends(get_session),  # noqa: B008
+    _admin: User = Depends(users.require_admin),  # noqa: B008
+) -> Response:
+    """Save a UI-onboarded camera's plate, face, police and detector settings. Admins only.
+
+    They are typed as JSON, as an entry of the edge config file held them;
+    empty, or ``{}``, goes back to the edge's defaults.
+    """
+    cam = _camera_or_404(session, camera_id)
+    try:
+        queries.update_camera_analysis(session, camera_id, json.loads(analysis.strip() or "{}"))
+    except ValueError as exc:
+        error = f"analysis: not JSON ({exc})" if isinstance(exc, json.JSONDecodeError) else str(exc)
+        return _page(
+            request,
+            session,
+            "camera_config.html",
+            title=f"{cam.name or cam.id}: configuration",
+            camera_obj=cam,
+            section="config",
+            agents=queries.agents(session),
+            form=_form_values(cam),
+            # As typed, so nothing is lost.
+            settings_form={**_settings_values(request, cam), "analysis": analysis},
+            accounts=_accounts(request, session),
+            error=error,
+        )
+    return RedirectResponse(f"/camera/{camera_id}/config#analysis", status_code=303)
+
+
+@router.post("/camera/{camera_id}/priority", response_model=None)
+def camera_priority_save(
+    request: Request,
+    camera_id: str,
+    priority: str = Form(default="", max_length=16),
+    session: Session = Depends(get_session),  # noqa: B008
+    _admin: User = Depends(users.require_admin),  # noqa: B008
+) -> Response:
+    """Save the priority of a camera from an edge config file. Admins only.
+
+    Its worker takes it from the registry ahead of the file's; an empty one
+    goes back to the file's.
+    """
+    cam = _camera_or_404(session, camera_id)
+    try:
+        queries.update_camera_priority(session, camera_id, priority.strip())
+    except ValueError as exc:
+        return _page(
+            request,
+            session,
+            "camera_config.html",
+            title=f"{cam.name or cam.id}: configuration",
+            camera_obj=cam,
+            section="config",
+            agents=queries.agents(session),
+            form=_form_values(cam),
+            settings_form=_settings_values(request, cam),
+            accounts=_accounts(request, session),
             error=_explain(exc),
         )
     return RedirectResponse(f"/camera/{camera_id}/config", status_code=303)

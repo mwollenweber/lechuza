@@ -23,6 +23,7 @@ from edge.config import (
     WatchdogConfig,
     camera_from_registry,
 )
+from edge.turns import RANK
 from tests.unit.fakes import FakeAdapter, FakeCapture, FakeCaptureFactory
 
 
@@ -584,4 +585,79 @@ def test_an_edge_with_no_cameras_and_no_registry_is_not_healthy(
         agent.wait(0.5)
         assert agent.failure is None
     finally:
+        agent.stop()
+
+
+def _front(enabled: bool = True, **config: object) -> dict[str, object]:
+    """The config-file camera as the registry lists it, with whatever was set on its page."""
+    return {
+        "id": "front",
+        "enabled": enabled,
+        "source": "edge",
+        "config": {"id": "front", **config},
+    }
+
+
+def test_a_config_file_camera_takes_the_priority_the_registry_names(tmp_path: Path) -> None:
+    factory = FakeCaptureFactory([FakeCapture(1, hang_after=True) for _ in range(6)])
+    agent = _agent(tmp_path, factory)
+    agent.start()
+
+    def priority() -> str:
+        return next(cam.priority for cam, _source, _running in agent.known_cameras())
+
+    try:
+        runner = agent.runners[0]
+        assert priority() == "medium"
+        agent.apply_registry([_front(priority="very_high")])
+        # The same runner, still alive: only its place in the queue changed.
+        assert agent.runners == [runner]
+        assert runner.is_alive()
+        assert runner.config.priority == "very_high"
+        assert priority() == "very_high"
+        assert runner.turns._rank == RANK["very_high"]  # pylint: disable=protected-access
+        # Nothing else of the row is taken: the file decides the rest.
+        agent.apply_registry([_front(priority="low", host="elsewhere", name="Renamed")])
+        assert runner.config.priority == "low"
+        assert runner.config.name == ""
+        assert isinstance(runner.config, DahuaCameraConfig)
+        assert runner.config.host == "h"
+        # A priority this agent does not know, or none, is the file's again.
+        agent.apply_registry([_front(priority="urgent")])
+        assert priority() == "medium"
+        agent.apply_registry([_front(priority="high")])
+        agent.apply_registry([_front()])
+        assert priority() == "medium"
+        assert agent.runners == [runner]
+        # A camera that is off takes it too, and starts with it.
+        agent.apply_registry([_front(enabled=False, priority="high")])
+        assert not agent.runners
+        assert priority() == "high"
+        agent.apply_registry([_front(priority="high")])
+        assert agent.runners[0].config.priority == "high"
+        assert agent.runners[0].turns._rank == RANK["high"]  # pylint: disable=protected-access
+    finally:
+        for capture in factory.captures:
+            capture.release()
+        agent.stop()
+
+
+def test_a_restarted_edge_keeps_the_priority_it_last_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LECHUZA_AGENT_KEY", "k")
+    factory = FakeCaptureFactory([FakeCapture(1, hang_after=True) for _ in range(6)])
+    api = ApiConfig(url="http://api.test", heartbeat_s=3600)
+    agent = _agent(tmp_path, factory, api)
+    agent.start()
+    try:
+        agent.apply_registry([_front(priority="very_low")])
+        agent.stop()
+        # The API is out of reach; the priority comes from the saved registry.
+        agent = _agent(tmp_path, factory, api)
+        agent.start()
+        assert agent.runners[0].config.priority == "very_low"
+    finally:
+        for capture in factory.captures:
+            capture.release()
         agent.stop()

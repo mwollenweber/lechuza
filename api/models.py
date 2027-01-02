@@ -31,6 +31,12 @@ class Agent(Base):
     health: Mapped[dict[str, object] | None] = mapped_column(JSON)
     """The health report of the agent's last heartbeat that carried one (``AgentHealthIn``)."""
     health_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    offer: Mapped[dict[str, object] | None] = mapped_column(JSON)
+    """What a worker that still runs from an edge config file says the file holds: its
+    ``settings``, its ``cameras`` and the ``names`` of the secret values they refer to,
+    never a value. An admin takes it over on the edge workers page."""
+    offer_taken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    """When an admin took the offer over. The worker then runs without its file."""
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

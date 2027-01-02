@@ -36,6 +36,21 @@ LECHUZA_AGENT_KEY={{ new_key[1] }}</pre>
   </form>
 </section>
 
+{% for o in offers %}
+<form class="card onboard" method="post" action="/edge/workers/{{ o.worker }}/takeover" style="border-color:var(--warn)">
+  <fieldset>
+    <legend>{{ o.worker }} still runs from a config file</legend>
+    <p class="stat" style="margin-top:0">Its cameras ({{ o.cameras | join(', ') or 'none' }}) and settings are set in a file on that computer, not here. Take it over and they are kept here instead: the cameras become cameras of this site that only {{ o.worker }} runs, with every setting on their pages, and the file's settings fill in what the settings below do not say. A camera that names a secret value already kept here is given names of its own, so it is never sent another camera's password. At its next heartbeat the worker sends the passwords the file named{% if o.names %} (<span class="mono">{{ o.names | join(', ') }}</span>){% endif %} to the secret values and starts again without the file. Nothing has to be done on that computer.</p>
+    <details><summary class="stat">What the worker says the file holds (no passwords)</summary>
+      <pre class="mono" style="white-space:pre-wrap">{{ o.entries }}</pre>
+      {% if o.settings != '{}' %}<pre class="mono" style="white-space:pre-wrap">{{ o.settings }}</pre>{% endif %}
+    </details>
+    <input type="hidden" name="offer" value="{{ o.fingerprint }}">
+    <button>Take over {{ o.worker }}'s config file</button>
+  </fieldset>
+</form>
+{% endfor %}
+
 <form class="card onboard" method="post" action="/edge/settings">
   <fieldset>
     <legend>Settings every worker runs on</legend>
@@ -74,7 +89,7 @@ LECHUZA_AGENT_KEY={{ new_key[1] }}</pre>
 <form class="card onboard" method="post" action="/edge/import">
   <fieldset>
     <legend>Take over an edge config file</legend>
-    <p class="stat" style="margin-top:0">For a worker that still runs from an <code>edge.yaml</code> and a <code>.env</code>. On that computer run <code>./edge.sh export</code> and paste what it prints. Its cameras become cameras kept here, its settings replace those above, and its passwords are added to the secret values. Then start the worker without the file.</p>
+    <p class="stat" style="margin-top:0">For a worker that still runs from an <code>edge.yaml</code> and a <code>.env</code> and is too old to offer it here by itself (a worker that can is listed above with a button). On that computer run <code>./edge.sh export</code> and paste what it prints. Its cameras become cameras kept here, its settings replace those above, and its passwords are added to the secret values. Then start the worker without the file.</p>
     <textarea name="document" rows="6" spellcheck="false" class="mono" style="width:100%" required></textarea>
     <label>Its cameras run on
       <select name="worker_id">

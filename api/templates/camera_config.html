@@ -1,5 +1,12 @@
 {% extends "base.html" %}
 {% block main %}
+{% set priorities = [
+  ('very_high', 'very high: takes every resource it needs first'),
+  ('high', 'high: before medium'),
+  ('medium', 'medium (default)'),
+  ('low', 'low: after medium'),
+  ('very_low', 'very low: only when there is capacity to spare'),
+] %}
 {% if error %}<div class="card" style="border-color:var(--bad)">{{ error }}</div>{% endif %}
 <section class="card">
   <div style="display:flex; gap:14px; align-items:center; flex-wrap:wrap">
@@ -67,13 +74,7 @@
     <legend>Priority</legend>
     <label>When its edge worker is busy
       <select name="priority">
-        {% for value, label in [
-          ('very_high', 'very high: takes every resource it needs first'),
-          ('high', 'high: before medium'),
-          ('medium', 'medium (default)'),
-          ('low', 'low: after medium'),
-          ('very_low', 'very low: only when there is capacity to spare'),
-        ] %}<option value="{{ value }}"{{ ' selected' if settings_form.priority == value else '' }}>{{ label }}</option>
+        {% for value, label in priorities %}<option value="{{ value }}"{{ ' selected' if settings_form.priority == value else '' }}>{{ label }}</option>
         {% endfor %}
       </select>
       <small>Matters only between cameras on the same worker. While the worker is short of CPU, a very high camera can stop the analysis of every other one, and a very low camera may not be analysed at all. What such a camera saw just before is saved, and alerted on, only once it is analysed again. A worker too old to know very high and very low treats them as high and low.</small>
@@ -106,6 +107,15 @@
   <div class="row"><button class="ok" type="submit">Save priority, zones and detection</button></div>
   <p class="stat">These reach the edge with its next heartbeat, and a running camera restarts with them.</p>
 </form>
+<form class="card onboard" method="post" action="/camera/{{ camera_obj.id }}/analysis" id="analysis">
+  <fieldset>
+    <legend>Plate, face, police and detector settings</legend>
+    <p class="stat" style="margin-top:0">Every other setting of the camera's analyses, as JSON: any of <code>alpr</code>, <code>face</code>, <code>police</code> and, for the detector's model and threads, <code>detection</code>, with the keys an edge config file's camera entry takes (<code>edge.example.yaml</code>). For example <code>{"alpr": {"every_nth_frame": 3, "min_ocr_confidence": 0.6}, "police": {"alert": true}}</code>. <code>{}</code> runs on the defaults. The worker checks every value: a camera whose settings it refuses keeps running on its last good ones, and the worker's log says why.</p>
+    <textarea name="analysis" rows="8" spellcheck="false" class="mono" style="width:100%">{{ settings_form.analysis }}</textarea>
+  </fieldset>
+  <div class="row"><button class="ok" type="submit">Save analysis settings</button></div>
+  <p class="stat">These reach the edge with its next heartbeat, and a running camera restarts with them.</p>
+</form>
 {% endif %}
 {% else %}
 {% if is_admin and camera_obj.source != 'ui' %}
@@ -126,6 +136,23 @@
   <div class="row"><button class="ok" type="submit">Save</button></div>
   <p class="stat">{% if camera_obj.details_from_ui %}Name and location were set here; the edge config file no longer overrides them.{% else %}Name and location come from the edge config file until saved here; after that, its values are ignored.{% endif %}</p>
 </form>
+{# The one setting of an edge config file's camera that its worker takes from here. #}
+{% set chosen = (camera_obj.settings or {}).get('priority', '') %}
+<form class="card onboard" method="post" action="/camera/{{ camera_obj.id }}/priority" id="priority">
+  <fieldset>
+    <legend>Priority</legend>
+    <label>When its edge worker is busy
+      <select name="priority">
+        <option value=""{{ '' if chosen in priorities | map('first') else ' selected' }}>as the edge config file says</option>
+        {% for value, label in priorities %}<option value="{{ value }}"{{ ' selected' if chosen == value else '' }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+      <small>Matters only between cameras on the same worker. While the worker is short of CPU, a very high camera can stop the analysis of every other one, and a very low camera may not be analysed at all. What such a camera saw just before is saved, and alerted on, only once it is analysed again. A priority chosen here goes ahead of the one in the edge config file. A worker too old to take it from here keeps the file's; the worker's health page shows the priority it runs the camera at.</small>
+    </label>
+  </fieldset>
+  <div class="row"><button class="ok" type="submit">Save priority</button></div>
+  <p class="stat">This reaches the edge with its next heartbeat; the camera keeps running.</p>
+</form>
 {% endif %}
 <section class="card">
   <h3 style="margin:0 0 8px">{{ 'Settings' if camera_obj.source == 'ui' else 'Edge settings' }}</h3>
@@ -135,7 +162,7 @@
     <tr><th>analytics</th><td>{{ 'plates' if camera_obj.analytics_alpr else '' }} {{ 'faces' if camera_obj.analytics_face else '' }} {{ 'police vehicles' if camera_obj.police_runs else '' }}{% if camera_obj.analytics_police and not camera_obj.police_runs %} <span class="badge not_a_plate">police detection skipped: detection is off or the main stream is on demand</span>{% endif %}{% if camera_obj.face_cluster_unknowns %} <span class="badge not_a_plate">grouping unknown faces</span>{% endif %}</td></tr>
     <tr><th>retention</th><td>{{ camera_obj.retention_days }} days</td></tr>
   </table>
-  {% if camera_obj.source != 'ui' %}<p class="stat">This camera is defined in its edge agent's config file (edge.local.yaml), which holds its host, credentials variable, analytics, retention, zones and thresholds. Edit those there; enable and disable work from here.</p>{% endif %}
+  {% if camera_obj.source != 'ui' %}<p class="stat">This camera is defined in its edge agent's config file (edge.local.yaml), which holds its host, credentials variable, analytics, retention, zones and thresholds. Enable, disable and its priority work from here.{% if is_admin %} To set the rest here, take the file over on the <a href="/edge">edge workers page</a>.{% endif %}</p>{% endif %}
 </section>
 {% endif %}
 {% endblock %}

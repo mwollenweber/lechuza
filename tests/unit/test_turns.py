@@ -323,3 +323,14 @@ def test_a_worker_that_waited_takes_the_newest_frame() -> None:
     assert sampler.next(reader) is None  # type: ignore[arg-type]
     # A reader replaced meanwhile counts from its own start.
     assert sampler.newest(Reader(), taken) is taken  # type: ignore[arg-type]
+
+
+def test_a_camera_given_a_new_priority_queues_at_it_from_then_on() -> None:
+    turns = InferenceTurns(1)
+    front, side = CameraTurns(turns, "medium"), CameraTurns(turns, "medium")
+    assert _order(turns, [("front", front, False), ("side", side, False)]) == ["front", "side"]
+    side.set_priority("high")
+    assert _order(turns, [("front", front, False), ("side", side, False)]) == ["side", "front"]
+    side.set_priority("very_low")
+    front.set_priority("low")
+    assert _order(turns, [("side", side, False), ("front", front, False)]) == ["front", "side"]
