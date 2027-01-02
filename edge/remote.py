@@ -37,6 +37,8 @@ API_URL_ENV: Final = "LECHUZA_API_URL"
 KEY_ENV: Final = "LECHUZA_AGENT_KEY"
 DATA_DIR_ENV: Final = "LECHUZA_DATA_DIR"
 NAME_ENV: Final = "LECHUZA_AGENT_NAME"
+HOTLIST_ENV: Final = "LECHUZA_HOTLIST_FILE"
+"""A hot list file on this worker, read beside the hot lists kept by the API."""
 DEFAULT_DATA_DIR: Final = Path("var/edge")
 VALUE_NAME: Final = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
 """A secret value's name, as the API keeps them."""
@@ -85,9 +87,12 @@ def build_config(settings: Mapping[str, object]) -> EdgeConfig:
     agent = {**part("agent"), "data_dir": os.environ.get(DATA_DIR_ENV) or str(DEFAULT_DATA_DIR)}
     if os.environ.get(NAME_ENV):
         agent["name"] = os.environ[NAME_ENV]
+    hotlist = {k: v for k, v in part("hotlist").items() if k != "file"}
+    if os.environ.get(HOTLIST_ENV):
+        hotlist["file"] = os.environ[HOTLIST_ENV]
     document: dict[str, object] = {
         "agent": agent,
-        "hotlist": {k: v for k, v in part("hotlist").items() if k != "file"},
+        "hotlist": hotlist,
         "alerts": settings.get("alerts") or [],
         "api": {**part("api"), "url": api_url(), "key_env": KEY_ENV},
     }

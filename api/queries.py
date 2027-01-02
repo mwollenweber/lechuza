@@ -778,6 +778,9 @@ def import_camera(session: Session, fields: dict[str, object]) -> Camera:
 
     The row's name, place, address and owner are kept where the entry gives
     none, and a deleted camera stays deleted until it is onboarded again.
+    What an admin set here for a camera still run from its file goes ahead
+    of the file, as it did while the file ran it: a name and place saved on
+    its page (``details_from_ui``), and its priority.
 
     Raises:
         ValueError: If the camera was deleted here.
@@ -791,10 +794,16 @@ def import_camera(session: Session, fields: dict[str, object]) -> Camera:
         camera = Camera(id=camera_id, enabled=True)
         session.add(camera)
     kept = ("name", "location", "lat", "lon")
+    from_file = camera.source != "ui"
+    priority = dict(camera.settings or {}).get("priority") if from_file else None
     for key, value in fields.items():
         if key == "id" or (key in kept and value in (None, "") and getattr(camera, key)):
             continue
+        if key in kept and from_file and camera.details_from_ui:
+            continue
         setattr(camera, key, value)
+    if priority is not None:
+        camera.settings = {**dict(camera.settings or {}), "priority": priority}
     camera.source = "ui"
     camera.runner_id = None
     camera.updated_at = datetime.now(tz=UTC)

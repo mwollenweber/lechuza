@@ -161,9 +161,10 @@ def _without_file(config: EdgeConfig, kept: list[str]) -> None:
     """Set up a worker whose config file the API took over to run as one that has none.
 
     The file is still read for the two things a worker is given: where the
-    API is and which variable holds its key. Where it kept its data and what
-    it was called stay as the file had them. The values the API keeps now are
-    the API's to send, whatever this worker's environment says.
+    API is and which variable holds its key. Where it kept its data, what it
+    was called and where its own hot list file is stay as the file had them.
+    The values the API keeps now are the API's to send, whatever this
+    worker's environment says.
     """
     assert config.api is not None  # noqa: S101 - only a file with an API is taken over
     os.environ.setdefault(remote.API_URL_ENV, config.api.url)
@@ -172,6 +173,8 @@ def _without_file(config: EdgeConfig, kept: list[str]) -> None:
         os.environ.setdefault(remote.KEY_ENV, key)
     os.environ.setdefault(remote.DATA_DIR_ENV, str(config.agent.data_dir))
     os.environ.setdefault(remote.NAME_ENV, config.agent.name)
+    # The plates listed in a file on this worker go on being matched.
+    os.environ.setdefault(remote.HOTLIST_ENV, str(config.hotlist.file))
     remote.release(kept)
 
 

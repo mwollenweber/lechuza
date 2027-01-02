@@ -410,6 +410,7 @@ def test_the_cameras_another_worker_may_take_are_the_ones_stopped(worker_env: Pa
 FILE = (
     "agent: {{name: garage-box, data_dir: '{data}', metrics_port: 0, thumbnails: 'off'}}\n"
     "api: {{url: 'https://api.example', key_env: FILE_KEY, public_url: 'https://site.example'}}\n"
+    "hotlist: {{file: /config/hotlist.yaml}}\n"
     "alerts:\n  - {{type: slack}}\n"
     "cameras:\n"
     "  - {{id: garage, adapter: dahua, host: 192.0.2.7, credentials_env: GARAGE,"
@@ -546,7 +547,8 @@ def test_a_taken_over_file_only_says_where_the_api_is(
 ) -> None:
     # A copy, so what the worker sets for itself does not outlive the test.
     monkeypatch.setattr(os, "environ", dict(os.environ))
-    for name in (remote.API_URL_ENV, remote.KEY_ENV, remote.DATA_DIR_ENV, remote.NAME_ENV):
+    own = (remote.API_URL_ENV, remote.KEY_ENV, remote.DATA_DIR_ENV, remote.NAME_ENV)
+    for name in (*own, remote.HOTLIST_ENV):
         os.environ.pop(name, None)
     os.environ.update(FILE_KEY="file-agent-key", GARAGE_USER="admin", GARAGE_PASS="old-test-pass")
     monkeypatch.setattr(remote, "STARTED_WITH", frozenset({"GARAGE_USER", "GARAGE_PASS"}))
@@ -576,6 +578,8 @@ def test_a_taken_over_file_only_says_where_the_api_is(
     assert (config.api.url, config.api.key_env) == ("https://api.example", remote.KEY_ENV)
     assert os.environ[remote.KEY_ENV] == "file-agent-key"
     assert (config.agent.name, config.agent.data_dir) == ("garage-box", data)
+    # The plates listed in a file on this worker go on being matched.
+    assert config.hotlist.file == Path("/config/hotlist.yaml")
     # The API keeps the password now, so its value goes ahead of this worker's own.
     remote.keep({"GARAGE_PASS": "new-test-pass", "GARAGE_USER": "someone-else"})
     assert os.environ["GARAGE_PASS"] == "new-test-pass"

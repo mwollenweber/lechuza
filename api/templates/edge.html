@@ -45,6 +45,7 @@ LECHUZA_AGENT_KEY={{ new_key[1] }}</pre>
       <pre class="mono" style="white-space:pre-wrap">{{ o.entries }}</pre>
       {% if o.settings != '{}' %}<pre class="mono" style="white-space:pre-wrap">{{ o.settings }}</pre>{% endif %}
     </details>
+    <input type="hidden" name="offer" value="{{ o.fingerprint }}">
     <button>Take over {{ o.worker }}'s config file</button>
   </fieldset>
 </form>

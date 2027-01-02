@@ -229,16 +229,24 @@ def file_offer(
     Nothing changes until an admin takes it over on the edge workers page. A
     worker asks again after every heartbeat; once the answer says it was taken
     over, it sends the file's secret values (``/values``) and starts again
-    without the file.
+    without the file. Only the file that was taken over is answered so: a
+    worker that offers another stays on it until that one is taken over too.
     """
-    if agent.offer_taken_at is None:
-        document = body.model_dump(mode="json")
-        document["names"] = sorted({n for n in body.names if edgeconf.NAME.match(n)})
-        if len(json.dumps(document)) > MAX_OFFER_BYTES:
-            raise HTTPException(413, "the config file is too large to offer")
-        if agent.offer != document:
-            agent.offer = document
-    return OfferOut(taken_over=agent.offer_taken_at is not None)
+    document = body.model_dump(mode="json")
+    document["names"] = sorted({n for n in body.names if edgeconf.NAME.match(n)})
+    if len(json.dumps(document)) > MAX_OFFER_BYTES:
+        raise HTTPException(413, "the config file is too large to offer")
+    stored = agent.offer or {}
+    same = all(stored.get(part) == document[part] for part in ("settings", "cameras", "names"))
+    if agent.offer_taken_at is not None:
+        if same:
+            return OfferOut(taken_over=True)
+        # Another file than the one taken over: its cameras are not kept here,
+        # so the worker stays on it until an admin takes this one over too.
+        agent.offer_taken_at = None
+    if not same or set(stored) != set(document):
+        agent.offer = document
+    return OfferOut(taken_over=False)
 
 
 @router.post("/values", response_model=ValuesOut)
@@ -249,8 +257,9 @@ def file_values(
 ) -> ValuesOut:
     """Keep the secret values of a config file an admin took over.
 
-    Only a name the worker's offer listed, and only one not kept yet: a value
-    already here, another site's perhaps, is never replaced. A name the
+    Only a name that a camera or alert channel taken from the offer refers to
+    (``accepted`` in the offer), and only one not kept yet: a value already
+    here, another site's perhaps, is never replaced. A name the
     take-over gave a camera in place of one already kept (``renamed`` in the
     offer) takes the worker's value of that one. The answer lists the names
     kept here, under the worker's own name for them, with the value sent.
@@ -258,7 +267,7 @@ def file_values(
     if agent.offer_taken_at is None:
         raise HTTPException(409, "this worker's config file has not been taken over")
     offered = dict(agent.offer or {})
-    names, renamed = offered.get("names"), offered.get("renamed")
+    names, renamed = offered.get("accepted"), offered.get("renamed")
     listed = set(names) if isinstance(names, list) else set()
     renamed = renamed if isinstance(renamed, dict) else {}
     sent = {

@@ -8,6 +8,7 @@ document, the secret values, and (once) what an edge config file held.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import re
 from datetime import UTC, datetime
@@ -25,6 +26,9 @@ from api.models import Agent, Camera
 from api.routes.ui import _page
 
 router = APIRouter(tags=["ui"], dependencies=[Depends(users.require_admin)])
+
+OFFER_PARTS = ("settings", "cameras", "names")
+"""What a worker's offer of its config file holds (``api.offers.OfferIn``)."""
 
 CAMERA_COLUMNS = (
     "name", "retention_days", "main_stream", "host", "rtsp_port", "http_port", "channel",
@@ -153,12 +157,19 @@ def _offers(session: Session) -> list[dict[str, object]]:
                     for c in (cameras if isinstance(cameras, list) else [])
                     if isinstance(c, dict)
                 ],
+                "fingerprint": _fingerprint(offer),
                 "settings": json.dumps(offer.get("settings") or {}, indent=2),
                 "entries": json.dumps(cameras if isinstance(cameras, list) else [], indent=2),
                 "names": offer.get("names") or [],
             }
         )
     return offers
+
+
+def _fingerprint(offer: dict[str, object]) -> str:
+    """What an offer holds, in a few characters: the page's button names the offer it shows."""
+    body = json.dumps({k: offer.get(k) for k in OFFER_PARTS}, sort_keys=True, default=str)
+    return hashlib.sha256(body.encode()).hexdigest()[:16]
 
 
 def _filled_in(kept: dict[str, object], offered: object) -> dict[str, object]:
@@ -247,9 +258,13 @@ def worker_delete(
 def worker_takeover(
     request: Request,
     worker_id: str,
+    offer: str = Form(default=""),
     session: Session = Depends(get_session),  # noqa: B008
 ) -> Response:
     """Take over the config file a worker still runs from, as the worker offered it.
+
+    ``offer`` is the fingerprint of the offer the page showed: a worker may
+    offer another at any heartbeat, and only what the admin saw is taken.
 
     Its cameras become cameras kept here, run by that worker only, and its
     settings fill in what the settings document does not say. The worker
@@ -261,8 +276,14 @@ def worker_takeover(
     worker = session.get(Agent, worker_id)
     if worker is None or not isinstance(worker.offer, dict) or worker.offer_taken_at is not None:
         return _render(request, session, secrets, error=f"{worker_id}: no config file to take over")
+    if offer != _fingerprint(worker.offer):
+        error = (
+            f"{worker_id}: its config file is not the one this page showed."
+            " Look at what it offers now, then take it over."
+        )
+        return _render(request, session, secrets, error=error)
     try:
-        cameras, alerts_left = _take_offer(session, secrets, worker)
+        cameras, left = _take_offer(session, secrets, worker)
     except (ValueError, EdgeSecretsError) as exc:
         session.rollback()
         return _render(request, session, secrets, error=f"take over {worker_id}: {exc}")
@@ -270,19 +291,20 @@ def worker_takeover(
         f"Took over {worker_id}'s config file: {cameras} cameras. At its next heartbeat the"
         " worker sends the passwords the file named and starts again without the file."
     )
-    if alerts_left:
-        note += (
-            " Its alert channels were not taken: they name values already kept here."
-            " Add them to the settings below if they are wanted."
-        )
+    if left:
+        note += " Left out: " + "; ".join(left) + "."
     return _render(request, session, secrets, note=note)
 
 
-def _take_offer(session: Session, secrets: EdgeSecrets, worker: Agent) -> tuple[int, bool]:
+def _take_offer(session: Session, secrets: EdgeSecrets, worker: Agent) -> tuple[int, list[str]]:
     """Keep what a worker's offer holds and mark it taken over.
 
+    The offer is kept with ``renamed`` (``_own_cameras``) and ``accepted``:
+    the names of the values the worker may then send, which are those the
+    cameras and alert channels taken from it refer to and no others.
+
     Returns:
-        How many cameras were kept, and whether its alert channels were left out.
+        How many cameras were kept, and what was left out and why.
 
     Raises:
         ValueError: If any part is refused; the caller rolls back.
@@ -290,21 +312,37 @@ def _take_offer(session: Session, secrets: EdgeSecrets, worker: Agent) -> tuple[
     """
     offer = dict(worker.offer or {})
     kept = set(secrets.load(fresh=True))
-    entries, renamed = _own_cameras(session, worker.id, offer.get("cameras"), kept)
+    entries, renamed, left = _own_cameras(session, worker.id, offer.get("cameras"), kept)
     settings, alerts_left = _own_alerts(offer.get("settings"), kept)
-    document = {
-        "settings": _filled_in(queries.edge_settings(session), settings),
-        "cameras": entries,
-    }
+    # Under the worker's own names for them: those it still uses, and those changed.
+    given = {name for names in renamed.values() for name in names}
+    accepted = {n for e in entries if isinstance(e, dict) for n in _entry_names(e)} - given
+    accepted |= set(renamed)
+    before = queries.edge_settings(session)
+    if alerts_left:
+        left.append("its alert channels, which name values already kept here")
+    elif not before.get("alerts"):
+        accepted |= edgeconf.alert_names(settings) if settings.get("alerts") else set()
+    document = {"settings": _filled_in(before, settings), "cameras": entries}
     cameras = _take_over(session, secrets, document, worker.id)[0]
-    worker.offer = {**offer, "renamed": renamed}
+    worker.offer = {**offer, "renamed": renamed, "accepted": sorted(accepted)}
     worker.offer_taken_at = datetime.now(tz=UTC)
-    return cameras, alerts_left
+    return cameras, left
+
+
+def _entry_names(entry: dict[str, object]) -> tuple[str, ...]:
+    """The value names a camera entry of an edge config file refers to."""
+    if entry.get("adapter") == "dahua":
+        env = str(entry.get("credentials_env") or "DAHUA")
+        return (f"{env}_USER", f"{env}_PASS")
+    if entry.get("adapter") == "generic":
+        return tuple(str(entry[k]) for k in ("sub_url_env", "main_url_env") if entry.get(k))
+    return ()
 
 
 def _own_cameras(
     session: Session, worker_id: str, offered: object, kept: set[str]
-) -> tuple[list[object], dict[str, list[str]]]:
+) -> tuple[list[object], dict[str, list[str]], list[str]]:
     """The cameras of a worker's offer, so that taking them gives the worker nothing of another's.
 
     The offer is the worker's word, checked by its key alone. A camera it
@@ -313,15 +351,20 @@ def _own_cameras(
     is pointed at names of its own (``edgeconf.camera_prefix``), which the
     worker's values are then kept under, so it is never sent the other value.
 
+    A camera an admin deleted stays deleted, and one already kept here for
+    this worker (from a file it offered before) stays as it is: both are
+    left out, so the rest of the file can still be taken.
+
     Returns:
-        The camera entries to keep, and for each name that was changed the
-        names the worker's value of it goes under.
+        The camera entries to keep, for each name that was changed the names
+        the worker's value of it goes under, and what was left out and why.
 
     Raises:
         ValueError: If a camera is not the worker's to hand over.
     """
     entries: list[object] = []
     renamed: dict[str, list[str]] = {}
+    left: list[str] = []
     for entry in offered if isinstance(offered, list) else []:
         camera_id = entry.get("id") if isinstance(entry, dict) else None
         if not isinstance(entry, dict) or not isinstance(camera_id, str):
@@ -329,15 +372,20 @@ def _own_cameras(
             entries.append(entry)
             continue
         row = session.get(Camera, camera_id)
-        if row is not None and row.deleted_at is None:
-            if row.source == "ui":
+        if row is not None and row.deleted_at is not None:
+            left.append(f"{camera_id}, which was deleted here")
+            continue
+        if row is not None and row.source == "ui":
+            if row.agent_id != worker_id:
                 msg = f"{camera_id}: already a camera kept here"
                 raise ValueError(msg)
-            if row.agent_id not in (None, worker_id):
-                msg = f"{camera_id}: a camera of worker {row.agent_id}"
-                raise ValueError(msg)
+            left.append(f"{camera_id}, which is already kept here as its page has it")
+            continue
+        if row is not None and row.agent_id not in (None, worker_id):
+            msg = f"{camera_id}: a camera of worker {row.agent_id}"
+            raise ValueError(msg)
         entries.append(_own_entry(entry, edgeconf.camera_prefix(camera_id), kept, renamed))
-    return entries, renamed
+    return entries, renamed, left
 
 
 def _own_entry(

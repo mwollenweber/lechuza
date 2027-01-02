@@ -3243,9 +3243,17 @@ config file, and the plate, face and police settings of a camera had no form.
   here already, or is another worker's, is refused. A camera that names a
   value already kept here is given names of its own, and alert channels that
   name one are left out, so the worker is never sent that value.
+- **Only the offer the page showed is taken.** The button carries its
+  fingerprint: a worker may offer another at any heartbeat.
+- **What an admin set here goes ahead of the file.** A priority, and a name
+  and place saved on the camera's page, are kept through the take-over. A
+  camera deleted here stays deleted and is left out, as is one already kept
+  here for that worker; the rest of the file is still taken.
+- **Only the file that was taken over counts as taken over.** A worker that
+  later offers another stays on it until an admin takes that one over too.
 - **Only then does the worker send the values the file named**
-  (`POST /v1/agent/values`). The API keeps a name the offer listed that it
-  does not keep yet, and never replaces a value: another site's under the
+  (`POST /v1/agent/values`). The API keeps a name that a camera or alert
+  channel taken from the offer refers to and that it does not keep yet, and never replaces a value: another site's under the
   same name stays, and the worker goes on using its own for that name.
 - **The worker then restarts without the file.** A note in its data dir
   (`taken-over.json`) says so; from then on the file only says where the API
@@ -3258,5 +3266,8 @@ config file, and the plate, face and police settings of a camera had no form.
   camera it refuses keeps its last good settings.
 
 What stays on an edge host: the API's address, the worker's key, where it
-keeps its data, and the image it runs (`infra/edge/env.example`). A worker
+keeps its data, the image it runs (`infra/edge/env.example`), and a hot list
+file of its own if it has one (`LECHUZA_HOTLIST_FILE`; a taken-over worker
+goes on reading the one its file named). Hot lists made in the UI reach
+every worker. A worker
 cannot ask the API for its settings without the first two.
