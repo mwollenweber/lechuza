@@ -15,6 +15,8 @@ what the config file held. Where a worker keeps its data is its own business
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -112,8 +114,23 @@ def local_config() -> EdgeConfig:
     return build_config({})
 
 
-def taken_over(data_dir: Path) -> list[str] | None:
+def file_mark(offer: Mapping[str, object]) -> str:
+    """A fingerprint of a config file, by what it offers the API (``edge.cli.file_offer``).
+
+    The names of its values are left out: they follow from the rest, and a
+    later image may list them differently.
+    """
+    body = json.dumps([offer.get("settings"), offer.get("cameras")], sort_keys=True, default=str)
+    return hashlib.sha256(body.encode()).hexdigest()[:16]
+
+
+def taken_over(data_dir: Path, mark: str) -> list[str] | None:
     """The names the API keeps for a worker whose config file it took over; ``None`` if it did not.
+
+    Args:
+        data_dir: Where the worker keeps its data.
+        mark: The file's fingerprint (``file_mark``). Another file than the
+            one taken over was not: the worker runs from it and offers it.
 
     A note that cannot be read still says the file was taken over.
     """
@@ -123,12 +140,27 @@ def taken_over(data_dir: Path) -> list[str] | None:
         return None
     except OSError, ValueError:
         return []
+    if not isinstance(note, dict):
+        return []
+    if note.get("file", mark) != mark:
+        log.warning(
+            "the config file is not the one the API took over; running from it until an admin"
+            " takes it over too on the API's edge workers page"
+        )
+        return None
+    return _kept(note)
+
+
+def _kept(note: object) -> list[str]:
+    """The names a take-over note lists."""
     names = note.get("kept") if isinstance(note, dict) else None
     return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
 
 
-def mark_taken_over(data_dir: Path, kept: list[str]) -> None:
+def mark_taken_over(data_dir: Path, kept: list[str], mark: str) -> None:
     """Note that the API took this worker's config file over, and which values it keeps.
+
+    The values it kept from a file taken over before are still its to send.
 
     Raises:
         OSError: If the note cannot be written; the worker then stays on its file.
@@ -136,7 +168,11 @@ def mark_taken_over(data_dir: Path, kept: list[str]) -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
     path = data_dir / TAKEN_OVER_FILE
     scratch = path.with_suffix(".tmp")
-    scratch.write_text(json.dumps({"kept": sorted(kept)}), encoding="utf-8")
+    before: list[str] = []
+    with contextlib.suppress(OSError, ValueError):
+        before = _kept(json.loads(path.read_text(encoding="utf-8")))
+    note = {"file": mark, "kept": sorted({*before, *kept})}
+    scratch.write_text(json.dumps(note), encoding="utf-8")
     scratch.replace(path)
 
 

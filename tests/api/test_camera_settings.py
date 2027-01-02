@@ -419,6 +419,9 @@ def test_an_admin_sets_the_other_analysis_settings_as_json(
         ('{"detection": {"stream": "main"}}', "detection.stream is set on the form above"),
         ('{"alpr": 3}', "alpr is an object of settings"),
         ("[1]", "a JSON object"),
+        # Python reads these; the database would refuse them.
+        ('{"alpr": {"min_ocr_confidence": NaN}}', "must be a finite one"),
+        ('{"police": {"min_marking_frames": 1e999}}', "must be a finite one"),
     ]:
         refused = client.post(ANALYSIS, data={"analysis": typed})
         assert said in refused.text

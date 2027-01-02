@@ -612,3 +612,41 @@ def test_a_take_over_keeps_what_an_admin_set_and_leaves_out_what_was_deleted(
     assert config["host"] == "192.168.86.52"
     with app.state.sessions() as session:
         assert session.get(Camera, "old-porch").deleted_at is not None  # type: ignore[union-attr]
+
+
+def test_two_files_taken_over_before_either_sends_share_no_value(
+    app: FastAPI, client: httpx.Client
+) -> None:
+    workers = {w: _worker(app, f"worker-{w}") for w in ("a", "b")}
+    for w, headers in workers.items():
+        # Both files call their sign-in by the name the example gave it.
+        camera = {"id": f"gate-{w}", "adapter": "dahua", "host": "192.0.2.7"}
+        offer = {
+            "settings": {"alerts": [{"type": "slack"}]},
+            "cameras": [{**camera, "credentials_env": "DAHUA"}],
+            "names": ["DAHUA_PASS", "DAHUA_USER", "SLACK_WEBHOOK_URL"],
+        }
+        assert client.post("/v1/agent/offer", json=offer, headers=headers).is_success
+    notes = {}
+    for w in workers:
+        form = client.get("/edge").text.split(f'action="/edge/workers/worker-{w}/takeover"')[1]
+        shown = re.search(r'name="offer" value="([0-9a-f]+)"', form)
+        assert shown is not None
+        data = {"offer": shown.group(1)}
+        notes[w] = client.post(f"/edge/workers/worker-{w}/takeover", data=data).text
+        assert f"Took over worker-{w}" in notes[w]
+    assert "its alert channels" not in notes["a"]
+    assert "its alert channels" in notes["b"]
+
+    # The second worker's values arrive first: whose a name is does not depend on that.
+    for w in ("b", "a"):
+        values = {"DAHUA_USER": "admin", "DAHUA_PASS": f"{w}-test-pass"}
+        values["SLACK_WEBHOOK_URL"] = f"{WEBHOOK}-{w}"
+        sent = client.post("/v1/agent/values", json={"values": values}, headers=workers[w])
+        assert sent.is_success
+    for w, prefix in (("a", "DAHUA"), ("b", "CAM_GATE_B")):
+        rows = client.get("/v1/agent/cameras", headers=workers[w]).json()["cameras"]
+        assert {row["id"]: row["credentials"] for row in rows} == {
+            f"gate-{w}": {f"{prefix}_USER": "admin", f"{prefix}_PASS": f"{w}-test-pass"}
+        }
+    assert app.state.edge_secrets.load(fresh=True)["SLACK_WEBHOOK_URL"] == f"{WEBHOOK}-a"

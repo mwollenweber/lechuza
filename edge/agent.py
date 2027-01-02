@@ -87,8 +87,8 @@ from edge.police import (
     TextBackendFactory,
     default_text_backend,
 )
+from edge.remote import file_mark, mark_taken_over
 from edge.remote import keep as keep_values
-from edge.remote import mark_taken_over
 from edge.retention import Purger
 from edge.thumbnail import ThumbnailWriter
 from edge.turns import RANK, CameraTurns, InferenceTurns
@@ -1750,7 +1750,7 @@ class Agent:
             if isinstance(name, str) and os.environ.get(name)
         }
         kept = self.uplink.client.send_values(values) if values else []
-        mark_taken_over(self.config.agent.data_dir, kept)
+        mark_taken_over(self.config.agent.data_dir, kept, file_mark(self._offer))
         log.info("the API took over the config file; restarting without it", extra={"kept": kept})
         self.fail("the API took over the config file")
 

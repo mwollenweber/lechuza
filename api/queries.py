@@ -998,7 +998,13 @@ def update_camera_analysis(session: Session, camera_id: str, document: object) -
     if on_form:
         msg = f"analysis: detection.{on_form[0]} is set on the form above"
         raise ValueError(msg)
-    if len(json.dumps(document)) > MAX_ANALYSIS:
+    try:
+        # NaN and Infinity, which Python reads and the database refuses.
+        size = len(json.dumps(document, allow_nan=False))
+    except ValueError as exc:
+        msg = "analysis: every number must be a finite one"
+        raise ValueError(msg) from exc
+    if size > MAX_ANALYSIS:
         msg = "analysis: too long"
         raise ValueError(msg)
     # A new mapping: a JSON column does not see a change made in place.

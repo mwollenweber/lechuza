@@ -183,13 +183,17 @@ def _settings(args: argparse.Namespace) -> tuple[EdgeConfig, str] | None:
 
     A file the API took over (``edge.remote.taken_over``) is no longer run
     from: ``args.config`` is cleared and the API's settings are asked for.
+    Another file put in its place is run from until it is taken over too.
     """
     legacy = _legacy(args)
     if args.config is not None:
         config = _load(args)
         if config is None:
             return None
-        kept = remote.taken_over(config.agent.data_dir) if config.api is not None else None
+        kept = None
+        if config.api is not None:
+            mark = remote.file_mark(_read_offer(config, args.config))
+            kept = remote.taken_over(config.agent.data_dir, mark)
         if kept is None:
             if legacy:
                 print(  # noqa: T201
@@ -228,7 +232,7 @@ def _run(args: argparse.Namespace) -> int:
     offer = None
     if args.config is not None and config.api is not None:
         # Still run from a file: the API is told what it holds, and may take it over.
-        offer = file_offer(config, yaml.safe_load(args.config.read_text(encoding="utf-8")))
+        offer = _read_offer(config, args.config)
 
     secrets = [os.environ.get(f"{name}_PASS", "") for name in _credential_prefixes(config)]
     if config.api is not None:
@@ -446,7 +450,7 @@ def _export(args: argparse.Namespace) -> int:
     except RuntimeError as exc:
         print(f"edge: {exc}", file=sys.stderr)  # noqa: T201
         return 1
-    offer = file_offer(config, yaml.safe_load(args.config.read_text(encoding="utf-8")))
+    offer = _read_offer(config, args.config)
     names = _named_values(config)
     values = {name: os.environ[name] for name in sorted(names) if os.environ.get(name)}
     missing = sorted(name for name in names if name and name not in values)
@@ -455,6 +459,11 @@ def _export(args: argparse.Namespace) -> int:
     document = {"settings": offer["settings"], "cameras": offer["cameras"], "values": values}
     print(json.dumps(document, indent=2))  # noqa: T201
     return 0
+
+
+def _read_offer(config: EdgeConfig, path: Path) -> dict[str, object]:
+    """What the config file at ``path``, loaded as ``config``, offers (``file_offer``)."""
+    return file_offer(config, yaml.safe_load(path.read_text(encoding="utf-8")))
 
 
 def file_offer(config: EdgeConfig, raw: object) -> dict[str, object]:

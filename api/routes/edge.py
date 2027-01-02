@@ -311,7 +311,7 @@ def _take_offer(session: Session, secrets: EdgeSecrets, worker: Agent) -> tuple[
         EdgeSecretsError: If the values kept here could not be read.
     """
     offer = dict(worker.offer or {})
-    kept = set(secrets.load(fresh=True))
+    kept = set(secrets.load(fresh=True)) | _named_here(session)
     entries, renamed, left = _own_cameras(session, worker.id, offer.get("cameras"), kept)
     settings, alerts_left = _own_alerts(offer.get("settings"), kept)
     # Under the worker's own names for them: those it still uses, and those changed.
@@ -328,6 +328,21 @@ def _take_offer(session: Session, secrets: EdgeSecrets, worker: Agent) -> tuple[
     worker.offer = {**offer, "renamed": renamed, "accepted": sorted(accepted)}
     worker.offer_taken_at = datetime.now(tz=UTC)
     return cameras, left
+
+
+def _named_here(session: Session) -> set[str]:
+    """The value names the cameras kept here and the alert channels refer to.
+
+    A name counts as another's from when something refers to it, not from when
+    its value is kept: a worker sends its values at the heartbeat after its
+    file was taken over, and another's may be taken over before that.
+    """
+    names = edgeconf.alert_names(queries.edge_settings(session))
+    for camera in session.scalars(
+        select(Camera).where(Camera.source == "ui", Camera.deleted_at.is_(None))
+    ):
+        names.update(edgeconf.camera_names(camera))
+    return names
 
 
 def _entry_names(entry: dict[str, object]) -> tuple[str, ...]:
@@ -347,7 +362,7 @@ def _own_cameras(
 
     The offer is the worker's word, checked by its key alone. A camera it
     lists must not be one kept here already, or another worker's. And a value
-    name it refers to that is already kept here is another site's: the camera
+    name it refers to that is already ``kept`` or named here is another site's: the camera
     is pointed at names of its own (``edgeconf.camera_prefix``), which the
     worker's values are then kept under, so it is never sent the other value.
 

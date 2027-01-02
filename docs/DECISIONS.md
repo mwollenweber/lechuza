@@ -3242,7 +3242,9 @@ config file, and the plate, face and police settings of a camera had no form.
   worker's word, checked by its key alone. A camera it lists that is kept
   here already, or is another worker's, is refused. A camera that names a
   value already kept here is given names of its own, and alert channels that
-  name one are left out, so the worker is never sent that value.
+  name one are left out, so the worker is never sent that value. A name counts
+  as kept from when a camera or alert channel here refers to it: two workers
+  may be taken over before either has sent its values.
 - **Only the offer the page showed is taken.** The button carries its
   fingerprint: a worker may offer another at any heartbeat.
 - **What an admin set here goes ahead of the file.** A priority, and a name
@@ -3250,7 +3252,9 @@ config file, and the plate, face and police settings of a camera had no form.
   camera deleted here stays deleted and is left out, as is one already kept
   here for that worker; the rest of the file is still taken.
 - **Only the file that was taken over counts as taken over.** A worker that
-  later offers another stays on it until an admin takes that one over too.
+  later offers another stays on it until an admin takes that one over too. The
+  note in its data dir (below) holds the file's fingerprint, so a file put in
+  place of the one taken over is run from, and offered, again.
 - **Only then does the worker send the values the file named**
   (`POST /v1/agent/values`). The API keeps a name that a camera or alert
   channel taken from the offer refers to and that it does not keep yet, and never replaces a value: another site's under the

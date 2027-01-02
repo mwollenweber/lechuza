@@ -524,7 +524,8 @@ def test_a_worker_lets_go_of_its_file_once_an_admin_takes_it_over(
 
     # Offered and not taken over: the worker stays on its file.
     agent._offer_file()
-    assert remote.taken_over(tmp_path) is None
+    mark = remote.file_mark(offer)
+    assert remote.taken_over(tmp_path, mark) is None
     assert agent.failure is None
     # An API that predates the offer is not a failure; any other refusal is the uplink's to log.
     api.status = 404
@@ -532,13 +533,13 @@ def test_a_worker_lets_go_of_its_file_once_an_admin_takes_it_over(
     api.status = 500
     with pytest.raises(ApiRejectedError):
         agent._offer_file()
-    assert remote.taken_over(tmp_path) is None
+    assert remote.taken_over(tmp_path, mark) is None
 
     api.status, api.taken = 0, True
     agent._offer_file()
     # The values the file named and this worker has, then the note, then the restart.
     assert api.sent == {"GARAGE_USER": "admin", "GARAGE_PASS": "file-test-pass"}
-    assert remote.taken_over(tmp_path) == ["GARAGE_PASS"]
+    assert remote.taken_over(tmp_path, mark) == ["GARAGE_PASS"]
     assert agent.failure == "the API took over the config file"
 
 
@@ -564,7 +565,8 @@ def test_a_taken_over_file_only_says_where_the_api_is(
     assert started[1] == ""
     assert [c.id for c in started[0].cameras] == ["garage"]
 
-    remote.mark_taken_over(data, ["GARAGE_PASS"])
+    mark = remote.file_mark(cli._read_offer(started[0], path))
+    remote.mark_taken_over(data, ["GARAGE_PASS"], mark)
     args = cli._parse_args(["run", "--config", str(path), "--text-logs"])
     started = cli._settings(args)
     assert started is not None
@@ -586,4 +588,45 @@ def test_a_taken_over_file_only_says_where_the_api_is(
     assert os.environ["GARAGE_USER"] == "admin"
     # A note that cannot be read still says the file was taken over.
     (data / remote.TAKEN_OVER_FILE).write_text("{not json")
-    assert remote.taken_over(data) == []
+    assert remote.taken_over(data, mark) == []
+
+
+def test_another_file_on_a_taken_over_worker_is_run_from_and_offered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    os.environ.pop(remote.API_URL_ENV, None)
+    os.environ["FILE_KEY"] = "file-agent-key"
+    monkeypatch.setattr(remote, "_released", set())
+    monkeypatch.setattr(remote, "fetch_config", lambda: (remote.build_config({}), "v7"))
+    monkeypatch.setattr(cli, "Agent", _Quiet)
+    data = tmp_path / "data"
+    path = tmp_path / "edge.yaml"
+    run = ["run", "--config", str(path), "--text-logs"]
+    path.write_text(FILE.format(data=data))
+    assert cli.main(run) == 0
+    first = _Quiet.made["offer"]
+    assert isinstance(first, dict)
+    remote.mark_taken_over(data, ["GARAGE_PASS"], remote.file_mark(first))
+    cli.main(run)
+    assert _Quiet.made["offer"] is None
+
+    # Where the API is stays the file's to say: changing it does not make it another file.
+    path.write_text(FILE.format(data=data).replace("api.example", "new-api.example"))
+    cli.main(run)
+    assert _Quiet.made["offer"] is None
+
+    # A file with another camera was never taken over: it is run from and offered.
+    path.write_text(FILE.format(data=data).replace("id: garage", "id: driveway"))
+    cli.main(run)
+    second = _Quiet.made["offer"]
+    assert isinstance(second, dict)
+    assert [c["id"] for c in second["cameras"]] == ["driveway"]
+    assert _Quiet.made["stored"] is True
+    assert "not the one the API took over" in capsys.readouterr().err
+
+    # Once taken over too, what the API kept from the first file is still its to send.
+    remote.mark_taken_over(data, ["LOT_PASS"], remote.file_mark(second))
+    assert remote.taken_over(data, remote.file_mark(second)) == ["GARAGE_PASS", "LOT_PASS"]
+    cli.main(run)
+    assert _Quiet.made["offer"] is None
