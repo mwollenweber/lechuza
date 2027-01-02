@@ -3204,3 +3204,20 @@ The owner asked for `very_low`, `low`, `medium` (the default), `high` and
   refuse a camera with a priority it does not know, and lose it at its next
   start. A worker that knows all five says so when it asks for its cameras
   (`priorities=5`).
+
+## 2027-01-01 An edge config file's camera takes its priority from the registry
+
+The owner cannot edit the config file on the edge host, and a camera listed
+there had no priority setting on its page. An admin now sets one there, and
+the worker takes it from the registry.
+
+- **Priority is the one setting a file's camera takes from the registry.** The
+  file still decides the connection, analytics, zones and thresholds.
+- **The registry's goes ahead of the file's**; "as the edge config file says"
+  on the page goes back to the file's. `medium` is stored for these cameras,
+  since it has to go ahead of a file that says otherwise.
+- **The camera is not restarted.** Its analyses queue at the new priority from
+  the next one on.
+- **It holds across a restart without the API**, from the saved registry.
+- **A worker older than this keeps the file's priority.** The health page
+  shows the priority each camera runs at.

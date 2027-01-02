@@ -854,6 +854,39 @@ async def camera_settings_save(
     return RedirectResponse(f"/camera/{camera_id}/config", status_code=303)
 
 
+@router.post("/camera/{camera_id}/priority", response_model=None)
+def camera_priority_save(
+    request: Request,
+    camera_id: str,
+    priority: str = Form(default="", max_length=16),
+    session: Session = Depends(get_session),  # noqa: B008
+    _admin: User = Depends(users.require_admin),  # noqa: B008
+) -> Response:
+    """Save the priority of a camera from an edge config file. Admins only.
+
+    Its worker takes it from the registry ahead of the file's; an empty one
+    goes back to the file's.
+    """
+    cam = _camera_or_404(session, camera_id)
+    try:
+        queries.update_camera_priority(session, camera_id, priority.strip())
+    except ValueError as exc:
+        return _page(
+            request,
+            session,
+            "camera_config.html",
+            title=f"{cam.name or cam.id}: configuration",
+            camera_obj=cam,
+            section="config",
+            agents=queries.agents(session),
+            form=_form_values(cam),
+            settings_form=_settings_values(request, cam),
+            accounts=_accounts(request, session),
+            error=_explain(exc),
+        )
+    return RedirectResponse(f"/camera/{camera_id}/config", status_code=303)
+
+
 def _form_values(cam: Camera) -> dict[str, str]:
     """A camera's settings as the configuration form shows them to an account."""
     return CameraForm.blank(

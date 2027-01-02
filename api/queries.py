@@ -10,6 +10,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import get_args
 
 from sqlalchemy import ColumnElement, Select, and_, exists, func, not_, select, tuple_
 from sqlalchemy import delete as sa_delete
@@ -34,6 +35,7 @@ from api.models import (
     PlateRead,
     PlateRule,
     PoliceMatch,
+    Priority,
     User,
 )
 from api.police import labeled_not_police
@@ -920,6 +922,48 @@ def update_camera_settings(
     if zones:
         settings["zones"] = zones
     settings["detection"] = merged
+    camera.settings = settings
+    camera.updated_at = datetime.now(tz=UTC)
+    return camera
+
+
+def update_camera_priority(session: Session, camera_id: str, priority: str) -> Camera:
+    """Set the priority of a camera from an edge config file, ahead of the file's.
+
+    It is kept in the camera's ``settings`` and reaches its worker with the
+    registry (``Camera.edge_config``); the worker takes nothing else of such a
+    camera from there. ``medium`` is kept too, unlike for a camera onboarded
+    in the UI: it has to go ahead of a file that says otherwise, and a worker
+    too old to know the setting does not read the row at all.
+
+    Args:
+        session: The request's session.
+        camera_id: The camera.
+        priority: One of ``api.models.Priority``; empty goes back to the file's.
+
+    Returns:
+        The camera, changed.
+
+    Raises:
+        ValueError: If the camera does not exist, was onboarded in the UI, or
+            ``priority`` is not one.
+    """
+    camera = session.scalar(
+        select(Camera).where(Camera.id == camera_id, Camera.deleted_at.is_(None)).with_for_update()
+    )
+    if camera is None:
+        msg = "unknown camera"
+        raise ValueError(msg)
+    if camera.source == "ui":
+        msg = "this camera was onboarded here; its priority is saved with its zones and detection"
+        raise ValueError(msg)
+    if priority and priority not in get_args(Priority):
+        msg = f"priority: {priority!r} is not one of {', '.join(get_args(Priority))}"
+        raise ValueError(msg)
+    # A new mapping: a JSON column does not see a change made in place.
+    settings = {k: v for k, v in dict(camera.settings or {}).items() if k != "priority"}
+    if priority:
+        settings["priority"] = priority
     camera.settings = settings
     camera.updated_at = datetime.now(tz=UTC)
     return camera

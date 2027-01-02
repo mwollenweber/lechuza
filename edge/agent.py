@@ -90,7 +90,7 @@ from edge.police import (
 from edge.remote import keep as keep_values
 from edge.retention import Purger
 from edge.thumbnail import ThumbnailWriter
-from edge.turns import CameraTurns, InferenceTurns
+from edge.turns import RANK, CameraTurns, InferenceTurns
 from edge.watchdog import HEALTH_FILE, Activity, HealthReport, Watchdog, write_health
 
 REVISION_ENV = "LECHUZA_REVISION"
@@ -610,6 +610,16 @@ class CameraRunner(threading.Thread):
             if worker is not None:
                 worker.camera_name = config.name
                 worker.location = config.location.description
+
+    def reprioritize(self, config: CameraConfig) -> None:
+        """Take a new priority without restarting.
+
+        Args:
+            config: The camera's settings, differing from the current ones in
+                priority only.
+        """
+        self.config = config
+        self.turns.set_priority(config.priority)
 
     def workers(self) -> list[threading.Thread]:
         """The analysis threads this camera runs (detection, ALPR, faces, police)."""
@@ -1286,6 +1296,8 @@ class Agent:
         self._lock = threading.RLock()
         self._configs: dict[str, CameraConfig] = {c.id: c for c in config.cameras}
         self._from_file: frozenset[str] = frozenset(self._configs)
+        self._file_priority = {c.id: c.priority for c in config.cameras}
+        """Each config-file camera's priority as the file has it; the registry may set another."""
         self._disabled: set[str] = set()
         self._runners: dict[str, CameraRunner] = {}
         self._stopping: dict[str, CameraRunner] = {}
@@ -1409,7 +1421,7 @@ class Agent:
         it with the new ones, and a UI camera the registry no longer lists
         (moved to another agent) stops and is forgotten. Cameras from the
         config file keep their local settings but obey the registry's enabled
-        flag.
+        flag, and take its priority when it names one.
 
         Args:
             registry: Rows from ``GET /v1/agent/cameras``.
@@ -1476,7 +1488,9 @@ class Agent:
             # Edited since they were refused: a refusal of the new settings is news.
             del self._refused[camera_id]
         known = self._configs.get(camera_id)
-        if camera_id not in self._from_file and row.get("source") == "ui":
+        if camera_id in self._from_file:
+            known = self._registry_priority(camera_id, raw)
+        elif row.get("source") == "ui":
             known = self._registry_config(camera_id, raw, known, enabled=enabled, resigned=resigned)
         if known is None:
             return
@@ -1504,6 +1518,29 @@ class Agent:
             self._refused.pop(camera_id, None)
             self._runners[camera_id] = runner
             runner.start()
+
+    def _registry_priority(self, camera_id: str, raw: object) -> CameraConfig:
+        """Give a config-file camera the priority its registry row names; call with the lock held.
+
+        An admin sets it on the camera's page, and it goes ahead of the file's.
+        A row that names none, or one this agent does not know, leaves the
+        camera at the file's. The camera keeps running: only its place in the
+        queue for inference changes. Nothing else of the row is read, since
+        the file decides the rest.
+        """
+        known = self._configs[camera_id]
+        asked = raw.get("priority") if isinstance(raw, dict) else None
+        priority = asked if asked in RANK else self._file_priority[camera_id]
+        if priority == known.priority:
+            return known
+        config = known.model_copy(update={"priority": priority})
+        self._configs[camera_id] = config
+        runner = self._runners.get(camera_id)
+        if runner is not None:
+            runner.reprioritize(config)
+        message = "set in registry" if asked in RANK else "back to the config file's"
+        log.info("camera priority %s", message, extra={"camera": camera_id, "priority": priority})
+        return config
 
     def _registry_config(
         self,
